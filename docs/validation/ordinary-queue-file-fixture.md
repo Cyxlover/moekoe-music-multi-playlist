@@ -87,7 +87,7 @@ ASAR 测试分别执行 `node --test --test-name-pattern='unmodified asar file p
 | --- | --- |
 | 1. 固定构建和隔离 | 已记录 ASAR、JS、复制 EXE 指纹、合成账号/资源、触发步骤和不启动原程序的隔离前提。 |
 | 2. 原生入口与模式 | **部分通过**：宿主原生入口通道（`webContents.send('play-next-track')`/`('play-previous-track')`，即任务栏缩略图、托盘菜单、全局快捷键三者共同的终点）实测驱动普通队列 A→D→A，每首有独立时间戳且时间戳晚于我发送的时刻；顺序自然推进、单曲模式静音循环、随机排序有证据。**仍缺**：实体媒体键（ASAR 内无 MediaPlayPause/MediaNextTrack 任何字符串，宿主未接系统媒体键，属源码确认的宿主缺口）、真实点击托盘/缩略图按钮（本轮只发送了它们 click 里的同一条 IPC）、故障路径。 |
-| 3. 追加、排序、点播恢复、清空 | **部分通过**：新增「指定曲从头点播」实测——A 已播到 1.49 s，点播 D 后同一媒体元素 src 切到 track=D 且 currentTime 从 0.09 s 重新增长，队列仍 `[A,D]`、模式 3 不变、只有两次媒体启动（无错误曲先播）。普通追加不断音、无在途普通清空、追加保留三来源身份（0 次准备请求）、暂停清空停止均有实测。**仍缺**：运行时从记录歌曲恢复（记录跟随身份目前只有 adapter 单测）、当前曲保护的系统级入口、确认清空的 UI 与记录清理、在途清空。 |
+| 3. 追加、排序、点播恢复、清空 | **部分通过**：新增「指定曲从头点播」与「从记录恢复」两组实测——A 已播到 1.49 s，点播 D 后同一媒体元素 src 切到 track=D 且 currentTime 从 0.09 s 重新增长；列表记录在 D 上时恢复把 D 交给宿主，元素同样从 0.09 s 起播，而空列表恢复只回提示、媒体启动计数不变，无记录列表规划第一首。队列 `[A,D]`、模式 3 均不变，全程只有预期次数的媒体启动（无错误曲先播）。普通追加不断音、追加保留三来源身份（0 次准备请求）、暂停清空停止均有实测。**仍缺**：确认清空的 UI 与记录清理只有 adapter 层证据、在途清空、随机/单曲模式下的恢复。 |
 | 4. 来源身份与实际开播 | 不同 hash 的合成在线、本地和云盘按顺序实际启动静音媒体，且不改请求 hash；真实文件、云盘鉴权及重启恢复属于 #5 和最终验收，不能由合成媒体代替。 |
 | 5. 不越界接管 | 本轮没有修改宿主或安装资源，也没有在真实宿主全局劫持 Audio、原型、定时器或 IPC。隔离测试用 sandbox 替身与单实例投影均仅为实验，不是交付适配。 |
 | 6. 可重复证据及缺口 | 本报告提供运行命令和正反例；**本票未完成**，账号在途播放、普通队列和扩展生命周期仍需解决或明确未通过，不能只以报告关闭或解锁后续票。 |
@@ -144,6 +144,19 @@ npm test                                # adapter 15 + isolated 3 + preflight 1 
 
 即：宿主对同一个媒体元素换 src 后 currentTime 回到 0，随后继续增长——这是「点击指定曲从头播放」的真实观察证据，不是准备阶段返回值推断。
 
+从记录歌曲恢复（同一套观测）：
+
+- 建两条列表：索引 2 为 `[A,D]` 且记录在 D，索引 3 为空，索引 4 有歌但无记录；
+- 空列表 `restore(3)` 返回 `{kind:'empty', hint:'列表为空'}`，媒体启动计数 `1 → 1` 不变（只有先前为保证有当前曲而播的 A）；
+- 无记录列表 `restore(4)` 规划 `{kind:'first', hash:'A'}`；
+- 记录列表 `restore(2)` 返回 `{kind:'record', hash:'D'}`，把 D 交给宿主 `addSongToQueue` 后：`probe` = `{src:"…track=D&tone=long", time:0.09, duration:8}`，400 ms 后 `laterProbe` = `{…time:0.49}`，`currentAfter` = `D`，队列 `["A","D"]`，模式 `3`→`3`，`started` = `["A","D"]`。
+
+### 本轮测试结果
+
+- `node --test test/mv3-session.test.mjs`：44 项，31 pass / 0 fail / 13 skip（跳过的仍是已取消的插件待播与 file 变体历史项）。
+- `npm test`：19 pass / 0 fail（adapter 15 + isolated 3 + preflight 1）。
+- 副本条目当次 SHA-256 `0347649D3202AE6EE07FA6F87DC53A22A04A1330FBDD5143B3C2AE1B2C9A2601`。
+
 ### 扩展 API 与权限逐项核对
 
 `prototypes/version-adapter/mv3-diagnostic/manifest.json`：`manifest_version` 3，无 `permissions`、无 `host_permissions`，`background.service_worker` 为 `worker.js`，两条 content script 分别装 `main.js`（`world: MAIN`）与 `isolated.js`（默认 ISOLATED）。
@@ -168,5 +181,5 @@ npm test                                # adapter 15 + isolated 3 + preflight 1 
 - 实体媒体键：ASAR 内不存在 `MediaPlayPause`/`MediaNextTrack`/`MediaPreviousTrack` 任何字符串，宿主没有接系统媒体键，这一入口在本宿主上不可能通过。
 - 真实点击任务栏缩略图按钮与托盘菜单项：本轮只发送了它们 click 处理里同一条 IPC，没有驱动真实 UI 点击。
 - 当前客户端主窗口：所有观察都在复制的运行时 + 合成页 fixture 上，原安装正在运行且被禁止操作。
-- 运行时「从记录歌曲恢复」：`restore()` 目前只有 adapter 层单测，未在宿主上实际开播验证。
+- 运行时「从记录歌曲恢复」的空列表提示、第一首回退与记录曲起播已补上（见上）；但随机/单曲模式下的恢复、以及恢复后记录随播放推进的更新仍未验证。
 - 确认清空 UI 与记录清理、在途清空、Worker 自然挂起/唤醒。
