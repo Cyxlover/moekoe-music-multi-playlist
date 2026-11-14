@@ -49,7 +49,7 @@ async function sessionTest(scenario = 'normal', context) {
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
     const extensionCopy = path.join(profile, 'extensions', 'diagnostic');
     await fs.cp(extension, extensionCopy, { recursive: true });
-    if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'asar-file', 'asar-mismatch'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, ['file-narrow', 'asar-file', 'asar-mismatch'].includes(scenario));
+    if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, ['file-narrow', 'asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario));
     if (scenario === 'asar-mismatch') {
       const main = path.join(extensionCopy, 'main.js');
       const original = await fs.readFile(main, 'utf8');
@@ -57,7 +57,19 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(original.split(expected).length, 2);
       await fs.writeFile(main, original.replace(expected, '0'.repeat(64)));
     }
-    const asarFixture = ['asar-file', 'asar-mismatch'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
+    if (scenario === 'asar-extension-lifecycle') {
+      const worker = path.join(extensionCopy, 'worker.js');
+      const isolated = path.join(extensionCopy, 'isolated.js');
+      const workerText = await fs.readFile(worker, 'utf8');
+      const isolatedText = await fs.readFile(isolated, 'utf8');
+      const response = 'respond({ permitted: true });';
+      const request = "const answer = await chrome.runtime.sendMessage({ action: 'diagnose' });";
+      assert.equal(workerText.split(response).length, 2);
+      assert.equal(isolatedText.split(request).length, 2);
+      await fs.writeFile(worker, workerText.replace(response, 'setTimeout(() => respond({ permitted: true }), 1200); return true;'));
+      await fs.writeFile(isolated, isolatedText.replace(request, "const pendingAnswer = chrome.runtime.sendMessage({ action: 'diagnose' }); box.dataset.fixtureWaiting = 'yes'; const answer = await pendingAnswer;"));
+    }
+    const asarFixture = ['asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
     const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
     const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
@@ -107,6 +119,16 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.file.actualAsarUrl, true);
       assert.equal(result.file.fingerprintRejected, true);
       assert.equal(result.ok, false);
+    }
+    if (scenario === 'asar-extension-lifecycle') {
+      assert.equal(result.extensionLifecycle.pendingBeforeRemoval, true);
+      assert.equal(result.extensionLifecycle.removed, true);
+      assert.equal(result.extensionLifecycle.controlAfterRemoval, false);
+      assert.equal(result.extensionLifecycle.bridgeAfterRemoval, false);
+      assert.equal(result.extensionLifecycle.reloaded, true);
+      assert.equal(result.extensionLifecycle.controlsAfterReload, 1);
+      assert.equal(result.extensionLifecycle.outputBeforeClick, '');
+      assert.equal(result.extensionLifecycle.roundTripAfterReload, true);
     }
     if (scenario === 'file-reload') {
       assert.equal(result.file.protocol, 'file:');
@@ -281,13 +303,21 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.ordinary.listenersAfter, result.ordinary.listenersBefore);
       assert.equal(result.ordinary.release.cancelled, 1);
     }
+    if (scenario === 'ordinary-single-loop') {
+      assert.equal(result.ordinary.modeBefore, '2');
+      assert.equal(result.ordinary.modeAfter, '2');
+      assert.equal(result.ordinary.currentAfter, 'A');
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.deepEqual(result.ordinary.started, ['A']);
+      assert.deepEqual(result.ordinary.queueAfter, ['A', 'D', 'FIXTURE_ADDED']);
+    }
     if (['mismatch', 'asar-mismatch'].includes(scenario)) assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -411,6 +441,7 @@ test('a test-scoped file diagnostic can report the synthetic production session'
 test('a narrowed file match reaches the isolated production-shaped page', { timeout: 60000 }, () => sessionTest('file-narrow'));
 test('the narrowed diagnostic reaches the unmodified asar file page with a synthetic preload', { timeout: 60000 }, () => sessionTest('asar-file'));
 test('the unmodified asar file diagnostic rejects a wrong expected fingerprint', { timeout: 60000 }, () => sessionTest('asar-mismatch'));
+test('removing and reloading the diagnostic extension cleans the refreshed ASAR page', { timeout: 60000 }, () => sessionTest('asar-extension-lifecycle'));
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));
@@ -429,3 +460,4 @@ test('selecting the active random mode after ordinary sorting keeps the current 
 test('account generation rejects an old list write while a host playback request can still finish', { timeout: 60000 }, () => sessionTest('ordinary-account-stale'));
 test('a synthetic account switch reload discards the old document playback request', { timeout: 60000 }, () => sessionTest('ordinary-account-reload'));
 test('synthetic account switch with an owned current-song cleanup reloads idle', { timeout: 60000 }, () => sessionTest('ordinary-account-clean'));
+test('ordinary append leaves the current track looping in single-song mode', { timeout: 60000 }, () => sessionTest('ordinary-single-loop'));
