@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -40,7 +40,7 @@ app.whenReady().then(async () => {
   if (!loaded) throw new Error('Manager did not load diagnostic extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
-  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : '?playback=1') : '';
+  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : ['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&account_reload=1' : '?playback=1') : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-original') {
@@ -162,6 +162,7 @@ app.whenReady().then(async () => {
       const proof = await m.verifyBuild(document, bytes);
       let host = m.connectHost(document, proof);
       const oldPlayer = host.player;
+      const lists = m.accountLists(host), lease = lists.lease();
       let stopProjection = null;
       if (typeof host.player.addToNext !== 'function' || typeof host.queue.setQueue !== 'function') throw new Error('Native candidate unavailable');
       let savedD;
@@ -184,6 +185,8 @@ app.whenReady().then(async () => {
         order() { return host.rawQueue().map(song => song.hash); },
         queueIdentity() { return host.rawQueue().map(song => { const x = m.describeSong(song); return x.source + ':' + x.id; }); },
         seedCollisionQueue() { host.queue.setQueue([{ id: 1, hash: 'A', name: 'online A' }, { id: 2, hash: 'A', name: 'cloud A', isCloud: true }, { id: 3, hash: 'D', name: 'online D' }]); },
+        seedRandomQueue() { host.queue.setQueue([{ id: 1, hash: 'A', name: 'A' }, { id: 2, hash: 'C', name: 'C' }, { id: 3, hash: 'D', name: 'D' }]); },
+        rotateRandomQueue() { const q = host.rawQueue(); host.queue.setQueue([q[2], q[0], q[1]]); },
         rotateCollision() { const q = host.rawQueue(); host.queue.setQueue([q[1], q[2], q[0]]); },
         installSequentialProjection() {
           const ref = host.player.currentSong, logical = host.rawQueue(), lease = host.account();
@@ -215,9 +218,15 @@ app.whenReady().then(async () => {
         correct() { const q = host.rawQueue(); host.queue.setQueue(['A', 'B', 'C', 'D'].map(hash => q.find(song => song.hash === hash))); },
         reorder() { const q = host.rawQueue(); host.queue.setQueue(['A', 'C', 'B', 'D'].map(hash => q.find(song => song.hash === hash))); },
         playing() { return m.unref(host.player.playing); },
+        pauseAndClear() { host.player.pause(); host.queue.clearQueue(); },
         current() { return m.unref(host.player.currentSong)?.hash || ''; },
         identity() { const song = m.unref(host.player.currentSong); return { hash: song?.hash || '', source: song?.isLocal ? 'local' : song?.isCloud ? 'cloud' : 'online' }; },
         account() { return host.account().id; },
+        switchAccountAndTryOldWrite() {
+          host.player.pause();
+          host.auth.setData({ UserInfo: { userid: 900000002, nickname: 'synthetic B' } });
+          try { lists.add(0, { hash: 'OLD_WRITE' }, lease); return false; } catch { return true; }
+        },
         oldCurrent() { return m.unref(oldPlayer.currentSong)?.hash || ''; },
         async remount() {
           const old = host.components().find(c => c.type?.__name === 'PlayerControl');
@@ -242,17 +251,78 @@ app.whenReady().then(async () => {
     const started = [], observations = [];
     win.webContents.on('media-started-playing', () => { const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => started.push(value))); });
     let volumeBefore;
-    if (process.env.MOEKOE_TEST_SCENARIO === 'native-reload') {
+    if (['native-reload', 'ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
       volumeBefore = await run("{ const slider = document.querySelector('.volume-slider input'); slider.value = '35'; slider.dispatchEvent(new Event('input', { bubbles: true })); slider.value; }");
     }
     const modeBefore = await run("localStorage.getItem('player_playback_mode')");
     const accountBefore = await run('window.__nativeTrial.account()');
     if (['ordinary-collision-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO)) await run('window.__nativeTrial.seedCollisionQueue()');
+    if (['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO)) await run('window.__nativeTrial.seedRandomQueue()');
     if (['ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO)) await run('window.__nativeTrial.installSequentialProjection()');
     if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-mixed-next') await run('window.__nativeTrial.seedMixedQueue()');
     await run('window.__nativeTrial.start()');
     await waitFor(() => ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? started.some(value => value.hash === 'A') : started.includes('A'));
-    if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-previous') {
+    if (['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
+      const listenersBefore = await run("window.__prototypeSandbox.ipcListenerCount('play-next-track')");
+      await run("localStorage.setItem('fixture-account-900000001', 'A_LIST'); window.__prototypeSandbox.holdSongHash = 'B'; window.__prototypeSandbox.externalHold = true; window.__nativeTrial.startPendingB(); true");
+      const statusUrl = `http://127.0.0.1:${port}/fixture-hold-status`;
+      await waitFor(async () => (await (await fetch(statusUrl)).json()).held === 1);
+      await run('window.__nativeTrial.switchAccountAndTryOldWrite()');
+      await waitFor(() => run("JSON.parse(localStorage.getItem('MoeData')).UserInfo?.userid === 900000002"));
+      let oldCurrentBackup, oldCurrentBytes;
+      if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-account-clean') {
+        oldCurrentBytes = await run("localStorage.getItem('current_song')");
+        oldCurrentBackup = JSON.parse(oldCurrentBytes || 'null')?.hash || '';
+        if (oldCurrentBackup !== 'A') throw new Error('Unexpected synthetic current-song backup');
+        await run('window.__nativeTrial.pauseAndClear()');
+        await waitFor(() => run("JSON.parse(localStorage.getItem('MusicQueue')).queue.length === 0"));
+        await run(`if (!window.__prototypeSandbox?.synthetic || JSON.parse(localStorage.getItem('MoeData')).UserInfo?.userid !== 900000002 || localStorage.getItem('current_song') !== ${JSON.stringify(oldCurrentBytes)}) throw new Error('Synthetic cleanup ownership changed'); localStorage.removeItem('current_song'); true`);
+      }
+      await run("sessionStorage.setItem('moekoe-fixture-reloaded', 'yes'); true");
+      await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1&account_reload=1`);
+      await waitFor(() => run("document.querySelector('[data-moekoe-mv3-diagnostic]') !== null"));
+      await run(setupTrial);
+      const release = await (await fetch(`http://127.0.0.1:${port}/fixture-release`)).json();
+      await delay(600);
+      await Promise.all(observations);
+      result.ordinary = { started, release, modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')"), volumeBefore, volumeAfter: await run("document.querySelector('.volume-slider input').value"), accountAfter: await run('window.__nativeTrial.account()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), queueAfter: await run('window.__nativeTrial.order()'), listenersBefore, listenersAfter: await run("window.__prototypeSandbox.ipcListenerCount('play-next-track')"), controlsAfter: await run("document.querySelectorAll('[data-moekoe-mv3-diagnostic]').length"), oldFixtureList: await run("localStorage.getItem('fixture-account-900000001')"), oldCurrentBackup, currentStoredAfter: await run("localStorage.getItem('current_song')") };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-account-stale') {
+      await run("window.__prototypeSandbox.holdSongHash = 'B'; window.__nativeTrial.startPendingB(); true");
+      await waitFor(() => run('window.__prototypeSandbox.songRequestHeld === true'));
+      const oldWriteRejected = await run('window.__nativeTrial.switchAccountAndTryOldWrite()');
+      await run('window.__prototypeSandbox.releaseHeldSong(); true');
+      await waitFor(() => started.includes('B'));
+      await Promise.all(observations);
+      result.ordinary = { started, oldWriteRejected, accountAfter: await run('window.__nativeTrial.account()'), currentAfter: await run('window.__nativeTrial.current()') };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-clear') {
+      await run('window.__nativeTrial.pauseAndClear()');
+      await delay(1600);
+      await Promise.all(observations);
+      result.ordinary = { started, queueAfter: await run('window.__nativeTrial.order()'), playingAfter: await run('window.__nativeTrial.playing()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
+      await run("document.querySelector('button[title=下一首]').click()");
+      await waitFor(() => started.length >= 2);
+      await run("document.querySelector('button[title=下一首]').click()");
+      await waitFor(() => started.length >= 3);
+      const currentBeforeSort = await run('window.__nativeTrial.current()');
+      const playingBeforeSort = await run('window.__nativeTrial.playing()');
+      await run('window.__nativeTrial.rotateRandomQueue()');
+      const queueAfterSort = await run('window.__nativeTrial.order()');
+      const currentAfterSort = await run('window.__nativeTrial.current()');
+      const playingAfterSort = await run('window.__nativeTrial.playing()');
+      if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-random-reset') {
+        const startedBefore = started.length;
+        await run("document.querySelector('.playback-mode-option.active').click()");
+        await delay(150);
+        await Promise.all(observations);
+        result.ordinary = { modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')"), currentBefore: currentAfterSort, currentAfter: await run('window.__nativeTrial.current()'), playingAfter: await run('window.__nativeTrial.playing()'), startedBefore, startedAfter: started.length, queueAfter: await run('window.__nativeTrial.order()') };
+      } else {
+        await run("document.querySelector('button[title=上一首]').click()");
+        await waitFor(() => started.length >= 4);
+        await Promise.all(observations);
+        result.ordinary = { started, modeAfter: await run("localStorage.getItem('player_playback_mode')"), playingBeforeSort, playingAfterSort, currentBeforeSort, currentAfterSort, queueAfterSort };
+      }
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-previous') {
       await waitFor(() => started.some(value => value.source === 'cloud'));
       await run("document.querySelector('button[title=上一首]').click()");
       await waitFor(() => started.length >= 3);

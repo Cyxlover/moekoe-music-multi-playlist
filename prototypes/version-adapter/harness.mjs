@@ -92,7 +92,7 @@ document.getElementById('suite').onclick = guarded(async () => {
   check('错误构建指纹拒绝接管', buildRejected);
   check('验证未尝试音频播放', frame.contentWindow.__prototypeSandbox.mediaAttempts === 0);
   const unavailable = ['onSongEnd', 'playSongFromQueue', 'audio', 'NextSong'].filter(name => !(name in adapter.player));
-  show({ ok: true, passed: checks.length, checks, source: '实际安装包的未修改生产JS + 合成状态', gateResults: { G1: '隔离环境已验证身份与账号代次；实际客户端待测', G2: '在线原生菜单挂接通过；本地云盘行匹配未验证', G3: '完整三来源快照读取通过；真实播放和写入未验证', P4: '未通过：缺少完整自动播放仲裁接缝' }, unavailablePlaybackHooks: unavailable, mediaAttempts: frame.contentWindow.__prototypeSandbox.mediaAttempts, externalMusicRequests: 0, fullFeatureReady: false });
+  show({ ok: true, passed: checks.length, checks, source: '实际安装包的未修改生产JS + 合成状态', gateResults: { G1: '隔离环境已验证身份与账号代次；实际客户端待测', G2: '在线原生菜单挂接通过；本地云盘不新增菜单', G3: '完整三来源快照读取通过；真实播放和写入未验证', playback: '插件待播已取消；普通队列与账号在途播放仍待验证' }, unavailablePlaybackHooks: unavailable, mediaAttempts: frame.contentWindow.__prototypeSandbox.mediaAttempts, externalMusicRequests: 0, fullFeatureReady: false });
 });
 document.getElementById('probe').onclick = guarded(async () => {
   menuProbe?.dispose(); adapter?.dispose();

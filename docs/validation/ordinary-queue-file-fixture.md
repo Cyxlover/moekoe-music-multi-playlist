@@ -2,6 +2,8 @@
 
 日期：2026-11-15。用户已取消插件待播：在线右键添加仅向目标列表末尾追加、同来源身份去重，不插队、不立即播放或切换。此前的 `addToNext`、待播清理、重排和相应重载实验保留为历史证据，不再作为插件功能或新门槛；相关历史测试已标记跳过，不在后续默认测试中执行。
 
+同日用户进一步选择：同列表同宿主 hash 只用一种来源，跨来源冲突须明确选择保留、替换或取消；不同列表可分别保留。先前同列表多来源共存实验是宿主历史反例，不再要求插件实现该共存路线。完整冲突交互与持久化尚未实现。
+
 ## 环境与证据边界
 
 沿用[隔离原型](version-adapter-prototype.md)的原安装包和主 JS 双指纹、原扩展管理器、复制版 Electron 42.11.18、独立临时 userData 与合成账号。普通播放测试使用 localhost 的静音 PCM、窗口静音及 Electron `media-started-playing` 事件，按宿主当前曲的 hash 和来源标志记录；真实音乐服务、真实账号、物理输出均未使用。
@@ -23,10 +25,18 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 | 同一候选的列表循环与上一首 | 列表循环模式实际启动 `online:A → cloud:A → online:D → online:A`；顺序模式播放到 cloud:A 时点原生上一首，实际播放 online:D，未回到 online:A | 已支持原生上一首、其他模式或完整列表；两个模式的局部自然推进通过不能抵消上一首反例 |
 | 原诊断加载 file 页面 | 固定生产前端的 file 副本完成 Vue 挂载；现有清单只匹配 localhost，诊断控件没有注入 | 真实客户端不支持扩展或无法实现 file 注入 |
 | 测试限定的 file 诊断 | 临时扩展副本改为 `file:///*` 匹配并调整 file 消息与 XHR 语义后，原管理器加载成功，MAIN、ISOLATED、Worker 完成只读诊断；合成账号和三来源摘要正确 | 原清单已通过、全文件权限安全、真实客户端和 preload 已通过 |
+| 普通清空的有限正向观察 | 无旧请求和宿主原生待播时，实际静音 A 播放后调用实例 `pause` 和 `clearQueue`，1.6 秒内队列为空、播放状态为暂停、无新增媒体启动、顺序模式不变 | 已实现确认交互和记录清理、在途请求取消或宿主原生待播清除 |
+| 随机历史与普通排序 | 随机模式建立两次原生下一首历史后，把 `[A,C,D]` 轮换成 `[D,A,C]`；排序过程当前曲和播放状态不变，但原生上一首不是排序前实际的上一首，模式仍为随机 | 用户要求插件重写随机算法；具体结果说明宿主按位置保留的随机历史遇队列排序会变化 |
+| 重新选择当前随机模式 | 相同排序后点击宿主 active 随机模式项，150ms 内当前曲、播放状态、完整队列和模式保持，未新增媒体启动。源码中同模式 `setPlaybackMode` 会清空随机历史 | 历史被保留或重建、所有并发和 UI 状态安全，或产品已决定自动重置历史 |
+| 账号切换时旧宿主播放任务 | 实际播放 A，显式点播 B 并暂缓合成 URL 响应；暂停并切换合成账号后，旧账号代次的插件内存列表写入被拒绝，释放旧宿主请求后 B 仍实际启动 | 插件代次校验能取消已经进入宿主的播放任务；真实账号隔离和清空时旧任务安全已通过 |
+| 账号切换后整页重载候选 | 合成账号 B 的 MoeData 持久化后重载页面，旧文档的合成 XHR 被取消，释放后没有 B 启动或自动开播；账号、模式、音量和监听/控件数符合预期。测试自有旧账号哨兵仍在 | 真正的插件列表持久化或真实 IPC 请求取消已通过；在未清宿主存储时新页面仍恢复显示旧当前曲 A 和旧队列 `[A,D]`，所以并未实现新账号隔离 |
+| 账号切换的受控私有存储候选 | 仅在独立合成 profile，备份完整 `current_song` 值；确认新账号代次和宿主 `clearQueue` 已落盘、值未被其他操作改动后，仅移除该已核对的键再重载。释放旧合成请求后无旧曲启动，新账号当前曲为空、队列为空、模式3/音量35不变，监听/控件数及旧账号测试哨兵保持 | 真实账号原子切换、旧账号五列表保存恢复、真实 IPC 取消或产品已采用重载；该私有存储候选有页面重载代价且仅适用于明确的账号会话结束 |
 
-同 hash 结果是当前独立风险：仅以来源复合键保存插件自己的列表，不会自动改变宿主内部按 hash 定位当前曲目的方式；不得伪造请求 hash。需要验证可恢复的宿主适配或其他符合约束的方案，不得把该反例扩大为所有方案不可能。
+同 hash 结果说明既有队列冲突必须保留原数据并提示处理：仅以来源复合键保存插件自己的列表，不会自动改变宿主内部按 hash 定位当前曲目的方式；不得伪造请求 hash。新规则不再要求修复同列表同 hash 多来源共存路径。
 
-上述投影仅存在于测试进程，未修改 Vue 原型、音频或宿主文件；不改变歌曲 hash 或播放模式。它捕获一次逻辑列表，清理时整体恢复该快照，因此运行中编辑可能被覆盖；中途退出时持久化的后缀可能丢失前面的宿主条目。账号更替、异步任务、随机模式、真实队列 UI 和插件卸载等生命周期均未通过验证，不能投入使用。[固定源码的自然结束和上一首/下一首](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1101-L1157)分别在播放器闭包直接按 hash 查索引；已核对的实例暴露字段没有来源索引解析器替换入口。随机历史也在播放器内部按索引维护，而 `setQueue` 只替换数组，故轮换或截短队列不能假定随机历史仍正确。固定源码与指定指纹 bundle 对照过相关分支，但未证明不存在其他合法接缝。当前缺口是保留完整队列、来源身份及模式时，可靠定位同 hash 的当前来源并执行正确的上一首、下一首和自然结束；不能把投影反例扩展为所有方案绝对不可能。
+新的内存原型仅在添加时拒绝同列表、不同来源的同 hash 写入并保留原列表；同来源重复不增项，不同列表可存不同来源。缺少宿主 hash 时目前保守拒绝，因为无法验证是否冲突。此拒绝不是保留/替换/取消 UI、首次接入冲突处理、持久化或当前曲保护的实现；后续须在完整会话与来源票完成。
+
+上述投影仅存在于测试进程，未修改 Vue 原型、音频或宿主文件；不改变歌曲 hash 或播放模式。它捕获一次逻辑列表，清理时整体恢复该快照，因此运行中编辑可能被覆盖；中途退出时持久化的后缀可能丢失前面的宿主条目。账号更替、异步任务、随机模式、真实队列 UI 和插件卸载等生命周期均未通过验证，不能投入使用。[固定源码的自然结束和上一首/下一首](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1101-L1157)分别在播放器闭包直接按 hash 查索引；已核对的实例暴露字段没有来源索引解析器替换入口。随机历史也在播放器内部按索引维护，而 `setQueue` 只替换数组，故轮换或截短队列不能假定随机历史仍正确。固定源码与指定指纹 bundle 对照过相关分支，但未证明不存在其他合法接缝。新规则已取消同列表同 hash 共存要求，因此该候选停止探索并仅作为历史证据。
 
 只改某个队列数组的自有 `findIndex` 也不是已验证方案：[在线添加](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/songQueue/OnlineMusicQueue.js#L220-L235)和[云盘添加](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/songQueue/CloudMusicQueue.js#L49-L64)在同一队列用相似的 hash 谓词查待添加目标；[本地添加](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/songQueue/LocalMusicQueue.js#L178-L193)还用结果覆盖队列项。该本地添加谓词与播放器当前曲定位一样在回调中读取 `currentSong.value.hash`，因此观察 ref getter 本身不能可靠区分目的；`setQueue` 和批量添加还会替换数组。此为源码分析，未以猜测调用栈或修改数组方法制作插件，也未判定不存在其他接缝。
 
@@ -48,4 +58,12 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 
 窄 file 测试 `node --test --test-name-pattern='narrowed file match' test/mv3-session.test.mjs` 首先因缺少目标页观测失败；加入临时匹配和路径形状后通过。再依次增加重新加载及拒绝、非法消息、错误指纹的断言，各次先因相应观测字段缺失失败，接入真实隔离观察后通过；指纹试验只修改 profile 中的 JS 副本并在 finally 恢复。
 
-还需在获得用户允许的可用环境验证真实 file 页扩展生命周期、真实账户切换及旧异步结果、本地文件句柄恢复、云盘鉴权、不同来源相同 hash 的可靠推进、歌曲级记录和当前列表同步。五列表产品功能、去重、错误回滚和 UI 尚未因本报告自动完成。
+本轮逐项先运行新增断言，分别观察到旧原型未拒绝冲突/缺少 hash（`Missing expected exception`）和媒体会话缺少场景结果（`ordinary` 未定义），接入最小拒绝与隔离观察后通过。定向命令依次使用 `node --test --test-name-pattern='cross-source hash conflict|missing host hash' test/adapter.test.mjs` 及 `node --test --test-name-pattern='sorting the ordinary queue keeps audio|selecting the active random mode|pausing and clearing an ordinary|account generation rejects an old list write while' test/mv3-session.test.mjs`；结果只覆盖列出的合成场景。
+
+账号重载候选另以 `node --test --test-name-pattern='synthetic account switch reload' test/mv3-session.test.mjs` 先因 `ordinary` 结果未定义失败，加入隔离会话后通过，并断言旧曲与旧队列确实仍被恢复。实验没有删除 `current_song` 或 `MusicQueue`：宿主 PlayerControl 初始化会读取前者和恢复音频源，MusicQueue 会持久化后者。旧账号哨兵是测试单独写入的字符串，并非插件列表存储实现。整页重载会中断页面交互且未验证真实 preload、真实账号、真实 IPC、身份切换原子性，不能作为已批准的产品事务，也不得用于普通浏览、添加或整理。
+
+曾核查通过实例 `currentSong` 赋空，再等待宿主自行持久化的候选。[SongQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/SongQueue.js#L4-L15)确实定义空曲对象，但 [PlayerControl 的 currentSong watcher](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L571-L583)只重置进度与歌词相关状态；`current_song` 在播放成功和本地封面恢复时写入，在初始化时读取。固定指纹 bundle 中的所有 `current_song` 引用也只对应这些写入和读取，未发现赋空时自动写回。故该候选缺少所需持久化前提，未予实现。
+
+随后经用户授权，仅对隔离合成 profile 验证单键清理：`node --test --test-name-pattern='synthetic account switch with an owned' test/mv3-session.test.mjs` 先因缺少会话结果失败，实施以上实验步骤后通过。备份仅在测试进程保留；清理 profile 后不向新账号回写旧当前曲，不触碰真实数据。这个实验使用普通 XHR 来模拟旧请求，与真实 preload/IPC 的取消或副作用不能等同；产品仍须解决保存失败、崩溃中断、账号变化竞态、既有异常数据和自有五列表事务。
+
+还需验证真实 file 页扩展生命周期、真实账户切换及旧异步结果、本地文件句柄恢复、云盘鉴权、来源冲突选择、歌曲级记录和当前列表同步。五列表产品功能、持久化、错误回滚和 UI 尚未因本报告自动完成；真实来源和账号须另获授权后在可用环境验收。

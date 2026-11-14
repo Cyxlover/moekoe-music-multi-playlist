@@ -5,12 +5,13 @@
   const state = window.__prototypeSandbox;
   state.fixturePreparedHashes = [];
   const playback = new URLSearchParams(location.search).get('playback') === '1';
+  const accountReload = new URLSearchParams(location.search).get('account_reload') === '1';
   const resumed = (playback || location.protocol === 'file:') && sessionStorage.getItem('moekoe-fixture-reloaded') === 'yes';
   if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
   window.addEventListener('error', e => state.errors.push(String(e.message).slice(0, 250)));
   window.addEventListener('unhandledrejection', e => state.errors.push(String(e.reason?.message || e.reason).slice(0, 250)));
   const user = { userid: 900000001, nickname: '原型测试账号 A', pic: '', vip_type: 0 };
-  localStorage.setItem('MoeData', JSON.stringify({ UserInfo: user, Device: {}, Config: {} }));
+  if (!(resumed && accountReload)) localStorage.setItem('MoeData', JSON.stringify({ UserInfo: user, Device: {}, Config: {} }));
   if (!resumed) localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
     { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
     { id: 2, hash: 'D', name: 'D', author: 'fixture', timeLength: 1200 }
@@ -21,9 +22,9 @@
   ] }));
   localStorage.setItem('settings', JSON.stringify({ theme: 'light', navigationMode: 'top', apiMode: 'off', networkMode: 'mainnet', dataSource: 'concept', quality: '128', shortcuts: {} }));
   localStorage.setItem('version', '1.7.2');
-  if (playback && !resumed) localStorage.setItem('player_playback_mode', new URLSearchParams(location.search).get('mode') === '1' ? '1' : '3');
+  if (playback && !resumed) localStorage.setItem('player_playback_mode', ['0', '1'].includes(new URLSearchParams(location.search).get('mode')) ? new URLSearchParams(location.search).get('mode') : '3');
   localStorage.setItem('disclaimerAccepted', 'true');
-  localStorage.removeItem('current_song');
+  if (!(resumed && accountReload)) localStorage.removeItem('current_song');
   const handlers = new Map();
   const ipcRenderer = {
     on(name, fn) { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name).add(fn); },
