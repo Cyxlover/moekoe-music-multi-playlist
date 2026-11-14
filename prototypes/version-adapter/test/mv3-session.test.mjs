@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateEntry } from './runtime-preflight.mjs';
-import { createFileFixture } from './file-fixture.mjs';
+import { createAsarFixture, createFileFixture } from './file-fixture.mjs';
 import { adaptFileDiagnostic } from './file-diagnostic-variant.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,10 +49,18 @@ async function sessionTest(scenario = 'normal', context) {
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
     const extensionCopy = path.join(profile, 'extensions', 'diagnostic');
     await fs.cp(extension, extensionCopy, { recursive: true });
-    if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, scenario === 'file-narrow');
-    const fileFixture = ['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '';
+    if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'asar-file', 'asar-mismatch'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, ['file-narrow', 'asar-file', 'asar-mismatch'].includes(scenario));
+    if (scenario === 'asar-mismatch') {
+      const main = path.join(extensionCopy, 'main.js');
+      const original = await fs.readFile(main, 'utf8');
+      const expected = '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee';
+      assert.equal(original.split(expected).length, 2);
+      await fs.writeFile(main, original.replace(expected, '0'.repeat(64)));
+    }
+    const asarFixture = ['asar-file', 'asar-mismatch'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
+    const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
-    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture };
+    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(electron, [path.join(root, 'test', 'mv3-electron.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
@@ -86,6 +94,19 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.file.mismatchRejected, true);
       assert.equal(result.file.fingerprintRejected, true);
       assert.equal(result.file.invalidMessageAccepted, false);
+    }
+    if (scenario === 'asar-file') {
+      assert.equal(result.file.productionRoot, true);
+      assert.equal(result.file.actualAsarUrl, true);
+      assert.equal(result.file.diagnosticRoundTrip, true);
+      assert.equal(result.file.controlsAfterReload, 1);
+      assert.equal(result.file.reloadRoundTrip, true);
+      assert.equal(result.file.invalidMessageAccepted, false);
+    }
+    if (scenario === 'asar-mismatch') {
+      assert.equal(result.file.actualAsarUrl, true);
+      assert.equal(result.file.fingerprintRejected, true);
+      assert.equal(result.ok, false);
     }
     if (scenario === 'file-reload') {
       assert.equal(result.file.protocol, 'file:');
@@ -260,7 +281,7 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.ordinary.listenersAfter, result.ordinary.listenersBefore);
       assert.equal(result.ordinary.release.cancelled, 1);
     }
-    if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
+    if (['mismatch', 'asar-mismatch'].includes(scenario)) assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
       assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
@@ -388,6 +409,8 @@ test('adding an already pending song appends it again to the native FIFO', retir
 test('the current localhost-only diagnostic does not inject into the isolated production file page', { timeout: 60000 }, () => sessionTest('file-original'));
 test('a test-scoped file diagnostic can report the synthetic production session', { timeout: 60000 }, () => sessionTest('file-adapted'));
 test('a narrowed file match reaches the isolated production-shaped page', { timeout: 60000 }, () => sessionTest('file-narrow'));
+test('the narrowed diagnostic reaches the unmodified asar file page with a synthetic preload', { timeout: 60000 }, () => sessionTest('asar-file'));
+test('the unmodified asar file diagnostic rejects a wrong expected fingerprint', { timeout: 60000 }, () => sessionTest('asar-mismatch'));
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));

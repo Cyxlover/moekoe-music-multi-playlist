@@ -48,7 +48,11 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 
 后续在隔离 profile 内把生产前端副本放入 `.../resources/app.asar/dist/index.html` 形状的普通目录，临时清单使用 `file:///*/resources/app.asar/dist/index.html` 而非所有 file，目标页只读诊断往返通过；同目录 `unrelated.html` 未出现诊断控件。再次载入目标页后仅有一个控件且诊断往返通过；修改临时 JS 副本的字节后 SHA-256 失配被拒绝，删除脚本的 `src` 后结构检查也拒绝。非法 `write` 动作和带额外字段的请求未收到桥响应。这些测试在原管理器加载、复制 Electron、合成 preload 和禁止外连的条件下完成；没有接触安装文件。
 
-此实验只收窄内容脚本匹配，不证明文件访问权限只覆盖这一页：实际管理器启用 `allowFileAccess`，匹配规则中的 `*` 也可以匹配其他目录内同名路径。浏览器 [match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns) 和 Electron [`allowFileAccess`](https://www.electronjs.org/docs/latest/api/extensions-api) 将两者分别处理。file 的不透明 origin 和 `postMessage('*')` 不能认证页面脚本；同页观察或伪造合法形状消息仍未解决，不能授予任何写入能力。测试变体仍要求合成环境标记，真实 ASAR file 页面、真实 preload、文件路径身份、插件禁用/重启和跨版本均未验证，当前清单没有改为正式 file 版。
+此实验只收窄内容脚本匹配，不证明文件访问权限只覆盖这一页：实际管理器启用 `allowFileAccess`，匹配规则中的 `*` 也可以匹配其他目录内同名路径。浏览器 [match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns) 和 Electron [`allowFileAccess`](https://www.electronjs.org/docs/latest/api/extensions-api) 将两者分别处理。file 的不透明 origin 和 `postMessage('*')` 不能认证页面脚本；同页观察或伪造合法形状消息仍未解决，不能授予任何写入能力。测试变体仍要求合成环境标记，原安装客户端中的 file 页面、真实 preload、文件路径身份、插件禁用/重启和跨版本均未验证，当前清单没有改为正式 file 版。
+
+后续进一步在独立 profile 内逐字复制原 ASAR 并重新核对完整 SHA-256，以真正的 `file:///.../resources/app.asar/dist/index.html` 打开其中未改动的原页面。测试专有 preload 在页面脚本运行前通过 Electron `webFrame` 注入仓库自有合成 sandbox，替代真实 preload、账号、网络和媒体；原扩展管理器载入临时窄匹配诊断副本。此时 MAIN、ISOLATED、Worker 的只读诊断成功，非法动作及额外字段请求未收到响应；页面重新载入后仍只有一个控件且诊断再次往返。另一独立会话只把临时扩展的预期 JS 指纹改错，ASAR 字节不变，诊断明确报告指纹不匹配并拒绝。两次均使用独立 userData/sessionData/logs、本地请求过滤和复制 Electron，未启动原安装程序或读取真实账号。
+
+此结果证明的是复制运行时、原管理器和 ASAR file 地址在合成 preload 下的组合，而非完整客户端启动或真实 preload/权限通过。测试 preload 的 `webFrame` 只用于设置本地测试替身，不是插件向页面注入代码的方案；扩展仍是临时只读变体。实际账号、插件禁用及 Worker 自然挂起/唤醒、目标安装身份、同页消息伪造与对所有 file 的实际访问能力仍未验证或未解决。
 
 ## 测试记录与未完成项
 
@@ -57,6 +61,8 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 投影测试逐项先观察缺失断言或场景失败，再增加仅测试用的单实例访问器和媒体观察，分别运行 `node --test --test-name-pattern='scoped current-song projection can stop' test/mv3-session.test.mjs`、`node --test --test-name-pattern='projection can keep the original list loop' test/mv3-session.test.mjs`、`node --test --test-name-pattern='sequential suffix projection changes' test/mv3-session.test.mjs`。新增持久化观察先失败为 `persistedDuring` 未定义，再记录宿主持久化结果后通过。命令从 `prototypes/version-adapter` 运行，须按照 [README](../../prototypes/version-adapter/README.md) 准备隔离 runtime，并将当前测试入口复制到该 runtime；不得启动已安装程序。
 
 窄 file 测试 `node --test --test-name-pattern='narrowed file match' test/mv3-session.test.mjs` 首先因缺少目标页观测失败；加入临时匹配和路径形状后通过。再依次增加重新加载及拒绝、非法消息、错误指纹的断言，各次先因相应观测字段缺失失败，接入真实隔离观察后通过；指纹试验只修改 profile 中的 JS 副本并在 finally 恢复。
+
+ASAR 测试分别执行 `node --test --test-name-pattern='unmodified asar file page|asar file diagnostic rejects' test/mv3-session.test.mjs`：先因缺少 file 结果/拒绝或重载等观测而失败，逐项接入真实 ASAR 加载与测试观察后通过。错误指纹位于临时扩展副本，完整 ASAR 与宿主原始资源均未修改。
 
 本轮逐项先运行新增断言，分别观察到旧原型未拒绝冲突/缺少 hash（`Missing expected exception`）和媒体会话缺少场景结果（`ordinary` 未定义），接入最小拒绝与隔离观察后通过。定向命令依次使用 `node --test --test-name-pattern='cross-source hash conflict|missing host hash' test/adapter.test.mjs` 及 `node --test --test-name-pattern='sorting the ordinary queue keeps audio|selecting the active random mode|pausing and clearing an ordinary|account generation rejects an old list write while' test/mv3-session.test.mjs`；结果只覆盖列出的合成场景。
 
@@ -67,3 +73,24 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 随后经用户授权，仅对隔离合成 profile 验证单键清理：`node --test --test-name-pattern='synthetic account switch with an owned' test/mv3-session.test.mjs` 先因缺少会话结果失败，实施以上实验步骤后通过。备份仅在测试进程保留；清理 profile 后不向新账号回写旧当前曲，不触碰真实数据。这个实验使用普通 XHR 来模拟旧请求，与真实 preload/IPC 的取消或副作用不能等同；产品仍须解决保存失败、崩溃中断、账号变化竞态、既有异常数据和自有五列表事务。
 
 还需验证真实 file 页扩展生命周期、真实账户切换及旧异步结果、本地文件句柄恢复、云盘鉴权、来源冲突选择、歌曲级记录和当前列表同步。五列表产品功能、持久化、错误回滚和 UI 尚未因本报告自动完成；真实来源和账号须另获授权后在可用环境验收。
+
+## #2 验收逐条自检（2026-11-15）
+
+按 [GitHub #2](https://github.com/Cyxlover/moekoe-music-multi-playlist/issues/2) 当前 12 条验收顺序核对；以下为实现者自检，不是正式代码审查。隔离结果均不代表真实客户端验收。
+
+| 条目 | 本票现有证据及状态 |
+| --- | --- |
+| 1. 固定构建和隔离 | 已记录 ASAR、JS、复制 EXE 指纹、合成账号/资源、触发步骤和不启动原程序的隔离前提。 |
+| 2. 原生入口与模式 | **未通过**：顺序自然推进和部分模拟按钮、随机排序有证据；实体媒体键、托盘、单曲自然循环及故障路径的完整行为尚未证明。随机历史的已观察行为见上表。 |
+| 3. 追加、排序、点播恢复、清空 | **未通过**：普通追加不断音、无在途普通清空、部分点播已有合成媒体证据；恢复、当前曲保护、确认/记录、冲突选择和在途清空尚未验证。#2 仍须证明其接入能力，完整列表持久化和 UI 分别由 #3/#4 实施。 |
+| 4. 来源身份与实际开播 | 不同 hash 的合成在线、本地和云盘按顺序实际启动静音媒体，且不改请求 hash；真实文件、云盘鉴权及重启恢复属于 #5 和最终验收，不能由合成媒体代替。 |
+| 5. 不越界接管 | 本轮没有修改宿主或安装资源，也没有在真实宿主全局劫持 Audio、原型、定时器或 IPC。隔离测试用 sandbox 替身与单实例投影均仅为实验，不是交付适配。 |
+| 6. 可重复证据及缺口 | 本报告提供运行命令和正反例；**本票未完成**，账号在途播放、普通队列和扩展生命周期仍需解决或明确未通过，不能只以报告关闭或解锁后续票。 |
+| 7. 官方模板及 MV3 最小诊断 | 固定模板来源和差异见 [#2 诊断报告](ticket-2-mv3-diagnostic.md)；原管理器在隔离实例载入只读 MV3 诊断，非正式安装包。 |
+| 8. 目标运行时跨世界通信 | 原管理器、复制的对应 Electron、逐字 ASAR file 页与合成 preload 的限定诊断往返通过；真实 preload、当前客户端主窗口及同页消息可信性 **未通过**。 |
+| 9. 只读数据边界 | 诊断只回传合成账号 ID 和各来源计数，不提供存储命名空间或任意写操作；同页可伪造合法形状消息，不能据此授权写入。 |
+| 10. 指纹与结构拒绝 | 在 ASAR file 页实测错误预期指纹拒绝；缺失脚本、多个活动播放器、账号/结构失配另有隔离或规则证据。真实客户端版本和写入事务 **未通过**。 |
+| 11. API 与权限 | 对照固定模板、实际扩展管理器与 Electron 文档；诊断无额外 storage、host 或 MoeKoe 权限，不使用远程脚本。管理器 `allowFileAccess` 及路径匹配带来超出目标页的访问范围，正式最小权限和可写桥 **未通过**。 |
+| 12. 重载与退出清理 | 页面重载后单控件和再次诊断通过，非法字段/动作与失配被拒绝；扩展禁用、卸载、Worker 自然挂起唤醒及真实页面生命周期 **未通过**。 |
+
+后续 #3 负责五列表状态/冲突事务，#4 负责在线菜单与整理 UI，#5 负责本地与云盘真实资源恢复，#6 负责完整账号和异常会话，#7 负责整体与真实资源验收；这些分工不撤销上表中 #2 仍须证明的宿主接入及安全边界。
