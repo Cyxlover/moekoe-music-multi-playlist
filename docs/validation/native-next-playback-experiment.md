@@ -1,6 +1,6 @@
 # 在线待播原生路径：隔离播放实验
 
-日期：2026-11-15。本记录只验证 #2 的候选接入，不是完整多列表实现。用户已明确：单曲循环时自然继续当前曲，待播不覆盖循环；播放失败沿用宿主原规则。删除当前曲及清空的产品行为正在调研，尚未确定。
+日期：2026-11-15。本记录只验证 #2 的候选接入，不是完整多列表实现。当前规则保留单曲自然循环和宿主失败处理；清空当前列表需停止并清除待播，具体权威规格见主需求文件。
 
 ## 隔离环境
 
@@ -34,10 +34,20 @@ node --test --test-name-pattern='online native next' test/mv3-session.test.mjs
 
 ### 清空后重建队列会使旧待播回流
 
-独立的顺序模式隔离会话使用相同的本地静音音频：播放 A，调用宿主原生 `addToNext(B)`，调用 `MusicQueue.clearQueue()` 后观察空数组，再通过 `setQueue([D])` 重建非空队列。点击原生下一首后，Electron `media-started-playing` 事件和宿主当前曲一起显示 B 开始播放，队列变为 `[D, B]`。这证明该场景的清空没有清掉宿主私有待播，旧 B 在重建后被选中并重新进入队列；不能把原生清空解释成清空待播。此观察是隔离合成资源的实际媒体启动，不证明真实账号下的行为或决定用户应采用何种清空语义。
+独立的顺序模式隔离会话使用相同的本地静音音频：播放 A，调用宿主原生 `addToNext(B)`，调用 `MusicQueue.clearQueue()` 后观察空数组，再通过 `setQueue([D])` 重建非空队列。点击原生下一首后，Electron `media-started-playing` 事件和宿主当前曲一起显示 B 开始播放，队列变为 `[D, B]`；前后模式均为 `3`。这证明该场景的清空没有清掉宿主私有待播，旧 B 在重建后被选中并重新进入队列；不能把原生清空解释成清空待播。此观察是隔离合成资源的实际媒体启动，不证明真实账号下的行为或决定用户应采用何种清空语义。
 
 `node --test --test-name-pattern='clearing the native' test/mv3-session.test.mjs` 先因缺少此观察结果失败，加入相同隔离环境中的最小探针后通过；没有实现额外的清空或删除策略。
 
+### 原生点歌和播放全部不能清除旧待播
+
+在各自独立的静音音频会话中，先播放 A 并通过宿主 `addToNext(B)` 安排 B，然后分别使用已暴露的 `addSongToQueue(D)` 主动点歌、`addPlaylistToQueue([D], false)` 播放全部，或先用 `setQueue([D])` 替换当前队列再点播 D。三种操作均实际启动 D；此时点击原生下一首，媒体启动事件与当前曲共同显示 B 开始，得到 A→D→B。前后播放模式都为 `3`。这证实上述已测试入口和队列替换不能用于清理旧 B。
+
+`node --test --test-name-pattern='native song selection' test/mv3-session.test.mjs` 和 `node --test --test-name-pattern='native play all' test/mv3-session.test.mjs` 分别先因尚无对应观察结果失败，接入各自隔离会话后通过。这里的通过是复现旧待播回流，不是满足“主动点歌清除旧待播”的产品验收。
+
+[SongQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/SongQueue.js#L16-L49)在创建实例时初始化私有 `NextSong`，但 [PlayerControl 的暴露接口](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1804-L1941)没有提供清除或重排该数组的操作。[PlayerControl 卸载](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1755-L1792)会调用 [AudioController.destroy](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/AudioController.js#L279-L286)，暂停并重载音频；明确清空、主动点歌和切换播放列表允许终止旧播放会话，因此可进一步研究实例重建，而普通整理仍不能用它打断当前歌曲。卸载还会调用 `ipcRenderer.removeAllListeners` 删除多个频道的全部监听，目标 preload 将其直接转发至 Electron IPC；可能影响其他监听者，须验证并限制，不能视为仅清理插件资源。组件重建、旧异步结果、模式与音量保持及新实例是否自动播放尚未通过验证。
+
+目前没有在已核对的暴露方法和活动实例上找到可恢复、不中断当前曲的旧待播清除入口。这不是穷举全部可能实现方式，也不能推断随机模式等其他场景不可能；但仅调用目前验证过的原生 `addToNext`、点歌、播放全部或队列清空，不能保证主动点歌或真正切换列表后旧待播不回流。若最终清空规则也要求清除待播，相同缺口同样适用；清空的最终语义以更新后的权威规格为准。
+
 ## 仍需核查
 
-随机模式、暂停添加、单曲循环下的待播行为、连续重复添加与手动重排、主动点歌和切换列表时清除旧待播，以及真实在线鉴权和系统入口均未在此实验通过。私有 `NextSong` 的插入、消费与清理边界尚需逐项证明；模式保持不变并不自动解决这些问题。删除/清空策略等待用户根据产品调研确认，不依据旧规格推断。#2 是否通过应依据更新后的权威规格及实际验证，不以本次候选单独认定。
+随机模式、暂停添加、单曲循环下的待播行为、连续重复添加与手动重排、主动点歌和切换列表时清除旧待播，以及真实在线鉴权和系统入口均未在此实验通过。私有 `NextSong` 的插入、消费与清理边界尚需逐项证明；模式保持不变并不自动解决这些问题。#2 是否通过应依据更新后的权威规格及实际验证，不以本次候选单独认定。

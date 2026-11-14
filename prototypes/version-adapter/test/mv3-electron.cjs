@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url');
 const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
-const nativePlayback = ['native-fifo', 'native-clear'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -64,6 +64,9 @@ app.whenReady().then(async () => {
       let savedD;
       window.__nativeTrial = {
         async start() { await host.player.addSongToQueue('A', 'A', '', 'fixture'); },
+        async selectD() { await host.player.addSongToQueue('D', 'D', '', 'fixture'); },
+        async playAllD() { await host.player.addPlaylistToQueue([{ hash: 'D', name: 'D', author: 'fixture', timelen: 1200 }], false); },
+        async switchD() { host.queue.setQueue([host.rawQueue().find(song => song.hash === 'D')]); await host.player.addSongToQueue('D', 'D', '', 'fixture'); },
         add() { host.player.addToNext('B', 'B', '', 'fixture', 1200); host.player.addToNext('C', 'C', '', 'fixture', 1200); },
         addB() { host.player.addToNext('B', 'B', '', 'fixture', 1200); },
         clear() { savedD = host.rawQueue().find(song => song.hash === 'D'); host.queue.clearQueue(); },
@@ -88,7 +91,7 @@ app.whenReady().then(async () => {
       await Promise.all(observations);
       const modeAfter = await run("localStorage.getItem('player_playback_mode')");
       result.playback = { started, nativeOrder, correctedOrder, modeBefore, modeAfter };
-    } else {
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'native-clear') {
       await run('window.__nativeTrial.addB()');
       await run('window.__nativeTrial.clear()');
       const afterClear = await run('window.__nativeTrial.order()');
@@ -98,7 +101,18 @@ app.whenReady().then(async () => {
       await waitFor(() => started.length >= 2);
       await Promise.all(observations);
       const afterNext = await run('window.__nativeTrial.order()');
-      result.playback = { started, afterClear, rebuilt, afterNext };
+      const modeAfter = await run("localStorage.getItem('player_playback_mode')");
+      result.playback = { started, afterClear, rebuilt, afterNext, modeBefore, modeAfter };
+    } else {
+      await run('window.__nativeTrial.addB()');
+      const action = process.env.MOEKOE_TEST_SCENARIO === 'native-play-all' ? 'playAllD' : process.env.MOEKOE_TEST_SCENARIO === 'native-switch' ? 'switchD' : 'selectD';
+      await run(`window.__nativeTrial.${action}()`);
+      await waitFor(() => started.includes('D'));
+      await run("document.querySelector('button[title=下一首]').click()");
+      await waitFor(() => started.length >= 3);
+      await Promise.all(observations);
+      const modeAfter = await run("localStorage.getItem('player_playback_mode')");
+      result.playback = { started, modeBefore, modeAfter };
     }
     await run('window.__nativeTrial.dispose()');
   }
