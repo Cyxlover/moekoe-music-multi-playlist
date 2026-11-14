@@ -38,7 +38,7 @@ const server = http.createServer((req, res) => {
   const requestedName = decodeURIComponent(url.pathname);
   const name = requestedName.startsWith('/fixture/assets/') ? requestedName.slice('/fixture'.length) : requestedName;
   res.setHeader('Cache-Control', 'no-store');
-  const media = (name === '/fixture/' || name === '/fixture/index.html') && url.search === '?playback=1' ? "'self'" : "'none'";
+  const media = (name === '/fixture/' || name === '/fixture/index.html') && url.search === '?playback=1' ? "'self' blob:" : "'none'";
   res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src ${media}; frame-src 'self'; object-src 'none'; base-uri 'self'`);
   if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
   if (name === '/fixture-hold') {
@@ -54,7 +54,7 @@ const server = http.createServer((req, res) => {
     for (const response of held) response.end('released');
     held.clear(); res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ released: count, cancelled: cancelledHolds }));
   }
-  if (name === '/fixture-tone.wav' && ['A', 'B', 'C', 'D'].includes(url.searchParams.get('track'))) {
+  if (name === '/fixture-tone.wav' && ['A', 'B', 'C', 'D', 'CLOUD_X'].includes(url.searchParams.get('track'))) {
     res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Content-Length', tone.length); return res.end(tone);
   }
   if (name === '/build.json') {
