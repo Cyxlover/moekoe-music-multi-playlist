@@ -19,7 +19,7 @@
 用户已选择路线A：允许1.7.2版本锁定私有对象适配。
 菜单与来源范围见 `docs/adr/0004-online-only-add-menu.md`：仅在线歌曲新增右键添加；本地/云盘保留队列播放、记录及恢复。
 播放、删除与清空按 `docs/research/native-playback-behavior.md` 的综合规则执行：当前曲保护；确认清空当前列表即停止并清内容和记录，保留模式；普通整理不断音。
-最新范围见 `docs/requirements/limited-v1-scope.md`：取消插件待播，任意目标列表统一追加、同列表去重不移动。进入实现前阅读当前 `docs/requirements/multi-playlist-issue-spec.md`。
+最新范围见 `docs/requirements/limited-v1-scope.md`：取消插件待播，任意目标列表统一追加；同来源重复不移动，同列表同 hash 跨来源需明确冲突选择，只采用一种来源。进入实现前阅读当前 `docs/requirements/multi-playlist-issue-spec.md`。
 当前授权原型代码和隔离验证，不安装到当前异常客户端、不操作真实账号/队列，不生成发布安装包。
 具体范围及对旧限制的替代见 `docs/adr/0003-version-adapter-prototype.md`；按最新范围验证普通队列及来源能力；不再以已取消的待播仲裁作为门槛。
 保留现有文件，不修改 MoeKoe Music 主程序，不执行部署或发布。
