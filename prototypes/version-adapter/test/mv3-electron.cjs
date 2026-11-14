@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -40,7 +40,7 @@ app.whenReady().then(async () => {
   if (!loaded) throw new Error('Manager did not load diagnostic extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
-  const search = nativePlayback ? '?playback=1' : '';
+  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : '?playback=1') : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-original') {
@@ -120,12 +120,13 @@ app.whenReady().then(async () => {
   }
   if (nativePlayback) {
     const setupTrial = `(async () => {
-      if (!window.__prototypeSandbox?.synthetic || location.search !== '?playback=1') throw new Error('Synthetic playback fixture required');
+      if (!window.__prototypeSandbox?.synthetic || new URLSearchParams(location.search).get('playback') !== '1') throw new Error('Synthetic playback fixture required');
       const m = await import('/adapter.mjs');
       const bytes = url => new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = () => x.status === 200 ? resolve(x.response) : reject(new Error('script')); x.onerror = reject; x.send(); });
       const proof = await m.verifyBuild(document, bytes);
       let host = m.connectHost(document, proof);
       const oldPlayer = host.player;
+      let stopProjection = null;
       if (typeof host.player.addToNext !== 'function' || typeof host.queue.setQueue !== 'function') throw new Error('Native candidate unavailable');
       let savedD;
       window.__nativeTrial = {
@@ -148,6 +149,28 @@ app.whenReady().then(async () => {
         queueIdentity() { return host.rawQueue().map(song => { const x = m.describeSong(song); return x.source + ':' + x.id; }); },
         seedCollisionQueue() { host.queue.setQueue([{ id: 1, hash: 'A', name: 'online A' }, { id: 2, hash: 'A', name: 'cloud A', isCloud: true }, { id: 3, hash: 'D', name: 'online D' }]); },
         rotateCollision() { const q = host.rawQueue(); host.queue.setQueue([q[1], q[2], q[0]]); },
+        installSequentialProjection() {
+          const ref = host.player.currentSong, logical = host.rawQueue(), lease = host.account();
+          const descriptor = ref && Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ref), 'value');
+          if (!ref?.__v_isRef || Object.hasOwn(ref, 'value') || !descriptor?.get || !descriptor?.set || !Object.isExtensible(ref)) throw new Error('Unverified current-song ref');
+          const identity = song => (song?.isLocal ? 'local:' : song?.isCloud ? 'cloud:' : 'online:') + (song?.hash || '');
+          const read = function () { return descriptor.get.call(this); };
+          const write = function (song) {
+            descriptor.set.call(this, song);
+            const current = host.account();
+            if (!current.id || current.id !== lease.id || current.generation !== lease.generation) return;
+            const index = logical.findIndex(item => identity(item) === identity(song));
+            if (index >= 0) host.queue.setQueue(localStorage.getItem('player_playback_mode') === '1' ? [...logical.slice(index), ...logical.slice(0, index)] : logical.slice(index));
+          };
+          Object.defineProperty(ref, 'value', { get: read, set: write, configurable: true });
+          stopProjection = () => {
+            const own = Object.getOwnPropertyDescriptor(ref, 'value');
+            if (own?.get !== read || own?.set !== write) throw new Error('Projection ownership changed');
+            delete ref.value;
+            host.queue.setQueue(logical);
+          };
+        },
+        removeProjection() { stopProjection?.(); stopProjection = null; },
         async seedMixedQueue() {
           const data = await new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', '/fixture-tone.wav?track=A'); x.responseType = 'arraybuffer'; x.onload = () => x.status === 200 ? resolve(x.response) : reject(new Error('fixture audio')); x.onerror = reject; x.send(); });
           host.queue.setQueue([{ id: 1, hash: 'A', name: 'online A' }, { id: 2, hash: 'local_FIXTURE', name: 'local fixture', isLocal: true, file: new File([data], 'fixture.wav', { type: 'audio/wav' }), timeLength: 1200 }, { id: 3, hash: 'CLOUD_X', name: 'cloud fixture', isCloud: true, timeLength: 1200 }, { id: 4, hash: 'D', name: 'online D' }]);
@@ -181,18 +204,43 @@ app.whenReady().then(async () => {
     })()`;
     await run(setupTrial);
     const started = [], observations = [];
-    win.webContents.on('media-started-playing', () => { const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => started.push(value))); });
+    win.webContents.on('media-started-playing', () => { const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => started.push(value))); });
     let volumeBefore;
     if (process.env.MOEKOE_TEST_SCENARIO === 'native-reload') {
       volumeBefore = await run("{ const slider = document.querySelector('.volume-slider input'); slider.value = '35'; slider.dispatchEvent(new Event('input', { bubbles: true })); slider.value; }");
     }
     const modeBefore = await run("localStorage.getItem('player_playback_mode')");
     const accountBefore = await run('window.__nativeTrial.account()');
-    if (['ordinary-collision-next', 'ordinary-rotation'].includes(process.env.MOEKOE_TEST_SCENARIO)) await run('window.__nativeTrial.seedCollisionQueue()');
+    if (['ordinary-collision-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO)) await run('window.__nativeTrial.seedCollisionQueue()');
+    if (['ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO)) await run('window.__nativeTrial.installSequentialProjection()');
     if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-mixed-next') await run('window.__nativeTrial.seedMixedQueue()');
     await run('window.__nativeTrial.start()');
-    await waitFor(() => ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(process.env.MOEKOE_TEST_SCENARIO) ? started.some(value => value.hash === 'A') : started.includes('A'));
-    if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-rotation') {
+    await waitFor(() => ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? started.some(value => value.hash === 'A') : started.includes('A'));
+    if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-previous') {
+      await waitFor(() => started.some(value => value.source === 'cloud'));
+      await run("document.querySelector('button[title=上一首]').click()");
+      await waitFor(() => started.length >= 3);
+      await Promise.all(observations);
+      const modeAfter = await run("localStorage.getItem('player_playback_mode')");
+      await run('window.__nativeTrial.removeProjection()');
+      result.ordinary = { started, modeAfter };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop') {
+      await waitFor(() => started.length >= 4);
+      await Promise.all(observations);
+      const modeAfter = await run("localStorage.getItem('player_playback_mode')");
+      await run('window.__nativeTrial.removeProjection()');
+      result.ordinary = { started, modeAfter, queueRestored: await run('window.__nativeTrial.queueIdentity()') };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-sequence') {
+      await waitFor(() => started.some(value => value.hash === 'D'));
+      await delay(1500);
+      await Promise.all(observations);
+      const queueDuring = await run('window.__nativeTrial.queueIdentity()');
+      const persistedDuring = await run("JSON.parse(localStorage.getItem('MusicQueue')).queue.map(song => (song.isLocal ? 'local:' : song.isCloud ? 'cloud:' : 'online:') + song.hash)");
+      const playingAfter = await run('window.__nativeTrial.playing()');
+      const modeAfter = await run("localStorage.getItem('player_playback_mode')");
+      await run('window.__nativeTrial.removeProjection()');
+      result.ordinary = { started, queueDuring, persistedDuring, playingAfter, modeAfter, queueRestored: await run('window.__nativeTrial.queueIdentity()') };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-rotation') {
       await waitFor(() => started.some(value => value.source === 'cloud'));
       await run('window.__nativeTrial.rotateCollision()');
       const projectedQueue = await run('window.__nativeTrial.queueIdentity()');

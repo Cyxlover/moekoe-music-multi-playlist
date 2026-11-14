@@ -19,10 +19,14 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 | 同 hash 在线和云盘 | 在线 A 已在宿主队列时，点播同 hash 的云盘 A，当前曲成为云盘 A 并实际启动，但原生队列仍只保留在线 A 和 D | 插件一定无法用其他合法适配方案维护来源身份 |
 | 同 hash 顺序推进 | 测试直接把宿主队列设为 `[online:A, cloud:A, online:D]`，顺序模式下实际启动 `online:A → cloud:A → cloud:A`，没有到 D；源码按 hash 查找当前下标，命中第一项 | 已穷尽所有不改宿主的方案；该问题与已取消的插件待播无关 |
 | 简单轮换宿主队列的反例 | 从上述队列播放到 cloud:A 后，测试把宿主队列轮换为 `[cloud:A, online:D, online:A]`；模式保持顺序，随后确实到 D，但 D 后又播放 online:A，未在原末尾停止 | 所有可能的投影或更完整适配都不可行；此轮换只是被证伪的候选，不是插件方案 |
+| 单实例引用与顺序后缀投影 | 测试仅为当前播放器实例的 `currentSong` ref 添加可恢复的自有访问器，按来源和 hash 把宿主队列投影为当前曲起的后缀。顺序模式实际启动 `online:A → cloud:A → online:D`，末曲结束停止；到 D 时运行队列及 `localStorage.MusicQueue` 均只有 `[online:D]`，测试清理后恢复完整队列 | 保留了宿主完整队列、正常退出以外的恢复、宿主队列界面，或可以用于正式插件；投影会改变宿主实际队列及其持久状态 |
+| 同一候选的列表循环与上一首 | 列表循环模式实际启动 `online:A → cloud:A → online:D → online:A`；顺序模式播放到 cloud:A 时点原生上一首，实际播放 online:D，未回到 online:A | 已支持原生上一首、其他模式或完整列表；两个模式的局部自然推进通过不能抵消上一首反例 |
 | 原诊断加载 file 页面 | 固定生产前端的 file 副本完成 Vue 挂载；现有清单只匹配 localhost，诊断控件没有注入 | 真实客户端不支持扩展或无法实现 file 注入 |
 | 测试限定的 file 诊断 | 临时扩展副本改为 `file:///*` 匹配并调整 file 消息与 XHR 语义后，原管理器加载成功，MAIN、ISOLATED、Worker 完成只读诊断；合成账号和三来源摘要正确 | 原清单已通过、全文件权限安全、真实客户端和 preload 已通过 |
 
 同 hash 结果是当前独立风险：仅以来源复合键保存插件自己的列表，不会自动改变宿主内部按 hash 定位当前曲目的方式；不得伪造请求 hash。需要验证可恢复的宿主适配或其他符合约束的方案，不得把该反例扩大为所有方案不可能。
+
+上述投影仅存在于测试进程，未修改 Vue 原型、音频或宿主文件；不改变歌曲 hash 或播放模式。它捕获一次逻辑列表，清理时整体恢复该快照，因此运行中编辑可能被覆盖；中途退出时持久化的后缀可能丢失前面的宿主条目。账号更替、异步任务、随机模式、真实队列 UI 和插件卸载等生命周期均未通过验证，不能投入使用。[固定源码的自然结束和上一首/下一首](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1101-L1157)分别在播放器闭包直接按 hash 查索引；已核对的实例暴露字段没有来源索引解析器替换入口。随机历史也在播放器内部按索引维护，而 `setQueue` 只替换数组，故轮换或截短队列不能假定随机历史仍正确。固定源码与指定指纹 bundle 对照过相关分支，但未证明不存在其他合法接缝。当前缺口是保留完整队列、来源身份及模式时，可靠定位同 hash 的当前来源并执行正确的上一首、下一首和自然结束；不能把投影反例扩展为所有方案绝对不可能。
 
 本插件不再调用原生 `addToNext`；用户仍可能通过 MoeKoe 自身功能使用原生“下一首”。[此前隔离观察](native-next-playback-experiment.md)表明宿主自己的私有状态可能跨队列清空等操作残留；这些是外部兼容边界，不是要求插件实现、删除或接管原菜单，也不能假定其始终为空。
 
@@ -33,5 +37,7 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 ## 测试记录与未完成项
 
 普通追加、播放中追加、三来源点播及同 hash 反例均先以对应会话断言运行，因缺少场景观测失败，接入隔离探针后定向命令通过。file 原诊断测试先因缺少 file 页观测失败，创建临时生产资源副本后通过；file 测试变体最初报告 `script unavailable`，原因是测试 CSP 禁止本地 XHR，允许仅同源连接并继续由 Electron 请求过滤限制地址后通过。所有结果仅是所列隔离行为，不是完整功能验收。
+
+投影测试逐项先观察缺失断言或场景失败，再增加仅测试用的单实例访问器和媒体观察，分别运行 `node --test --test-name-pattern='scoped current-song projection can stop' test/mv3-session.test.mjs`、`node --test --test-name-pattern='projection can keep the original list loop' test/mv3-session.test.mjs`、`node --test --test-name-pattern='sequential suffix projection changes' test/mv3-session.test.mjs`。新增持久化观察先失败为 `persistedDuring` 未定义，再记录宿主持久化结果后通过。命令从 `prototypes/version-adapter` 运行，须按照 [README](../../prototypes/version-adapter/README.md) 准备隔离 runtime，并将当前测试入口复制到该 runtime；不得启动已安装程序。
 
 还需在获得用户允许的可用环境验证真实 file 页扩展生命周期、真实账户切换及旧异步结果、本地文件句柄恢复、云盘鉴权、不同来源相同 hash 的可靠推进、歌曲级记录和当前列表同步。五列表产品功能、去重、错误回滚和 UI 尚未因本报告自动完成。
