@@ -6,6 +6,7 @@ const { pathToFileURL } = require('node:url');
 const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
+const nativePlayback = ['native-fifo', 'native-clear'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -13,7 +14,7 @@ app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE lo
 app.commandLine.appendSwitch('proxy-server', 'http://127.0.0.1:9');
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1');
 app.commandLine.appendSwitch('disable-background-networking');
-if (process.env.MOEKOE_TEST_SCENARIO === 'native-fifo') app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+if (nativePlayback) app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.disableHardwareAcceleration();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function waitFor(fn) {
@@ -36,8 +37,8 @@ app.whenReady().then(async () => {
   const loaded = manager.getLoadedExtensions().find(item => item.name === 'MoeKoe isolated diagnostic prototype');
   if (!loaded) throw new Error('Manager did not load diagnostic extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
-  if (process.env.MOEKOE_TEST_SCENARIO === 'native-fifo') win.webContents.setAudioMuted(true);
-  const search = process.env.MOEKOE_TEST_SCENARIO === 'native-fifo' ? '?playback=1' : '';
+  if (nativePlayback) win.webContents.setAudioMuted(true);
+  const search = nativePlayback ? '?playback=1' : '';
   await win.loadURL(`http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
   await waitFor(() => run("document.querySelector('[data-moekoe-mv3-diagnostic]') !== null"));
@@ -53,16 +54,20 @@ app.whenReady().then(async () => {
     ? "{ const button = document.querySelector('[data-moekoe-mv3-diagnostic] button'); button.click(); button.click(); }"
     : "document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
   const result = await waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); } catch { return null; } })()"));
-  if (process.env.MOEKOE_TEST_SCENARIO === 'native-fifo') {
+  if (nativePlayback) {
     await run(`(async () => {
       if (!window.__prototypeSandbox?.synthetic || location.search !== '?playback=1') throw new Error('Synthetic playback fixture required');
       const m = await import('/adapter.mjs');
       const bytes = url => new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = () => x.status === 200 ? resolve(x.response) : reject(new Error('script')); x.onerror = reject; x.send(); });
       const host = m.connectHost(document, await m.verifyBuild(document, bytes));
       if (typeof host.player.addToNext !== 'function' || typeof host.queue.setQueue !== 'function') throw new Error('Native candidate unavailable');
+      let savedD;
       window.__nativeTrial = {
         async start() { await host.player.addSongToQueue('A', 'A', '', 'fixture'); },
         add() { host.player.addToNext('B', 'B', '', 'fixture', 1200); host.player.addToNext('C', 'C', '', 'fixture', 1200); },
+        addB() { host.player.addToNext('B', 'B', '', 'fixture', 1200); },
+        clear() { savedD = host.rawQueue().find(song => song.hash === 'D'); host.queue.clearQueue(); },
+        rebuild() { host.queue.setQueue([savedD]); },
         order() { return host.rawQueue().map(song => song.hash); },
         correct() { const q = host.rawQueue(); host.queue.setQueue(['A', 'B', 'C', 'D'].map(hash => q.find(song => song.hash === hash))); },
         current() { return m.unref(host.player.currentSong)?.hash || ''; },
@@ -74,14 +79,27 @@ app.whenReady().then(async () => {
     const modeBefore = await run("localStorage.getItem('player_playback_mode')");
     await run('window.__nativeTrial.start()');
     await waitFor(() => started.includes('A'));
-    await run('window.__nativeTrial.add()');
-    const nativeOrder = await run('window.__nativeTrial.order()');
-    await run('window.__nativeTrial.correct()');
-    const correctedOrder = await run('window.__nativeTrial.order()');
-    await waitFor(() => started.length >= 4);
-    await Promise.all(observations);
-    const modeAfter = await run("localStorage.getItem('player_playback_mode')");
-    result.playback = { started, nativeOrder, correctedOrder, modeBefore, modeAfter };
+    if (process.env.MOEKOE_TEST_SCENARIO === 'native-fifo') {
+      await run('window.__nativeTrial.add()');
+      const nativeOrder = await run('window.__nativeTrial.order()');
+      await run('window.__nativeTrial.correct()');
+      const correctedOrder = await run('window.__nativeTrial.order()');
+      await waitFor(() => started.length >= 4);
+      await Promise.all(observations);
+      const modeAfter = await run("localStorage.getItem('player_playback_mode')");
+      result.playback = { started, nativeOrder, correctedOrder, modeBefore, modeAfter };
+    } else {
+      await run('window.__nativeTrial.addB()');
+      await run('window.__nativeTrial.clear()');
+      const afterClear = await run('window.__nativeTrial.order()');
+      await run('window.__nativeTrial.rebuild()');
+      const rebuilt = await run('window.__nativeTrial.order()');
+      await run("document.querySelector('button[title=下一首]').click()");
+      await waitFor(() => started.length >= 2);
+      await Promise.all(observations);
+      const afterNext = await run('window.__nativeTrial.order()');
+      result.playback = { started, afterClear, rebuilt, afterNext };
+    }
     await run('window.__nativeTrial.dispose()');
   }
   if (process.env.MOEKOE_TEST_SCENARIO === 'double') {

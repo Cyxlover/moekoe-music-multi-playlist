@@ -32,6 +32,12 @@ node --test --test-name-pattern='online native next' test/mv3-session.test.mjs
 
 按 [PlayerControl 自然结束](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L409-L422)和[下一首分支](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1101-L1157)静态推导：清空不会由上述数组操作主动暂停音频；单曲循环维持原生循环；空队列的顺序模式在结束时满足 `-1 === -1` 而返回，其他非单曲模式走空队列提示。若通过内部操作移除当前曲而队列仍非空，待播优先；无待播时当前 hash 找不到，宿主选择队首，未必是被删曲原来后一首。以上是源码推导，没有逐场景实际验证弹窗、播放状态或重新开始行为。原生界面没有“删除当前曲”入口，不应声称只复用现有 UI 就支持该操作。
 
+### 清空后重建队列会使旧待播回流
+
+独立的顺序模式隔离会话使用相同的本地静音音频：播放 A，调用宿主原生 `addToNext(B)`，调用 `MusicQueue.clearQueue()` 后观察空数组，再通过 `setQueue([D])` 重建非空队列。点击原生下一首后，Electron `media-started-playing` 事件和宿主当前曲一起显示 B 开始播放，队列变为 `[D, B]`。这证明该场景的清空没有清掉宿主私有待播，旧 B 在重建后被选中并重新进入队列；不能把原生清空解释成清空待播。此观察是隔离合成资源的实际媒体启动，不证明真实账号下的行为或决定用户应采用何种清空语义。
+
+`node --test --test-name-pattern='clearing the native' test/mv3-session.test.mjs` 先因缺少此观察结果失败，加入相同隔离环境中的最小探针后通过；没有实现额外的清空或删除策略。
+
 ## 仍需核查
 
 随机模式、暂停添加、单曲循环下的待播行为、连续重复添加与手动重排、主动点歌和切换列表时清除旧待播，以及真实在线鉴权和系统入口均未在此实验通过。私有 `NextSong` 的插入、消费与清理边界尚需逐项证明；模式保持不变并不自动解决这些问题。删除/清空策略等待用户根据产品调研确认，不依据旧规格推断。#2 是否通过应依据更新后的权威规格及实际验证，不以本次候选单独认定。
