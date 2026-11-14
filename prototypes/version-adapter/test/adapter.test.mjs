@@ -151,3 +151,57 @@ test('every list mutation rejects a stale account lease', () => {
   ]) assert.throws(run, /过期操作/);
   assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0]);
 });
+
+test('clearing needs the confirmation the user accepted and changes nothing before it', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.add(2, { hash: 'a' }, lease); lists.add(2, { hash: 'b' }, lease); lists.note(2, { hash: 'b' }, lease);
+  const request = lists.requestClear(2, lease);
+  assert.equal(request.items, 2);
+  assert.equal(request.index, 2);
+  assert.deepEqual(lists.items(2).map(song => song.hash), ['a', 'b']);
+  assert.equal(lists.recordOf(2).hash, 'b');
+  assert.deepEqual(lists.confirmClear(request.token, lease), { index: 2, items: 0, record: null });
+  assert.deepEqual(lists.items(2), []);
+  assert.equal(lists.recordOf(2), null);
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0]);
+});
+
+test('a clear confirmation is single use and dies with the account generation', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.add(0, { hash: 'a' }, lease);
+  const request = lists.requestClear(0, lease);
+  lists.confirmClear(request.token, lease);
+  assert.throws(() => lists.confirmClear(request.token, lease), /确认已失效/);
+  lists.add(1, { hash: 'b' }, lease);
+  const other = lists.requestClear(1, lease);
+  f.change(900000002);
+  f.change(900000001);
+  assert.throws(() => lists.confirmClear(other.token, lists.lease()), /确认已失效/);
+  assert.deepEqual(lists.items(1).map(song => song.hash), ['b']);
+});
+
+test('a deferred play intent is voided by a confirmed clear before it reaches the host', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.add(0, { hash: 'a' }, lease); lists.add(0, { hash: 'b' }, lease);
+  const intent = lists.beginPlay(0, lease);
+  assert.equal(lists.commitPlay(intent.token, lease), true);
+  const deferred = lists.beginPlay(0, lease);
+  const request = lists.requestClear(0, lease);
+  lists.confirmClear(request.token, lease);
+  assert.throws(() => lists.commitPlay(deferred.token, lease), /播放意图已失效/);
+});
+
+test('a play intent cannot be replayed and dies with the account generation', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.add(1, { hash: 'a' }, lease);
+  const intent = lists.beginPlay(1, lease);
+  lists.commitPlay(intent.token, lease);
+  assert.throws(() => lists.commitPlay(intent.token, lease), /播放意图已失效/);
+  const other = lists.beginPlay(1, lease);
+  f.change(900000002);
+  assert.throws(() => lists.commitPlay(other.token, lists.lease()), /播放意图已失效/);
+});

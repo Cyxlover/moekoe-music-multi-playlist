@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -238,6 +238,43 @@ app.whenReady().then(async () => {
         async startCloud() { await host.player.addCloudMusicToQueue('CLOUD_X', 'cloud fixture', 'fixture', 1200, ''); },
         async startCloudSameHash() { await host.player.addCloudMusicToQueue('A', 'cloud fixture A', 'fixture', 1200, ''); },
         startPendingB() { void host.player.addSongToQueue('B', 'B', '', 'fixture'); },
+        async clearSetup() {
+          const online = hash => m.describeSong({ hash, name: hash, cacheKey: hash });
+          lists.add(2, online('A'), lease); lists.add(2, online('D'), lease); lists.note(2, online('D'), lease);
+          lists.add(3, online('A'), lease); lists.note(3, online('A'), lease);
+          const other = lists.requestClear(3, lease);
+          lists.confirmClear(other.token, lease);
+          const request = lists.requestClear(2, lease);
+          return {
+            otherClear: { itemsAfter: lists.items(3).length, recordAfter: lists.recordOf(3) },
+            request,
+            currentListBefore: lists.items(2).map(song => song.hash),
+            recordBefore: lists.recordOf(2)?.hash ?? null
+          };
+        },
+        async deferPlayB() {
+          const intent = lists.beginPlay(2, lease);
+          window.__deferred = { state: 'pending', token: intent.token };
+          window.__deferred.ready = new Promise(resolve => { window.__deferred.release = resolve; });
+          void (async () => {
+            await window.__deferred.ready;
+            try {
+              lists.commitPlay(intent.token, lease);
+              window.__deferred.state = 'committed';
+              await host.player.addSongToQueue('B', 'B', '', 'fixture');
+              window.__deferred.state = 'played';
+            } catch (error) { window.__deferred.state = 'rejected'; window.__deferred.error = error.message; }
+          })();
+          return { token: intent.token, state: window.__deferred.state };
+        },
+        releaseDeferredPlay() { window.__deferred.release(); return true; },
+        deferredState() { return { state: window.__deferred.state, error: window.__deferred.error ?? null }; },
+        async finishClear(token) {
+          host.player.pause();
+          host.queue.clearQueue();
+          const confirmed = lists.confirmClear(token, lease);
+          return { confirmed, items: lists.items(2).map(song => song.hash), record: lists.recordOf(2)?.hash ?? null };
+        },
         async restorePlan() {
           const online = hash => m.describeSong({ hash, name: hash, cacheKey: hash });
           lists.add(2, online('A'), lease); lists.add(2, online('D'), lease); lists.note(2, online('D'), lease);
@@ -422,6 +459,26 @@ app.whenReady().then(async () => {
       await waitFor(() => started.includes('B'));
       await Promise.all(observations);
       result.ordinary = { started, oldWriteRejected, accountAfter: await run('window.__nativeTrial.account()'), currentAfter: await run('window.__nativeTrial.current()') };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-confirm-clear') {
+      const setup = await run('window.__nativeTrial.clearSetup()');
+      const afterOtherClear = { current: await run('window.__nativeTrial.current()'), playing: await run('window.__nativeTrial.playing()'), queue: await run('window.__nativeTrial.order()'), starts: started.length };
+      const deferred = await run('window.__nativeTrial.deferPlayB()');
+      const cleared = await run(`window.__nativeTrial.finishClear(${JSON.stringify(setup.request.token)})`);
+      await run('window.__nativeTrial.releaseDeferredPlay()');
+      await delay(900);
+      const deferredAfter = await run('window.__nativeTrial.deferredState()');
+      await Promise.all(observations);
+      result.ordinary = { setup, afterOtherClear, deferred, cleared, deferredAfter, started, queueAfter: await run('window.__nativeTrial.order()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-clear-host-pending') {
+      // Reproduces the host's own semantics: a play request already inside the host is not
+      // retracted by clearQueue. Recorded, not asserted as a plugin guarantee.
+      await run("window.__prototypeSandbox.holdSongHash = 'B'; window.__nativeTrial.startPendingB(); true");
+      await waitFor(() => run('window.__prototypeSandbox.songRequestHeld === true'));
+      await run('window.__nativeTrial.pauseAndClear()');
+      await run('window.__prototypeSandbox.releaseHeldSong(); true');
+      await delay(900);
+      await Promise.all(observations);
+      result.ordinary = { started, queueAfter: await run('window.__nativeTrial.order()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
     } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-clear') {
       await run('window.__nativeTrial.pauseAndClear()');
       await delay(1600);

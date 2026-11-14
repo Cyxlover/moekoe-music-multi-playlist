@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -347,6 +347,43 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.ordinary.listenersAfter, result.ordinary.listenersBefore);
       assert.equal(result.ordinary.release.cancelled, 1);
     }
+    if (scenario === 'ordinary-confirm-clear') {
+      const { setup, afterOtherClear, deferred, deferredAfter } = result.ordinary;
+      assert.deepEqual(setup.currentListBefore, ['A', 'D']);
+      assert.equal(setup.recordBefore, 'D');
+      assert.equal(setup.request.index, 2);
+      assert.equal(setup.request.items, 2);
+      assert.deepEqual(setup.otherClear, { itemsAfter: 0, recordAfter: null });
+      // Clearing another list must leave the playing list alone.
+      assert.equal(afterOtherClear.current, 'A');
+      assert.equal(afterOtherClear.playing, true);
+      assert.deepEqual(afterOtherClear.queue, ['A', 'D']);
+      assert.equal(afterOtherClear.starts, 1);
+      assert.equal(deferred.state, 'pending');
+      assert.deepEqual(result.ordinary.cleared, { confirmed: { index: 2, items: 0, record: null }, items: [], record: null });
+      // The plugin's own play intent was already outstanding when the user confirmed: it must be
+      // refused before the host is called, so no song starts after the clear.
+      assert.equal(deferredAfter.state, 'rejected');
+      assert.match(deferredAfter.error, /播放意图已失效/);
+      assert.deepEqual(result.ordinary.started, ['A']);
+      assert.deepEqual(result.ordinary.queueAfter, []);
+      assert.equal(result.ordinary.playingAfter, false);
+      // Observed host behaviour, recorded rather than required: after pause+clearQueue the host still
+      // reports the song it was last on as its current song even though the queue is empty. The
+      // plugin's own playback record lives in the plugin layer, so this does not leak a record.
+      assert.equal(result.ordinary.currentAfter, 'A');
+      assert.ok(!result.ordinary.started.includes('B'), `a refused play must never start: ${JSON.stringify(result.ordinary.started)}`);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-clear-host-pending') {
+      // Host semantics, recorded rather than required: clearQueue does not retract a request
+      // the host already resolved. The plugin's own guarantee is the intent check above.
+      assert.equal(result.ordinary.started[0], 'A');
+      assert.ok(result.ordinary.started.length <= 2, JSON.stringify(result.ordinary.started));
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
     if (scenario === 'ordinary-restore') {
       const last = list => list[list.length - 1];
       const { plan, startsBefore, startsAfterEmpty } = result.ordinary;
@@ -505,6 +542,8 @@ test('removing and reloading the diagnostic extension cleans the refreshed ASAR 
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
+test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
+test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
 test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));
 test('selecting a designated song starts it at its beginning without disturbing the list', { timeout: 60000 }, () => sessionTest('ordinary-select-start'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));

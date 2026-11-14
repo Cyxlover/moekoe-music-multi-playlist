@@ -70,6 +70,11 @@ export function connectHost(document, proof) {
 // rules: 规格 11-13/17（追加末尾、记录跟随身份、恢复回退、清空保留模式由宿主负责）
 export function accountLists(adapter) {
   const groups = new Map();
+  const confirmations = new Map();
+  const intents = new Map();
+  const epochs = [0, 0, 0, 0, 0];
+  let confirmToken = 0;
+  let playToken = 0;
   function selected() {
     const account = adapter.account();
     if (!account.id) throw new Error('未登录');
@@ -142,13 +147,53 @@ export function accountLists(adapter) {
       }
       return { removed: item.id, record: records[index]?.id ?? null };
     },
-    // 清空：清内容和记录；停止播放与“保留模式”由宿主队列负责（本层不持有播放状态）。
+    // 播放意图：插件先取令牌，真正调用宿主前再提交。确认清空或账号切换后令牌作废，
+    // 迟到的结果在碰到宿主之前就被拒（规格 17；宿主的 clearQueue 不会撤回已解析的请求）。
+    beginPlay(index, lease) {
+      const { account } = selected();
+      assertLease(account, lease);
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      const token = `play-${++playToken}`;
+      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index] });
+      return { token, index };
+    },
+    commitPlay(token, lease) {
+      const { account } = selected();
+      assertLease(account, lease);
+      const intent = intents.get(token);
+      if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
+      intents.delete(token);
+      return true;
+    },
+    // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；
+    // 停止播放与“保留模式”由宿主队列负责（本层不持有播放状态）。
+    requestClear(index, lease) {
+      const { account, lists } = selected();
+      assertLease(account, lease);
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      const token = `clear-${++confirmToken}`;
+      confirmations.set(token, { index, account: account.id, generation: account.generation });
+      return { token, index, items: lists[index].length };
+    },
+    cancelClear(token) { return confirmations.delete(token); },
+    confirmClear(token, lease) {
+      const { account, lists, records } = selected();
+      assertLease(account, lease);
+      const pending = confirmations.get(token);
+      if (!pending || pending.account !== account.id || pending.generation !== account.generation) throw new Error('确认已失效：拒绝清空');
+      confirmations.delete(token);
+      lists[pending.index].length = 0;
+      records[pending.index] = null;
+      epochs[pending.index] += 1;
+      return { index: pending.index, items: 0, record: null };
+    },
     clear(index, lease) {
       const { account, lists, records } = selected();
       assertLease(account, lease);
       if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
       lists[index].length = 0;
       records[index] = null;
+      epochs[index] += 1;
       return { items: 0, record: null };
     },
     counts() { return selected().lists.map(list => list.length); }
