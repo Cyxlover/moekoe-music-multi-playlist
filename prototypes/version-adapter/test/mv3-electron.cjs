@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -33,14 +33,43 @@ app.whenReady().then(async () => {
     if (!allowed) blockedRequests++;
     callback({ cancel: !allowed });
   });
+  // A test-owned stand-in for the host's kugouApiService, so the *real* extracted preload can be
+  // exercised: the renderer reaches it only through the genuine ipcMain handlers.
+  const fixtureIpcCalls = [];
+  if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
+    const { ipcMain } = require('electron');
+    const tone = track => `http://127.0.0.1:${port}/fixture-tone.wav?track=${track}&tone=long`;
+    ipcMain.handle('kugouapi:request', async (_event, route, payload) => {
+      const name = String(route).split('?')[0];
+      fixtureIpcCalls.push(name);
+      if (name === '/user/cloud/url' && ['CLOUD_X', 'A'].includes(payload?.params?.hash)) return { status: 200, body: { status: 1, data: { url: tone(payload.params.hash) } }, cookie: [], headers: {} };
+      if (name === '/song/url') {
+        const hash = payload?.params?.hash;
+        if (!['A', 'B', 'C', 'D'].includes(hash)) throw new Error('Unexpected fixture track');
+        return { status: 200, body: { status: 1, url: [tone(hash)], timeLength: 1200 }, cookie: [], headers: {} };
+      }
+      const data = { info: [], list: [], songs: [], total: 0, userid: 900000001, nickname: 'fixture', lists: [], banner: [], rank: [], special: [], songlist: [] };
+      return { status: 200, body: { status: 1, error_code: 0, data }, cookie: [], headers: {} };
+    });
+    ipcMain.handle('kugouapi:get-device', () => ({}));
+    ipcMain.handle('kugouapi:generate-new-device', () => ({}));
+    ipcMain.handle('get-extensions', () => ({ success: true, extensions: [] }));
+    ipcMain.handle('get-extensions-detailed', () => ({ success: true, extensions: [] }));
+    ipcMain.handle('get-api-service-endpoint', () => null);
+  }
   const manager = await import(pathToFileURL(path.join(archive, 'electron', 'extensions', 'extensionManager.js')).href);
+
   if (path.resolve(manager.getExtensionsDirectory()) !== path.resolve(profile, 'extensions')) throw new Error('Manager directory escaped isolated profile');
   await manager.loadChromeExtensions();
   const loaded = manager.getLoadedExtensions().find(item => item.name === 'MoeKoe isolated diagnostic prototype');
   if (!loaded) throw new Error('Manager did not load diagnostic extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
-  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop' ? '?playback=1&mode=2' : ['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&account_reload=1' : '?playback=1') : '';
+  if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
+    win.webContents.on('console-message', event => { if (event?.message) process.stderr.write('RENDERER ' + event.message + '\n'); });
+    win.webContents.on('preload-error', (_event, preloadPath, error) => process.stderr.write('PRELOAD ' + preloadPath + ' ' + (error?.stack || error) + '\n'));
+  }
+  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop' ? '?playback=1&mode=2' : ['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&account_reload=1' : ['native-entry', 'ordinary-select-start'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&tone=long' : '?playback=1') : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-original') {
@@ -252,6 +281,11 @@ app.whenReady().then(async () => {
         correct() { const q = host.rawQueue(); host.queue.setQueue(['A', 'B', 'C', 'D'].map(hash => q.find(song => song.hash === hash))); },
         reorder() { const q = host.rawQueue(); host.queue.setQueue(['A', 'C', 'B', 'D'].map(hash => q.find(song => song.hash === hash))); },
         playing() { return m.unref(host.player.playing); },
+        timeProbe() {
+          const medias = window.__prototypeSandbox.mediaElements || [];
+          return medias.map(element => ({ src: String(element.src).slice(-30), time: Math.round(element.currentTime * 100) / 100, paused: element.paused, duration: Math.round((element.duration || 0) * 10) / 10 }));
+        },
+        time() { const audio = document.querySelector('audio'); return audio ? audio.currentTime : -1; },
         pauseAndClear() { host.player.pause(); host.queue.clearQueue(); },
         current() { return m.unref(host.player.currentSong)?.hash || ''; },
         identity() { const song = m.unref(host.player.currentSong); return { hash: song?.hash || '', source: song?.isLocal ? 'local' : song?.isCloud ? 'cloud' : 'online' }; },
@@ -282,8 +316,9 @@ app.whenReady().then(async () => {
       };
     })()`;
     await run(setupTrial);
-    const started = [], observations = [];
-    win.webContents.on('media-started-playing', () => { const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => started.push(value))); });
+    const started = [], observations = [], stamps = [];
+    const startedAt = Date.now();
+    win.webContents.on('media-started-playing', () => { const at = Date.now() - startedAt; const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => { started.push(value); stamps.push({ at, value: typeof value === 'object' ? value.hash : value }); })); });
     let volumeBefore;
     if (['native-reload', 'ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
       volumeBefore = await run("{ const slider = document.querySelector('.volume-slider input'); slider.value = '35'; slider.dispatchEvent(new Event('input', { bubbles: true })); slider.value; }");
@@ -296,7 +331,40 @@ app.whenReady().then(async () => {
     if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-mixed-next') await run('window.__nativeTrial.seedMixedQueue()');
     await run('window.__nativeTrial.start()');
     await waitFor(() => ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? started.some(value => value.hash === 'A') : started.includes('A'));
-    if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop') {
+    if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
+      const surface = await run(`(() => {
+        const pick = fn => { try { return fn(); } catch (error) { return 'ERR:' + error.message; } };
+        return {
+          sandbox: window.__prototypeSandbox.realPreload === true,
+          top: pick(() => ['electron', 'electronAPI', 'kugouapi'].filter(key => window[key] !== undefined)),
+          ipc: pick(() => Object.keys(window.electron.ipcRenderer)),
+          platform: pick(() => window.electron.platform),
+          api: pick(() => Object.keys(window.electronAPI)),
+          nativeHost: pick(() => Object.keys(window.electronAPI.nativeHost)),
+          kugou: pick(() => Object.keys(window.kugouapi))
+        };
+      })()`);
+      const nextSentAt = Date.now() - startedAt;
+      win.webContents.send('play-next-track');
+      await waitFor(() => started.includes('D'));
+      const nextConfirmedAt = Date.now() - startedAt;
+      const afterNext = { current: await run('window.__nativeTrial.current()'), playing: await run('window.__nativeTrial.playing()'), queue: await run('window.__nativeTrial.order()') };
+      const previousSentAt = Date.now() - startedAt;
+      win.webContents.send('play-previous-track');
+      await waitFor(() => started.filter(value => value === 'A').length >= 2);
+      await Promise.all(observations);
+      result.nativeEntry = { surface, started, stamps, nextSentAt, nextConfirmedAt, previousSentAt, afterNext, currentAfter: await run('window.__nativeTrial.current()'), playingAfter: await run('window.__nativeTrial.playing()'), queueAfter: await run('window.__nativeTrial.order()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')"), ipcRoutes: fixtureIpcCalls };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-select-start') {
+      await delay(1400);
+      const beforeProbe = await run('window.__nativeTrial.timeProbe()');
+      await run('window.__nativeTrial.selectD()');
+      await waitFor(() => started.includes('D'));
+      const startProbe = await run('window.__nativeTrial.timeProbe()');
+      await delay(700);
+      const laterProbe = await run('window.__nativeTrial.timeProbe()');
+      await Promise.all(observations);
+      result.ordinary = { started, beforeProbe, startProbe, laterProbe, playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), queueAfter: await run('window.__nativeTrial.order()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop') {
       await run('window.__nativeTrial.appendOrdinary()');
       await delay(2800);
       await Promise.all(observations);

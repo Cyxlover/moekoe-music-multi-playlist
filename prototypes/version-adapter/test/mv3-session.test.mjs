@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateEntry } from './runtime-preflight.mjs';
-import { createAsarFixture, createFileFixture } from './file-fixture.mjs';
+import { createAsarFixture, createFileFixture, writeAsarEntry } from './file-fixture.mjs';
 import { adaptFileDiagnostic } from './file-diagnostic-variant.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,6 +16,8 @@ const extension = path.join(root, 'mv3-diagnostic');
 const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -70,9 +72,11 @@ async function sessionTest(scenario = 'normal', context) {
       await fs.writeFile(isolated, isolatedText.replace(request, "const pendingAnswer = chrome.runtime.sendMessage({ action: 'diagnose' }); box.dataset.fixtureWaiting = 'yes'; const answer = await pendingAnswer;"));
     }
     const asarFixture = ['asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
+    const realPreload = scenario === 'native-entry' ? await writeAsarEntry(archiveBytes, ['electron', 'preload.cjs'], path.join(profile, 'real-preload.cjs')) : null;
+    if (realPreload) assert.equal(realPreload.sha256, '5512b071870549a82ab7e35200df8148bac5ab29e1eaac9c4f2c59adb220eae6');
     const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
-    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
+    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || realPreload?.path || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(electron, [path.join(root, 'test', 'mv3-electron.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
@@ -85,6 +89,8 @@ async function sessionTest(scenario = 'normal', context) {
     const line = stdout.split(/\r?\n/).find(value => value.startsWith('MOEKOE_RESULT '));
     assert.ok(line, stderr || stdout);
     const result = JSON.parse(line.slice('MOEKOE_RESULT '.length));
+    // MOEKOE_DUMP_RESULT=1 prints the raw observation JSON, for evidence documents.
+    if (process.env.MOEKOE_DUMP_RESULT) console.error(`[${scenario}] ${JSON.stringify(result)}`);
     if (scenario === 'file-original') {
       assert.equal(result.file.productionRoot, true);
       assert.equal(result.file.originalManifestInjected, false);
@@ -146,6 +152,44 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.file.pendingSeeded, true);
       assert.equal(result.file.controlsAfter, 1);
       assert.equal(result.mediaAttempts, 0);
+    }
+    if (scenario === 'native-entry') {
+      assert.equal(result.nativeEntry.surface.sandbox, true, 'the real preload, not a synthetic one, must own the surface');
+      assert.deepEqual(result.nativeEntry.surface.top, ['electron', 'electronAPI', 'kugouapi']);
+      assert.deepEqual([...result.nativeEntry.surface.kugou].sort(), ['generateNewDevice', 'getDevice', 'request']);
+      assert.deepEqual([...result.nativeEntry.surface.nativeHost].sort(), ['getStatus', 'onMessage', 'send']);
+      assert.equal(result.nativeEntry.surface.platform, 'win32');
+      assert.equal(result.nativeEntry.surface.api.length, 20, JSON.stringify(result.nativeEntry.surface.api));
+      assert.deepEqual(result.nativeEntry.started, ['A', 'D', 'A']);
+      // The fixture is 8 s long here, so a next press at ~<3 s proves the press started D.
+      const [, second, third] = result.nativeEntry.stamps;
+      assert.ok(second.at > result.nativeEntry.nextSentAt && second.at < result.nativeEntry.nextSentAt + 3000, JSON.stringify(result.nativeEntry.stamps));
+      assert.ok(third.at > result.nativeEntry.previousSentAt, JSON.stringify(result.nativeEntry.stamps));
+      assert.equal(result.nativeEntry.afterNext.current, 'D');
+      assert.equal(result.nativeEntry.afterNext.playing, true);
+      assert.equal(result.nativeEntry.currentAfter, 'A');
+      assert.deepEqual(result.nativeEntry.queueAfter, ['A', 'D']);
+      assert.equal(result.nativeEntry.modeBefore, result.nativeEntry.modeAfter);
+      assert.ok(result.nativeEntry.ipcRoutes.includes('/song/url'), JSON.stringify(result.nativeEntry.ipcRoutes));
+      assert.equal(result.mediaAttempts, null);
+      assert.equal(result.blockedRequests, 0);
+      assert.equal(result.diagnosticControls, 1);
+    }
+    if (scenario === 'ordinary-select-start') {
+      const last = list => list[list.length - 1];
+      const { beforeProbe, startProbe, laterProbe } = result.ordinary;
+      assert.deepEqual(result.ordinary.started, ['A', 'D']);
+      assert.ok(last(beforeProbe).src.includes('track=A'), JSON.stringify(beforeProbe));
+      assert.ok(last(beforeProbe).time > 0.8, `the first song must really progress before the switch, got ${last(beforeProbe).time}`);
+      assert.equal(last(beforeProbe).paused, false);
+      assert.ok(last(startProbe).src.includes('track=D'), JSON.stringify(startProbe));
+      assert.equal(last(startProbe).paused, false);
+      assert.ok(last(startProbe).time < 0.5, `a designated song must start at its beginning, got ${last(startProbe).time}`);
+      assert.ok(last(laterProbe).time > last(startProbe).time, JSON.stringify(laterProbe));
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.equal(result.ordinary.currentAfter, 'D');
+      assert.deepEqual(result.ordinary.queueAfter, ['A', 'D']);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
     }
     if (scenario === 'ordinary-append') {
       assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a']);
@@ -314,10 +358,10 @@ async function sessionTest(scenario = 'normal', context) {
     if (['mismatch', 'asar-mismatch'].includes(scenario)) assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : playbackScenarios.includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, playbackScenarios.includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -444,6 +488,8 @@ test('the unmodified asar file diagnostic rejects a wrong expected fingerprint',
 test('removing and reloading the diagnostic extension cleans the refreshed ASAR page', { timeout: 60000 }, () => sessionTest('asar-extension-lifecycle'));
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
+test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
+test('selecting a designated song starts it at its beginning without disturbing the list', { timeout: 60000 }, () => sessionTest('ordinary-select-start'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));
 test('appending an ordinary entry does not interrupt the current local synthetic audio', { timeout: 60000 }, () => sessionTest('ordinary-playing'));
 test('the production player starts distinct online local and cloud fixture sources', { timeout: 60000 }, () => sessionTest('ordinary-sources'));

@@ -41,14 +41,22 @@
     return () => handlers.get(channel)?.has(observer) === true;
   };
   if (playback) state.ipcListenerCount = channel => handlers.get(channel)?.size || 0;
-  window.electron = { ipcRenderer, platform: 'win32' };
-  window.electronAPI = { getApiModeUrl: async () => null, getExtensions: async () => ({ success: true, extensions: [] }), nativeHost: {} };
-  window.kugouapi = {
+  // The real extracted preload (contextBridge) may already own these globals. Only synthesise
+  // them when it is absent, so a real-preload session keeps the genuine IPC surface.
+  // A long fixture keeps "the press started this song" distinguishable from "the song ended".
+  const toneSuffix = location.search.includes('tone=long') ? '&tone=long' : '';
+  const realPreload = typeof window.electron?.ipcRenderer?.invoke === 'function' && typeof window.kugouapi?.request === 'function';
+  state.realPreload = realPreload;
+  if (!realPreload) {
+    window.electron = { ipcRenderer, platform: 'win32' };
+    window.electronAPI = { getApiModeUrl: async () => null, getExtensions: async () => ({ success: true, extensions: [] }), nativeHost: {} };
+  }
+  if (!realPreload) window.kugouapi = {
     async request(route, payload) {
       state.requests.push(String(route).split('?')[0]);
       if (location.protocol === 'file:' && ['/privilege/lite', '/song/url'].includes(String(route).split('?')[0]) && ['TARGET_D', 'OLD_B'].includes(payload?.params?.hash)) state.fixturePreparedHashes.push(payload.params.hash);
       if (playback && String(route).split('?')[0] === '/user/cloud/url' && ['CLOUD_X', 'A'].includes(payload?.params?.hash)) {
-        return { status: 200, body: { status: 1, data: { url: `${location.origin}/fixture-tone.wav?track=${payload.params.hash}` } }, cookie: [], headers: {} };
+        return { status: 200, body: { status: 1, data: { url: `${location.origin}/fixture-tone.wav?track=${payload.params.hash}${toneSuffix}` } }, cookie: [], headers: {} };
       }
       if (playback && String(route).split('?')[0] === '/song/url') {
         const hash = payload?.params?.hash;
@@ -59,7 +67,7 @@
             await new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', '/fixture-hold'); x.onload = () => x.status === 200 ? resolve() : reject(new Error('Fixture hold failed')); x.onerror = reject; x.send(); });
           } else await new Promise(resolve => { state.releaseHeldSong = resolve; });
         }
-        return { status: 200, body: { status: 1, url: [`${location.origin}/fixture-tone.wav?track=${hash}`], timeLength: 1200 }, cookie: [], headers: {} };
+        return { status: 200, body: { status: 1, url: [`${location.origin}/fixture-tone.wav?track=${hash}${toneSuffix}`], timeLength: 1200 }, cookie: [], headers: {} };
       }
       const data = { info: [], list: [], songs: [], total: 0, userid: user.userid, nickname: user.nickname, lists: [], banner: [], rank: [], special: [], songlist: [] };
       return { status: 200, body: { status: 1, error_code: 0, data }, cookie: [], headers: {} };
@@ -70,6 +78,16 @@
   window.WebSocket = class { constructor() { throw new Error('WebSocket disabled in prototype fixture'); } };
   window.Notification = class { static permission = 'denied'; static async requestPermission() { return 'denied'; } };
   if (!playback) HTMLMediaElement.prototype.play = function () { state.mediaAttempts++; return Promise.reject(new Error('Audio playback disabled in prototype fixture')); };
+  // Playback fixture only: keep a pass-through reference to the host's own media elements so a
+  // test can read their currentTime. Behaviour is unchanged.
+  if (playback) {
+    state.mediaElements = [];
+    const nativePlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      if (!state.mediaElements.includes(this)) state.mediaElements.push(this);
+      return nativePlay.apply(this, args);
+    };
+  }
   // Renderer messages below contain only synthetic values, not Electron IPC.
   setTimeout(() => { for (const fn of handlers.get('version') || []) fn({}, '1.7.2'); for (const fn of handlers.get('disclaimerAccepted') || []) fn({}, true); }, 300);
 })();

@@ -67,25 +67,89 @@ export function connectHost(document, proof) {
 }
 
 // In-memory prototype state only. It is deliberately not a persistence layer.
+// rules: 规格 11-13/17（追加末尾、记录跟随身份、恢复回退、清空保留模式由宿主负责）
 export function accountLists(adapter) {
   const groups = new Map();
   function selected() {
     const account = adapter.account();
     if (!account.id) throw new Error('未登录');
-    if (!groups.has(account.id)) groups.set(account.id, Array.from({ length: 5 }, () => []));
-    return { account, lists: groups.get(account.id) };
+    if (!groups.has(account.id)) groups.set(account.id, { lists: Array.from({ length: 5 }, () => []), records: Array.from({ length: 5 }, () => null) });
+    return { account, ...groups.get(account.id) };
   }
+  function assertLease(account, lease) {
+    if (!lease || lease.id !== account.id || lease.generation !== account.generation) throw new Error('账号已切换：拒绝过期操作');
+  }
+  function indexOf(list, item) { return list.findIndex(s => s.source === item.source && s.id === item.id); }
   return {
     lease() { return { ...selected().account }; },
     add(index, song, lease) {
       const { account, lists } = selected();
-      if (lease.id !== account.id || lease.generation !== account.generation) throw new Error('账号已切换：拒绝过期操作');
+      assertLease(account, lease);
       if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
       const item = describeSong(song);
       if (typeof item.hash !== 'string' || !item.hash.trim()) throw new Error('缺少宿主 hash：拒绝添加');
       if (lists[index].some(s => s.hash === item.hash && s.source !== item.source)) throw new Error('来源冲突：需要明确选择');
-      if (!lists[index].some(s => s.source === item.source && s.id === item.id)) lists[index].push(item);
-      return lists[index].length;
+      if (indexOf(lists[index], item) >= 0) return { length: lists[index].length, added: false, hint: '已存在' };
+      lists[index].push(item);
+      return { length: lists[index].length, added: true };
+    },
+    // 记录只保存歌曲身份；不保存歌曲内秒数（规格 10/12）。
+    note(index, song, lease) {
+      const { account, records, lists } = selected();
+      assertLease(account, lease);
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      const item = describeSong(song);
+      if (indexOf(lists[index], item) < 0) throw new Error('记录歌曲不在列表中');
+      records[index] = item;
+      return records[index];
+    },
+    recordOf(index) { return selected().records[index]; },
+    items(index) { return selected().lists[index].slice(); },
+    // 恢复：记录歌曲（从头开始）→ 第一首 → 空列表只提示，不打断当前播放。
+    restore(index) {
+      const { lists, records } = selected();
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      const record = records[index];
+      if (record && indexOf(lists[index], record) >= 0) return { kind: 'record', item: { ...record } };
+      if (lists[index].length) return { kind: 'first', item: { ...lists[index][0] } };
+      return { kind: 'empty', hint: '列表为空' };
+    },
+    // 排序只动列表；记录按身份跟随，不因旧索引漂移（规格 41/12）。
+    move(index, song, to, lease) {
+      const { account, lists } = selected();
+      assertLease(account, lease);
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      const from = indexOf(lists[index], describeSong(song));
+      if (from < 0) throw new Error('歌曲不在列表中');
+      if (!Number.isInteger(to) || to < 0 || to >= lists[index].length) throw new Error('目标位置无效');
+      const [item] = lists[index].splice(from, 1);
+      lists[index].splice(to, 0, item);
+      return lists[index].map(s => s.id);
+    },
+    // 移除：记录曲被删优先原后一首，否则剩余前一首，空则清记录（规格 17/55）。
+    remove(index, song, lease) {
+      const { account, lists, records } = selected();
+      assertLease(account, lease);
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      const item = describeSong(song);
+      const at = indexOf(lists[index], item);
+      if (at < 0) throw new Error('歌曲不在列表中');
+      lists[index].splice(at, 1);
+      const record = records[index];
+      if (record && record.source === item.source && record.id === item.id) {
+        const next = lists[index][at] || lists[index][at - 1] || null;
+        records[index] = next;
+      }
+      return { removed: item.id, record: records[index]?.id ?? null };
+    },
+    // 清空：清内容和记录；停止播放与“保留模式”由宿主队列负责（本层不持有播放状态）。
+    clear(index, lease) {
+      const { account, lists, records } = selected();
+      assertLease(account, lease);
+      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      lists[index].length = 0;
+      records[index] = null;
+      return { items: 0, record: null };
     },
     counts() { return selected().lists.map(list => list.length); }
   };
