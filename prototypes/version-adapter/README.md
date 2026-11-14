@@ -63,3 +63,5 @@ npm test
 ## #2 的隔离 MV3 诊断
 
 后续增加了只匹配 localhost fixture 的只读诊断扩展，并在复制的 1.7.2 Electron 运行时内复用原扩展管理器作隔离测试。它不是可安装交付，也未通过自动播放仲裁。运行前提、隔离限制、测试结果及未完成项见 [#2 诊断报告](../../docs/validation/ticket-2-mv3-diagnostic.md)。
+
+另有显式启用的本地静音媒体探针，用来验证原生在线待播候选的实际媒体启动；默认诊断仍禁止播放。适用范围和测试边界见[原生下一首实验](../../docs/validation/native-next-playback-experiment.md)。

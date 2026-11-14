@@ -62,10 +62,10 @@ async function sessionTest(scenario = 'normal') {
     if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, ['native-fifo', 'native-clear'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, 0);
+    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear'].includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -77,6 +77,19 @@ async function sessionTest(scenario = 'normal') {
     if (scenario === 'double') {
       assert.equal(result.afterDouble.ok, true);
       assert.equal(result.afterDouble.accountId, '900000001');
+    }
+    if (scenario === 'native-fifo') {
+      assert.deepEqual(result.playback.started, ['A', 'B', 'C', 'D']);
+      assert.deepEqual(result.playback.nativeOrder, ['A', 'C', 'B', 'D']);
+      assert.deepEqual(result.playback.correctedOrder, ['A', 'B', 'C', 'D']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-clear') {
+      assert.deepEqual(result.playback.started, ['A', 'B']);
+      assert.deepEqual(result.playback.afterClear, []);
+      assert.deepEqual(result.playback.rebuilt, ['D']);
+      assert.deepEqual(result.playback.afterNext, ['D', 'B']);
     }
     if (scenario === 'boundary') {
       assert.deepEqual(result.boundary.silent, []);
@@ -96,3 +109,5 @@ test('session rejects an unrecognized production script before reading account o
 test('reloading the fixture leaves one usable diagnostic control', { timeout: 60000 }, () => sessionTest('reload'));
 test('double clicking preserves the successful diagnostic after the timeout window', { timeout: 60000 }, () => sessionTest('double'));
 test('blocking the native next button does not control a keyboard next in the same session', { timeout: 60000 }, () => sessionTest('boundary'));
+test('online native next can play A B C D in sequential mode when queue order is corrected', { timeout: 60000 }, () => sessionTest('native-fifo'));
+test('clearing the native queue and rebuilding it can leave an old next song playable', { timeout: 60000 }, () => sessionTest('native-clear'));

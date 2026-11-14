@@ -25,13 +25,24 @@ const originalIndex = readArchive('dist/index.html').toString('utf8');
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.jpg': 'image/jpeg' };
 const localFiles = new Set(['harness.html', 'harness.mjs', 'sandbox.js', 'adapter.mjs', 'menu-probe.mjs', 'style.css']);
 const requests = new Map();
+// Silent PCM fixture. It is served locally only for the explicit playback probe.
+const samples = 26460;
+const tone = Buffer.alloc(44 + samples, 128);
+tone.write('RIFF', 0); tone.writeUInt32LE(tone.length - 8, 4); tone.write('WAVEfmt ', 8);
+tone.writeUInt32LE(16, 16); tone.writeUInt16LE(1, 20); tone.writeUInt16LE(1, 22);
+tone.writeUInt32LE(22050, 24); tone.writeUInt32LE(22050, 28); tone.writeUInt16LE(1, 32); tone.writeUInt16LE(8, 34);
+tone.write('data', 36); tone.writeUInt32LE(samples, 40);
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const requestedName = decodeURIComponent(url.pathname);
   const name = requestedName.startsWith('/fixture/assets/') ? requestedName.slice('/fixture'.length) : requestedName;
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'none'; frame-src 'self'; object-src 'none'; base-uri 'self'");
+  const media = (name === '/fixture/' || name === '/fixture/index.html') && url.search === '?playback=1' ? "'self'" : "'none'";
+  res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src ${media}; frame-src 'self'; object-src 'none'; base-uri 'self'`);
   if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
+  if (name === '/fixture-tone.wav' && ['A', 'B', 'C', 'D'].includes(url.searchParams.get('track'))) {
+    res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Content-Length', tone.length); return res.end(tone);
+  }
   if (name === '/build.json') {
     res.setHeader('Content-Type', mime['.json']);
     return res.end(JSON.stringify({ version: packageInfo.version, archiveHash, expectedScript: 'index-8oha73DT.js', expectedScriptHash: '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee', fixture: true }));
