@@ -59,3 +59,7 @@ npm test
 - 当前没有全局Audio/定时器/IPC劫持。sandbox.js 的媒体替身仅为隔离测试安全措施，不是宿主适配方案。
 
 详细证据与下一步边界见[原型验证报告](../../docs/validation/version-adapter-prototype.md)。
+
+## #2 的隔离 MV3 诊断
+
+后续增加了只匹配 localhost fixture 的只读诊断扩展，并在复制的 1.7.2 Electron 运行时内复用原扩展管理器作隔离测试。它不是可安装交付，也未通过自动播放仲裁。运行前提、隔离限制、测试结果及未完成项见 [#2 诊断报告](../../docs/validation/ticket-2-mv3-diagnostic.md)。
