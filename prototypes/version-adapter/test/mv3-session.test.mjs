@@ -7,6 +7,7 @@ import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { validateEntry } from './runtime-preflight.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const extension = path.join(root, 'mv3-diagnostic');
@@ -41,7 +42,7 @@ async function sessionTest(scenario = 'normal') {
     assert.notEqual(realExe.toLowerCase(), installedExe.toLowerCase(), 'Never start the installed player');
     assert.equal(crypto.createHash('sha256').update(await fs.readFile(realExe)).digest('hex'), '052a101b66c2ba9345c02d46eec08ca1a0491fb9abe8e665ab89bdca7611c05c');
     const copiedApp = path.join(path.dirname(realExe), 'resources', 'app');
-    assert.deepEqual(await fs.readFile(path.join(copiedApp, 'index.cjs')), await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')), 'Refresh the isolated test entry before running');
+    await validateEntry(copiedApp, await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')));
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
     await fs.cp(extension, path.join(profile, 'extensions', 'diagnostic'), { recursive: true });
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
@@ -73,10 +74,15 @@ async function sessionTest(scenario = 'normal') {
     assert.equal(path.resolve(result.runtime.appPath), path.resolve(path.dirname(electron), 'resources', 'app'));
     assert.equal(result.blockedRequests, 0);
     assert.equal(result.diagnosticControls, 1);
+    if (scenario === 'double') {
+      assert.equal(result.afterDouble.ok, true);
+      assert.equal(result.afterDouble.accountId, '900000001');
+    }
     if (scenario === 'boundary') {
-      assert.equal(result.boundary.buttonRequests, 0);
+      assert.deepEqual(result.boundary.silent, []);
+      assert.deepEqual(result.boundary.button, []);
       assert.equal(result.boundary.interceptedClicks, 1);
-      assert.ok(result.boundary.keyboardRequests > 0);
+      assert.ok(result.boundary.keyboard.some(route => ['/privilege/lite', '/song/url'].includes(route)));
     }
   } finally {
     server.kill();
@@ -88,4 +94,5 @@ test('isolated MV3 diagnostic session reports synthetic account and three source
 test('session ignores a malformed page response containing an extra field', { timeout: 60000 }, () => sessionTest('attack'));
 test('session rejects an unrecognized production script before reading account or queue', { timeout: 60000 }, () => sessionTest('mismatch'));
 test('reloading the fixture leaves one usable diagnostic control', { timeout: 60000 }, () => sessionTest('reload'));
+test('double clicking preserves the successful diagnostic after the timeout window', { timeout: 60000 }, () => sessionTest('double'));
 test('blocking the native next button does not control a keyboard next in the same session', { timeout: 60000 }, () => sessionTest('boundary'));

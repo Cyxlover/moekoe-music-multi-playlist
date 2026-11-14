@@ -7,6 +7,7 @@
   const output = document.createElement('output');
   box.append(button, output); document.body.append(box);
   let pending;
+  let generation = 0;
   const valid = value => {
     if (!value || typeof value !== 'object') return false;
     if (value.ok === false) return Object.keys(value).sort().join(',') === 'error,ok' && value.error === 'build, structure or account unavailable';
@@ -14,21 +15,30 @@
   };
   const receive = event => {
     const m = event.data;
-    if (event.source !== window || event.origin !== location.origin || !pending || !m || Object.keys(m).sort().join(',') !== 'channel,id,result' || m.channel !== 'moekoe-diagnostic-response' || m.id !== pending.id || !valid(m.result)) return;
+    if (event.source !== window || event.origin !== location.origin || !pending || typeof pending.id !== 'string' || !m || Object.keys(m).sort().join(',') !== 'channel,id,result' || m.channel !== 'moekoe-diagnostic-response' || m.id !== pending.id || !valid(m.result)) return;
     clearTimeout(pending.timer); pending = null;
     output.textContent = JSON.stringify(m.result);
   };
   window.addEventListener('message', receive);
   button.addEventListener('click', async () => {
     if (pending) return;
+    const operation = { generation: ++generation };
+    pending = operation;
     try {
       const answer = await chrome.runtime.sendMessage({ action: 'diagnose' });
+      if (pending !== operation || generation !== operation.generation) return;
       if (answer?.permitted !== true) throw new Error('Worker refused diagnostic');
-      const id = crypto.randomUUID();
-      const timer = setTimeout(() => { pending = null; output.textContent = JSON.stringify({ ok: false, error: 'bridge timeout' }); }, 5000);
-      pending = { id, timer };
-      window.postMessage({ channel: 'moekoe-diagnostic-request', id, action: 'diagnose' }, location.origin);
-    } catch { output.textContent = JSON.stringify({ ok: false, error: 'worker unavailable' }); }
+      operation.id = crypto.randomUUID();
+      operation.timer = setTimeout(() => {
+        if (pending !== operation || generation !== operation.generation) return;
+        pending = null; output.textContent = JSON.stringify({ ok: false, error: 'bridge timeout' });
+      }, 5000);
+      window.postMessage({ channel: 'moekoe-diagnostic-request', id: operation.id, action: 'diagnose' }, location.origin);
+    } catch {
+      if (pending === operation && generation === operation.generation) {
+        pending = null; output.textContent = JSON.stringify({ ok: false, error: 'worker unavailable' });
+      }
+    }
   });
-  window.addEventListener('pagehide', () => { if (pending) clearTimeout(pending.timer); pending = null; window.removeEventListener('message', receive); box.remove(); }, { once: true });
+  window.addEventListener('pagehide', () => { generation++; if (pending) clearTimeout(pending.timer); pending = null; window.removeEventListener('message', receive); box.remove(); }, { once: true });
 })();
