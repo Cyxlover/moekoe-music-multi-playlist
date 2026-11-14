@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateEntry } from './runtime-preflight.mjs';
+import { createFileFixture } from './file-fixture.mjs';
+import { adaptFileDiagnostic } from './file-diagnostic-variant.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const extension = path.join(root, 'mv3-diagnostic');
@@ -36,7 +38,8 @@ async function sessionTest(scenario = 'normal', context) {
   if (path.dirname(realProfile).toLowerCase() !== realTmp.toLowerCase() || !path.basename(realProfile).startsWith('moekoe-mv3-fixture-')) throw new Error('Unsafe fixture profile path');
   const server = spawn(process.execPath, ['serve.mjs'], { cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore' });
   try {
-    assert.equal(crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex'), 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59');
+    const archiveBytes = await fs.readFile(archive);
+    assert.equal(crypto.createHash('sha256').update(archiveBytes).digest('hex'), 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59');
     const realExe = await fs.realpath(electron);
     const installedExe = await fs.realpath(path.resolve(path.dirname(archive), '..', 'MoeKoe Music.exe'));
     assert.notEqual(realExe.toLowerCase(), installedExe.toLowerCase(), 'Never start the installed player');
@@ -44,9 +47,12 @@ async function sessionTest(scenario = 'normal', context) {
     const copiedApp = path.join(path.dirname(realExe), 'resources', 'app');
     await validateEntry(copiedApp, await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')));
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
-    await fs.cp(extension, path.join(profile, 'extensions', 'diagnostic'), { recursive: true });
+    const extensionCopy = path.join(profile, 'extensions', 'diagnostic');
+    await fs.cp(extension, extensionCopy, { recursive: true });
+    if (['file-adapted', 'file-reload', 'file-clear'].includes(scenario)) await adaptFileDiagnostic(extensionCopy);
+    const fileFixture = ['file-original', 'file-adapted', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : '';
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
-    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario };
+    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture };
     delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(electron, [path.join(root, 'test', 'mv3-electron.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
@@ -59,13 +65,108 @@ async function sessionTest(scenario = 'normal', context) {
     const line = stdout.split(/\r?\n/).find(value => value.startsWith('MOEKOE_RESULT '));
     assert.ok(line, stderr || stdout);
     const result = JSON.parse(line.slice('MOEKOE_RESULT '.length));
+    if (scenario === 'file-original') {
+      assert.equal(result.file.productionRoot, true);
+      assert.equal(result.file.originalManifestInjected, false);
+      return;
+    }
+    if (scenario === 'file-adapted') {
+      assert.equal(result.file.productionRoot, true);
+      assert.equal(result.file.protocol, 'file:');
+      assert.equal(result.file.diagnosticRoundTrip, true, JSON.stringify(result));
+    }
+    if (scenario === 'file-reload') {
+      assert.equal(result.file.protocol, 'file:');
+      assert.deepEqual(result.file.queueAfter, ['TARGET_D']);
+      assert.equal(result.file.controlsAfter, 1);
+      assert.equal(result.file.firstAccount, '900000001');
+      assert.equal(result.file.pendingSeeded, true);
+      assert.deepEqual(result.file.nextPreparedHashes, ['TARGET_D']);
+      assert.equal(result.accountId, '900000001');
+      assert.equal(result.mediaAttempts, 0);
+    }
+    if (scenario === 'file-clear') {
+      assert.equal(result.file.protocol, 'file:');
+      assert.deepEqual(result.file.queueAfter, []);
+      assert.equal(result.file.pendingSeeded, true);
+      assert.equal(result.file.controlsAfter, 1);
+      assert.equal(result.mediaAttempts, 0);
+    }
+    if (scenario === 'ordinary-append') {
+      assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a']);
+      assert.deepEqual(result.ordinary.after, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a', 'online:FIXTURE_ADDED']);
+      assert.equal(result.ordinary.accountBefore, '900000001');
+      assert.equal(result.ordinary.accountAfter, '900000001');
+      assert.equal(result.ordinary.playingBefore, false);
+      assert.equal(result.ordinary.playingAfter, false);
+      assert.equal(result.ordinary.currentBefore, result.ordinary.currentAfter);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.ordinary.preparationRequests, 0);
+    }
+    if (scenario === 'ordinary-playing') {
+      assert.deepEqual(result.ordinary.before, ['A', 'D']);
+      assert.deepEqual(result.ordinary.after, ['A', 'D', 'FIXTURE_ADDED']);
+      assert.deepEqual(result.ordinary.started, ['A']);
+      assert.equal(result.ordinary.currentBefore, 'A');
+      assert.equal(result.ordinary.currentAfter, 'A');
+      assert.equal(result.ordinary.playingBefore, true);
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
+    if (scenario === 'ordinary-sources') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'local_FIXTURE', source: 'local' },
+        { hash: 'CLOUD_X', source: 'cloud' }
+      ]);
+      assert.equal(result.ordinary.accountBefore, '900000001');
+      assert.equal(result.ordinary.accountAfter, '900000001');
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
+    if (scenario === 'ordinary-collision') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'A', source: 'cloud' }
+      ]);
+      assert.deepEqual(result.ordinary.queue, ['online:A', 'online:D']);
+      assert.deepEqual(result.ordinary.current, { hash: 'A', source: 'cloud' });
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
+    if (scenario === 'ordinary-collision-next') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'A', source: 'cloud' },
+        { hash: 'A', source: 'cloud' }
+      ]);
+      assert.deepEqual(result.ordinary.queue, ['online:A', 'cloud:A', 'online:D']);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
+    if (scenario === 'ordinary-mixed-next') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'local_FIXTURE', source: 'local' },
+        { hash: 'CLOUD_X', source: 'cloud' },
+        { hash: 'D', source: 'online' }
+      ]);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
+    if (scenario === 'ordinary-rotation') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'A', source: 'cloud' },
+        { hash: 'D', source: 'online' },
+        { hash: 'A', source: 'online' }
+      ]);
+      assert.deepEqual(result.ordinary.projectedQueue, ['cloud:A', 'online:D', 'online:A']);
+      assert.equal(result.ordinary.modeAfter, '3');
+    }
     if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -171,14 +272,27 @@ test('session ignores a malformed page response containing an extra field', { ti
 test('session rejects an unrecognized production script before reading account or queue', { timeout: 60000 }, () => sessionTest('mismatch'));
 test('reloading the fixture leaves one usable diagnostic control', { timeout: 60000 }, () => sessionTest('reload'));
 test('double clicking preserves the successful diagnostic after the timeout window', { timeout: 60000 }, () => sessionTest('double'));
-test('blocking the native next button does not control a keyboard next in the same session', { timeout: 60000 }, () => sessionTest('boundary'));
-test('online native next can play A B C D in sequential mode when queue order is corrected', { timeout: 60000 }, () => sessionTest('native-fifo'));
-test('clearing the native queue and rebuilding it can leave an old next song playable', { timeout: 60000 }, () => sessionTest('native-clear'));
-test('native song selection does not clear the previously scheduled song', { timeout: 60000 }, () => sessionTest('native-select'));
-test('native play all does not clear the previously scheduled song', { timeout: 60000 }, () => sessionTest('native-play-all'));
-test('replacing the queue and playing another list does not clear the previously scheduled song', { timeout: 60000 }, () => sessionTest('native-switch'));
-test('rebuilding the player removes another listener on a native playback channel', { timeout: 60000 }, () => sessionTest('native-remount'));
-test('an old in-flight song can start after player reconstruction', { timeout: 60000 }, () => sessionTest('native-stale'));
-test('reloading the fixture discards a delayed song request before explicitly playing the new queue', { timeout: 60000 }, context => sessionTest('native-reload', context));
-test('reordering the visible queue cannot reorder the native pending FIFO', { timeout: 60000 }, () => sessionTest('native-reorder'));
-test('adding an already pending song appends it again to the native FIFO', { timeout: 60000 }, () => sessionTest('native-repeat'));
+// Historical pending-song investigations: retained as evidence, not run after the user removed the feature.
+const retiredPending = { timeout: 60000, skip: '用户已取消插件待播，保留历史证据但停止实验' };
+test('blocking the native next button does not control a keyboard next in the same session', retiredPending, () => sessionTest('boundary'));
+test('online native next can play A B C D in sequential mode when queue order is corrected', retiredPending, () => sessionTest('native-fifo'));
+test('clearing the native queue and rebuilding it can leave an old next song playable', retiredPending, () => sessionTest('native-clear'));
+test('native song selection does not clear the previously scheduled song', retiredPending, () => sessionTest('native-select'));
+test('native play all does not clear the previously scheduled song', retiredPending, () => sessionTest('native-play-all'));
+test('replacing the queue and playing another list does not clear the previously scheduled song', retiredPending, () => sessionTest('native-switch'));
+test('rebuilding the player removes another listener on a native playback channel', retiredPending, () => sessionTest('native-remount'));
+test('an old in-flight song can start after player reconstruction', retiredPending, () => sessionTest('native-stale'));
+test('reloading the fixture discards a delayed song request before explicitly playing the new queue', retiredPending, context => sessionTest('native-reload', context));
+test('reordering the visible queue cannot reorder the native pending FIFO', retiredPending, () => sessionTest('native-reorder'));
+test('adding an already pending song appends it again to the native FIFO', retiredPending, () => sessionTest('native-repeat'));
+test('the current localhost-only diagnostic does not inject into the isolated production file page', { timeout: 60000 }, () => sessionTest('file-original'));
+test('a test-scoped file diagnostic can report the synthetic production session', { timeout: 60000 }, () => sessionTest('file-adapted'));
+test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
+test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
+test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));
+test('appending an ordinary entry does not interrupt the current local synthetic audio', { timeout: 60000 }, () => sessionTest('ordinary-playing'));
+test('the production player starts distinct online local and cloud fixture sources', { timeout: 60000 }, () => sessionTest('ordinary-sources'));
+test('same-hash cloud playback does not create a distinct native queue entry', { timeout: 60000 }, () => sessionTest('ordinary-collision'));
+test('same-hash online and cloud entries can repeat the cloud source under native sequential advance', { timeout: 60000 }, () => sessionTest('ordinary-collision-next'));
+test('distinct-source ordinary queue advances through online local cloud online in order', { timeout: 60000 }, () => sessionTest('ordinary-mixed-next'));
+test('rotating the same-hash host queue after cloud playback breaks sequential stop at the original end', { timeout: 60000 }, () => sessionTest('ordinary-rotation'));

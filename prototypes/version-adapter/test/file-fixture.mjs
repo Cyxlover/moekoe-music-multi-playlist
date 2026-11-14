@@ -1,0 +1,32 @@
+// Copy only the pinned renderer to an already-isolated temporary profile.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export async function createFileFixture(archiveBytes, profile, sandboxPath) {
+  const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
+  const root = path.join(profile, 'renderer', 'moekoe-fixture');
+  const base = 8 + archiveBytes.readUInt32LE(4);
+  async function copyTree(node, parts = []) {
+    for (const [name, item] of Object.entries(node.files || {})) {
+      if (name === '.' || name === '..' || /[\\/]/.test(name)) throw new Error('Invalid archive entry');
+      const next = [...parts, name], destination = path.join(root, ...next);
+      if (item.files) { await copyTree(item, next); continue; }
+      if (item.unpacked || item.link || !Number.isSafeInteger(item.size)) throw new Error('Unsupported archive entry');
+      const start = base + Number(item.offset), end = start + item.size;
+      if (!Number.isSafeInteger(start) || start < base || end > archiveBytes.length) throw new Error('Invalid archive range');
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.writeFile(destination, archiveBytes.subarray(start, end));
+    }
+  }
+  await copyTree(header.files.dist);
+  const js = await fs.readFile(path.join(root, 'assets', 'index-8oha73DT.js'));
+  if (crypto.createHash('sha256').update(js).digest('hex') !== '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee') throw new Error('Renderer fingerprint mismatch');
+  await fs.copyFile(sandboxPath, path.join(root, 'sandbox.js'));
+  await fs.copyFile(path.join(path.dirname(sandboxPath), 'adapter.mjs'), path.join(root, 'adapter.mjs'));
+  const index = path.join(root, 'index.html');
+  const html = await fs.readFile(index, 'utf8');
+  if (!html.includes('<head>')) throw new Error('Unexpected fixture HTML');
+  await fs.writeFile(index, html.replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'none'; object-src 'none'"><script src="./sandbox.js"></script>`));
+  return root;
+}

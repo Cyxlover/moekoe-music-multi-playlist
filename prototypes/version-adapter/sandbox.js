@@ -3,8 +3,9 @@
   'use strict';
   window.__prototypeSandbox = { synthetic: true, requests: [], ipc: [], mediaAttempts: 0, errors: [] };
   const state = window.__prototypeSandbox;
+  state.fixturePreparedHashes = [];
   const playback = location.search === '?playback=1';
-  const resumed = playback && sessionStorage.getItem('moekoe-fixture-reloaded') === 'yes';
+  const resumed = (playback || location.protocol === 'file:') && sessionStorage.getItem('moekoe-fixture-reloaded') === 'yes';
   if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
   window.addEventListener('error', e => state.errors.push(String(e.message).slice(0, 250)));
   window.addEventListener('unhandledrejection', e => state.errors.push(String(e.reason?.message || e.reason).slice(0, 250)));
@@ -44,6 +45,10 @@
   window.kugouapi = {
     async request(route, payload) {
       state.requests.push(String(route).split('?')[0]);
+      if (location.protocol === 'file:' && ['/privilege/lite', '/song/url'].includes(String(route).split('?')[0]) && ['TARGET_D', 'OLD_B'].includes(payload?.params?.hash)) state.fixturePreparedHashes.push(payload.params.hash);
+      if (playback && String(route).split('?')[0] === '/user/cloud/url' && ['CLOUD_X', 'A'].includes(payload?.params?.hash)) {
+        return { status: 200, body: { status: 1, data: { url: `${location.origin}/fixture-tone.wav?track=${payload.params.hash}` } }, cookie: [], headers: {} };
+      }
       if (playback && String(route).split('?')[0] === '/song/url') {
         const hash = payload?.params?.hash;
         if (!['A', 'B', 'C', 'D'].includes(hash)) throw new Error('Unexpected fixture track');
