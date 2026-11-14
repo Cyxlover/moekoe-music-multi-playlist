@@ -3,6 +3,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+// The archive remains byte-for-byte identical; synthetic setup lives in a separate preload.
+export async function createAsarFixture(archiveBytes, profile, sandboxPath) {
+  const resources = path.join(profile, 'renderer', 'target', 'resources');
+  await fs.mkdir(resources, { recursive: true });
+  const archive = path.join(resources, 'app.asar');
+  await fs.writeFile(archive, archiveBytes);
+  if (crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex') !== 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59') throw new Error('Fixture archive fingerprint mismatch');
+  const preload = path.join(profile, 'synthetic-preload.cjs');
+  await fs.writeFile(preload, "const { webFrame } = require('electron'); const fs = require('node:fs'); void webFrame.executeJavaScript(fs.readFileSync(process.env.MOEKOE_SYNTHETIC_SCRIPT, 'utf8'));\n");
+  return { root: path.join(archive, 'dist'), preload, sandboxPath };
+}
+
 export async function createFileFixture(archiveBytes, profile, sandboxPath, productionShape = false) {
   const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
   const root = productionShape ? path.join(profile, 'renderer', 'target', 'resources', 'app.asar', 'dist') : path.join(profile, 'renderer', 'moekoe-fixture');

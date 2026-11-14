@@ -38,7 +38,7 @@ app.whenReady().then(async () => {
   await manager.loadChromeExtensions();
   const loaded = manager.getLoadedExtensions().find(item => item.name === 'MoeKoe isolated diagnostic prototype');
   if (!loaded) throw new Error('Manager did not load diagnostic extension');
-  const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false } });
+  const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
   const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : ['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&account_reload=1' : '?playback=1') : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
   }, { once: true })`);
   if (process.env.MOEKOE_TEST_SCENARIO === 'mismatch') await run("document.querySelector('script[type=module][src]').removeAttribute('src')");
   let invalidMessageAccepted;
-  if (process.env.MOEKOE_TEST_SCENARIO === 'file-narrow') invalidMessageAccepted = await run(`new Promise(resolve => {
+  if (['file-narrow', 'asar-file'].includes(process.env.MOEKOE_TEST_SCENARIO)) invalidMessageAccepted = await run(`new Promise(resolve => {
     const id = '00000000-0000-4000-8000-000000000000';
     const receive = event => { if (event.data?.channel === 'moekoe-diagnostic-response' && event.data.id === id) { window.removeEventListener('message', receive); resolve(true); } };
     window.addEventListener('message', receive);
@@ -97,6 +97,18 @@ app.whenReady().then(async () => {
       matchedTargetPath: await run("location.pathname.endsWith('/resources/app.asar/dist/index.html')"),
       invalidMessageAccepted,
       probe: await run("({ pageOrigin: location.origin, scriptOrigin: new URL(document.querySelector('script[type=module][src]').src).origin, crypto: Boolean(crypto.subtle), failure: window.__fixtureFileDiagnosticFailure || '' })") };
+  }
+  if (process.env.MOEKOE_TEST_SCENARIO === 'asar-file') {
+    result.file = { actualAsarUrl: await run("location.protocol === 'file:' && location.pathname.endsWith('/resources/app.asar/dist/index.html')"), productionRoot: await run("Boolean(document.querySelector('#app')?.__vue_app__ && window.__prototypeSandbox?.synthetic)"), diagnosticRoundTrip: result.ok === true, invalidMessageAccepted };
+    await win.loadURL(pathToFileURL(path.join(fileFixture, 'index.html')).href);
+    await waitFor(() => run("document.querySelector('[data-moekoe-mv3-diagnostic]') !== null"));
+    result.file.controlsAfterReload = await run("document.querySelectorAll('[data-moekoe-mv3-diagnostic]').length");
+    await run("document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
+    const reloaded = await waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); } catch { return null; } })()"));
+    result.file.reloadRoundTrip = reloaded.ok === true;
+  }
+  if (process.env.MOEKOE_TEST_SCENARIO === 'asar-mismatch') {
+    result.file = { actualAsarUrl: await run("location.protocol === 'file:' && location.pathname.endsWith('/resources/app.asar/dist/index.html')"), fingerprintRejected: await run("String(window.__fixtureFileDiagnosticFailure || '').includes('指纹不匹配')") };
   }
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-narrow') {
     const sibling = path.join(fileFixture, 'unrelated.html');
