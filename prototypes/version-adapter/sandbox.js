@@ -22,7 +22,7 @@
   ] }));
   localStorage.setItem('settings', JSON.stringify({ theme: 'light', navigationMode: 'top', apiMode: 'off', networkMode: 'mainnet', dataSource: 'concept', quality: '128', shortcuts: {} }));
   localStorage.setItem('version', '1.7.2');
-  if (playback && !resumed) localStorage.setItem('player_playback_mode', ['0', '1'].includes(new URLSearchParams(location.search).get('mode')) ? new URLSearchParams(location.search).get('mode') : '3');
+  if (playback && !resumed) localStorage.setItem('player_playback_mode', ['0', '1', '2'].includes(new URLSearchParams(location.search).get('mode')) ? new URLSearchParams(location.search).get('mode') : '3');
   localStorage.setItem('disclaimerAccepted', 'true');
   if (!(resumed && accountReload)) localStorage.removeItem('current_song');
   const handlers = new Map();
