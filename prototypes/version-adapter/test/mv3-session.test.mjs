@@ -141,13 +141,32 @@ async function sessionTest(scenario = 'normal', context) {
       assert.deepEqual(result.ordinary.queue, ['online:A', 'cloud:A', 'online:D']);
       assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
     }
+    if (scenario === 'ordinary-mixed-next') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'local_FIXTURE', source: 'local' },
+        { hash: 'CLOUD_X', source: 'cloud' },
+        { hash: 'D', source: 'online' }
+      ]);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
+    if (scenario === 'ordinary-rotation') {
+      assert.deepEqual(result.ordinary.started, [
+        { hash: 'A', source: 'online' },
+        { hash: 'A', source: 'cloud' },
+        { hash: 'D', source: 'online' },
+        { hash: 'A', source: 'online' }
+      ]);
+      assert.deepEqual(result.ordinary.projectedQueue, ['cloud:A', 'online:D', 'online:A']);
+      assert.equal(result.ordinary.modeAfter, '3');
+    }
     if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation'].includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -275,3 +294,5 @@ test('appending an ordinary entry does not interrupt the current local synthetic
 test('the production player starts distinct online local and cloud fixture sources', { timeout: 60000 }, () => sessionTest('ordinary-sources'));
 test('same-hash cloud playback does not create a distinct native queue entry', { timeout: 60000 }, () => sessionTest('ordinary-collision'));
 test('same-hash online and cloud entries can repeat the cloud source under native sequential advance', { timeout: 60000 }, () => sessionTest('ordinary-collision-next'));
+test('distinct-source ordinary queue advances through online local cloud online in order', { timeout: 60000 }, () => sessionTest('ordinary-mixed-next'));
+test('rotating the same-hash host queue after cloud playback breaks sequential stop at the original end', { timeout: 60000 }, () => sessionTest('ordinary-rotation'));
