@@ -46,7 +46,27 @@ node --test --test-name-pattern='online native next' test/mv3-session.test.mjs
 
 [SongQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/SongQueue.js#L16-L49)在创建实例时初始化私有 `NextSong`，但 [PlayerControl 的暴露接口](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1804-L1941)没有提供清除或重排该数组的操作。[PlayerControl 卸载](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1755-L1792)会调用 [AudioController.destroy](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/AudioController.js#L279-L286)，暂停并重载音频；明确清空、主动点歌和切换播放列表允许终止旧播放会话，因此可进一步研究实例重建，而普通整理仍不能用它打断当前歌曲。卸载还会调用 `ipcRenderer.removeAllListeners` 删除多个频道的全部监听，目标 preload 将其直接转发至 Electron IPC；可能影响其他监听者，须验证并限制，不能视为仅清理插件资源。组件重建、旧异步结果、模式与音量保持及新实例是否自动播放尚未通过验证。
 
-目前没有在已核对的暴露方法和活动实例上找到可恢复、不中断当前曲的旧待播清除入口。这不是穷举全部可能实现方式，也不能推断随机模式等其他场景不可能；但仅调用目前验证过的原生 `addToNext`、点歌、播放全部或队列清空，不能保证主动点歌或真正切换列表后旧待播不回流。若最终清空规则也要求清除待播，相同缺口同样适用；清空的最终语义以更新后的权威规格为准。
+仅调用目前验证过的原生 `addToNext`、点歌、播放全部或队列清空，不能保证主动点歌、真正切换列表或清空后旧待播不回流；最新规格要求这些会话终止操作作废旧待播。
+
+### 播放器实例重建的两项反例
+
+测试只在已核对的生产前端 fixture 中临时改变当前 PlayerControl vnode 的 key，并请求其 HomeLayout 父实例更新；Vue 卸载了旧 PlayerControl 并新建一个实例。这是隔离探针，不是正式插件接入代码。一个独立注册到合成 preload `play-next-track` 的哨兵，在旧组件卸载后不再存在；宿主源码的 `removeAllListeners` 和真实 preload 的同名转发说明，这一卸载路径有移除同频道其他监听者的风险。隔离观测到 A 停止、重建后 500 毫秒内未自动重播，模式仍为 `3`；这不足以证明所有初始化或真实 Electron IPC 生命周期安全。
+
+第二个独立会话将旧实例 B 的合成 `/song/url` 响应挂起，随后把目标队列设为 `[D]` 并重建实例。放行旧请求后，Electron 的 `media-started-playing` 事件及旧实例歌曲状态共同显示旧 B 实际开始播放，新实例共享的队列从 `[D]` 变成 `[D,B]`。该测试没有拦截或替换 Audio；它证明已测试的重建方式无法自动撤销旧在途结果。不能用全局 IPC 或音频代理掩盖这两个风险。
+
+### 整页重载：受限候选，不是默认方案
+
+一个独立会话同时安排旧待播 B，并让旧 B 的合成 `/song/url` 请求经 localhost XHR 等待；确认服务器已接收请求后，保存新队列 `[D]` 并重新加载测试页面。服务器报告旧 XHR 已取消（`cancelled: 1`、`released: 0`）；重载后没有观察到 B，显式点播 D 有实际媒体启动，随后原生下一首也未回到 B。模式 `3`、音量控件 `35` 保留，合成 preload 的播放频道监听数为 `1→1`，诊断控件数为 1。一次隐藏窗口预热测试中，页面加载到适配器重新连接约 79 毫秒；这不是目标客户端耗时保证。
+
+这是主动终止旧会话的研究候选，可能重置页面、路由及界面状态；每次清空、主动点歌或实际切换列表都整页重载会产生明显交互代价，不能把它默认为正式方案。该实验使用合成 preload 和 XHR，不能证明真实 `ipcRenderer.invoke` 在途请求、`file://` 注入、真实客户端生命周期或所有旧回调安全。仅能说明在该隔离场景下旧文档请求被取消、旧待播未观察到回流。浏览、普通添加和整理不得靠重载解决。
+
+### 不间断重排仍有独立缺口
+
+同一隔离会话中播放 A、安排 B 和 C，先将宿主队列校正为 `[A,B,C,D]`，再模拟用户把 C 拖到 B 之前，队列为 `[A,C,B,D]`；A 在排序前后均处于播放状态、模式为 `3`。自然推进时实际启动的是 B 而非 C：修改可见队列不能重排私有 FIFO。
+
+另一个会话依次调用 `addToNext(B)`、`addToNext(C)`、`addToNext(B)`：可见队列为 `[A,B,C,D]`，但实际媒体启动 A→B→C→B。结合固定源码，重复调用会先移动队列已有同 hash 项，再无条件向私有 FIFO 尾部追加；它不是去重不动，也不是重排原待播。业务层防重复能避免重复点击，不会使已有 FIFO 按拖动次序重排。
+
+在已核对的暴露方法、活动实例、原生点歌和播放全部、队列替换及受控组件重建中，尚未找到在 A 连续播放时安全清理或重排 `NextSong` 的入口。顺序模式下简单 B→C 待播和不改全局模式有隔离可行证据；清空/切歌时整页重载也仅有上述受限候选。已确认的无中断待播重排仍未满足，不能通过改显示队列、重复 `addToNext` 或整页重载冒充通过。要可靠实现该规则，需要可恢复的待播读取、清除和重排接缝，以及使旧在途播放操作失效的受控机制；现有证据不证明所有其他方案都不可能，也不授权修改宿主。
 
 ## 仍需核查
 

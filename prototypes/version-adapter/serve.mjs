@@ -25,6 +25,7 @@ const originalIndex = readArchive('dist/index.html').toString('utf8');
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.jpg': 'image/jpeg' };
 const localFiles = new Set(['harness.html', 'harness.mjs', 'sandbox.js', 'adapter.mjs', 'menu-probe.mjs', 'style.css']);
 const requests = new Map();
+const held = new Set(); let cancelledHolds = 0;
 // Silent PCM fixture. It is served locally only for the explicit playback probe.
 const samples = 26460;
 const tone = Buffer.alloc(44 + samples, 128);
@@ -40,6 +41,19 @@ const server = http.createServer((req, res) => {
   const media = (name === '/fixture/' || name === '/fixture/index.html') && url.search === '?playback=1' ? "'self'" : "'none'";
   res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src ${media}; frame-src 'self'; object-src 'none'; base-uri 'self'`);
   if (req.method !== 'GET') { res.writeHead(405); return res.end(); }
+  if (name === '/fixture-hold') {
+    held.add(res);
+    res.on('close', () => { if (held.delete(res)) cancelledHolds++; });
+    return;
+  }
+  if (name === '/fixture-hold-status') {
+    res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ held: held.size, cancelled: cancelledHolds }));
+  }
+  if (name === '/fixture-release') {
+    const count = held.size;
+    for (const response of held) response.end('released');
+    held.clear(); res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ released: count, cancelled: cancelledHolds }));
+  }
   if (name === '/fixture-tone.wav' && ['A', 'B', 'C', 'D'].includes(url.searchParams.get('track'))) {
     res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Content-Length', tone.length); return res.end(tone);
   }
