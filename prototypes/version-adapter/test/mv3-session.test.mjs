@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -347,6 +347,22 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.ordinary.listenersAfter, result.ordinary.listenersBefore);
       assert.equal(result.ordinary.release.cancelled, 1);
     }
+    if (scenario === 'ordinary-restore') {
+      const last = list => list[list.length - 1];
+      const { plan, startsBefore, startsAfterEmpty } = result.ordinary;
+      assert.deepEqual(plan.empty, { kind: 'empty', hint: '列表为空' });
+      assert.deepEqual(plan.recorded, { kind: 'record', hash: 'D' });
+      assert.deepEqual(plan.firstOnly, { kind: 'first', hash: 'A' });
+      assert.equal(startsAfterEmpty, startsBefore, `an empty list must only hint, not start media: ${JSON.stringify(result.ordinary.started)}`);
+      assert.deepEqual(result.ordinary.started, ['A', 'D']);
+      assert.ok(last(result.ordinary.probe).src.includes('track=D'), JSON.stringify(result.ordinary.probe));
+      assert.ok(last(result.ordinary.probe).time < 0.5, `a restored song must start at its beginning, got ${last(result.ordinary.probe).time}`);
+      assert.ok(last(result.ordinary.laterProbe).time > last(result.ordinary.probe).time, JSON.stringify(result.ordinary.laterProbe));
+      assert.equal(result.ordinary.currentAfter, 'D');
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.ok(result.ordinary.queueAfter.includes('A') && result.ordinary.queueAfter.includes('D'), JSON.stringify(result.ordinary.queueAfter));
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
     if (scenario === 'ordinary-single-loop') {
       assert.equal(result.ordinary.modeBefore, '2');
       assert.equal(result.ordinary.modeAfter, '2');
@@ -489,6 +505,7 @@ test('removing and reloading the diagnostic extension cleans the refreshed ASAR 
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
+test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));
 test('selecting a designated song starts it at its beginning without disturbing the list', { timeout: 60000 }, () => sessionTest('ordinary-select-start'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));
 test('appending an ordinary entry does not interrupt the current local synthetic audio', { timeout: 60000 }, () => sessionTest('ordinary-playing'));
