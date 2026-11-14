@@ -1,0 +1,30 @@
+if (location.hostname !== '127.0.0.1' || location.pathname !== '/fixture/' || !window.__prototypeSandbox?.synthetic || window.__moekoeDiagnosticBridge) return;
+window.__moekoeDiagnosticBridge = true;
+function bytes(url) {
+  return new Promise((resolve, reject) => {
+    const req = new XMLHttpRequest(); req.open('GET', url); req.responseType = 'arraybuffer';
+    req.onload = () => req.status === 200 ? resolve(req.response) : reject(new Error('script unavailable'));
+    req.onerror = () => reject(new Error('script unavailable')); req.send();
+  });
+}
+async function diagnostic() {
+  let host;
+  try {
+    const proof = await verifyBuild(document, bytes);
+    host = connectHost(document, proof);
+    const account = host.account();
+    if (!account.id) throw new Error('account unavailable');
+    const sources = { online: 0, local: 0, cloud: 0 };
+    for (const song of host.rawQueue()) sources[song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online']++;
+    return { ok: true, accountId: account.id, sources, automaticArbitration: false };
+  } catch { return { ok: false, error: 'build, structure or account unavailable' }; }
+  finally { host?.dispose(); }
+}
+const receive = async event => {
+  const m = event.data;
+  if (event.source !== window || event.origin !== location.origin || !m || Object.keys(m).sort().join(',') !== 'action,channel,id' || m.channel !== 'moekoe-diagnostic-request' || m.action !== 'diagnose' || typeof m.id !== 'string' || !/^[0-9a-f-]{36}$/.test(m.id)) return;
+  const result = await diagnostic();
+  window.postMessage({ channel: 'moekoe-diagnostic-response', id: m.id, result }, location.origin);
+};
+window.addEventListener('message', receive);
+window.addEventListener('pagehide', () => { window.removeEventListener('message', receive); delete window.__moekoeDiagnosticBridge; }, { once: true });

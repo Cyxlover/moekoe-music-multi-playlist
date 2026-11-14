@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const extension = path.join(root, 'mv3-diagnostic');
+const electron = process.env.MOEKOE_TEST_ELECTRON;
+const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function unusedPort() {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+async function waitFor(fn) {
+  const until = Date.now() + 20000;
+  while (Date.now() < until) { try { const value = await fn(); if (value) return value; } catch {} await delay(100); }
+  throw new Error('Timed out waiting for fixture server');
+}
+async function sessionTest(scenario = 'normal') {
+  assert.ok(electron, 'Set MOEKOE_TEST_ELECTRON to the isolated runtime copy');
+  await fs.access(path.join(extension, 'manifest.json'));
+  const port = await unusedPort();
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'moekoe-mv3-fixture-'));
+  const realTmp = await fs.realpath(os.tmpdir());
+  const realProfile = await fs.realpath(profile);
+  if (path.dirname(realProfile).toLowerCase() !== realTmp.toLowerCase() || !path.basename(realProfile).startsWith('moekoe-mv3-fixture-')) throw new Error('Unsafe fixture profile path');
+  const server = spawn(process.execPath, ['serve.mjs'], { cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore' });
+  try {
+    assert.equal(crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex'), 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59');
+    const realExe = await fs.realpath(electron);
+    const installedExe = await fs.realpath(path.resolve(path.dirname(archive), '..', 'MoeKoe Music.exe'));
+    assert.notEqual(realExe.toLowerCase(), installedExe.toLowerCase(), 'Never start the installed player');
+    assert.equal(crypto.createHash('sha256').update(await fs.readFile(realExe)).digest('hex'), '052a101b66c2ba9345c02d46eec08ca1a0491fb9abe8e665ab89bdca7611c05c');
+    const copiedApp = path.join(path.dirname(realExe), 'resources', 'app');
+    assert.deepEqual(await fs.readFile(path.join(copiedApp, 'index.cjs')), await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')), 'Refresh the isolated test entry before running');
+    await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
+    await fs.cp(extension, path.join(profile, 'extensions', 'diagnostic'), { recursive: true });
+    await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
+    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(electron, [path.join(root, 'test', 'mv3-electron.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
+    const timeout = setTimeout(() => child.kill(), 30000);
+    let code;
+    try { code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); }); }
+    finally { clearTimeout(timeout); }
+    assert.equal(code, 0, stderr || stdout);
+    const line = stdout.split(/\r?\n/).find(value => value.startsWith('MOEKOE_RESULT '));
+    assert.ok(line, stderr || stdout);
+    const result = JSON.parse(line.slice('MOEKOE_RESULT '.length));
+    if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
+    else {
+      assert.equal(result.accountId, '900000001');
+      assert.deepEqual(result.sources, { online: 1, local: 1, cloud: 1 });
+      assert.equal(result.automaticArbitration, false);
+    }
+    assert.equal(result.mediaAttempts, 0);
+    assert.equal(result.runtime.electron, '42.11.18');
+    assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
+    assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
+    assert.equal(path.resolve(result.runtime.sessionData), path.resolve(profile, 'sessionData'));
+    assert.equal(path.resolve(result.runtime.logs), path.resolve(profile, 'logs'));
+    assert.equal(path.resolve(result.runtime.appPath), path.resolve(path.dirname(electron), 'resources', 'app'));
+    assert.equal(result.blockedRequests, 0);
+    assert.equal(result.diagnosticControls, 1);
+    if (scenario === 'boundary') {
+      assert.equal(result.boundary.buttonRequests, 0);
+      assert.equal(result.boundary.interceptedClicks, 1);
+      assert.ok(result.boundary.keyboardRequests > 0);
+    }
+  } finally {
+    server.kill();
+    if (await fs.realpath(profile) !== realProfile) throw new Error('Fixture profile changed; refusing cleanup');
+    await fs.rm(realProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+test('isolated MV3 diagnostic session reports synthetic account and three sources without enabling playback', { timeout: 60000 }, () => sessionTest());
+test('session ignores a malformed page response containing an extra field', { timeout: 60000 }, () => sessionTest('attack'));
+test('session rejects an unrecognized production script before reading account or queue', { timeout: 60000 }, () => sessionTest('mismatch'));
+test('reloading the fixture leaves one usable diagnostic control', { timeout: 60000 }, () => sessionTest('reload'));
+test('blocking the native next button does not control a keyboard next in the same session', { timeout: 60000 }, () => sessionTest('boundary'));
