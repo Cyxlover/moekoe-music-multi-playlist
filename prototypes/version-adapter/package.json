@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node serve.mjs",
-    "test": "node --test test/adapter.test.mjs",
-    "test:mv3": "node --test test/mv3-session.test.mjs"
+    "test": "node --test test/adapter.test.mjs test/isolated-session.test.mjs test/runtime-preflight.test.mjs",
+    "test:mv3": "node --test test/mv3-session.test.mjs test/prepare-runtime.test.mjs"
   }
 }

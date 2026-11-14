@@ -7,6 +7,12 @@ $source = (Resolve-Path -LiteralPath $InstalledDirectory).Path
 $exe = Join-Path $source 'MoeKoe Music.exe'
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne '052A101B66C2BA9345C02D46EEC08CA1A0491FB9ABE8E665AB89BDCA7611C05C') { throw 'Unverified runtime executable' }
 $parent = (Resolve-Path -LiteralPath (Split-Path -Parent $Destination)).Path
+# Reject redirected ancestors, including junctions, before creating anything.
+$cursor = Get-Item -LiteralPath $parent -Force
+while ($null -ne $cursor) {
+    if (($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Destination parent contains a reparse point' }
+    $cursor = $cursor.Parent
+}
 $target = Join-Path $parent (Split-Path -Leaf $Destination)
 if (Test-Path -LiteralPath $target) { throw 'Destination already exists; refusing to replace anything' }
 if ($target.StartsWith($source + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or $target -eq $source) { throw 'Destination must be outside the installation' }

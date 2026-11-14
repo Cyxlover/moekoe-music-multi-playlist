@@ -46,23 +46,32 @@ app.whenReady().then(async () => {
     if (event.data?.channel === 'moekoe-diagnostic-request') window.postMessage({ channel: 'moekoe-diagnostic-response', id: event.data.id, result: { ok: true, accountId: '999', sources: { online: 0, local: 0, cloud: 0 }, automaticArbitration: false, token: 'forbidden' } }, location.origin);
   }, { once: true })`);
   if (process.env.MOEKOE_TEST_SCENARIO === 'mismatch') await run("document.querySelector('script[type=module][src]').removeAttribute('src')");
-  await run("document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
+  await run(process.env.MOEKOE_TEST_SCENARIO === 'double'
+    ? "{ const button = document.querySelector('[data-moekoe-mv3-diagnostic] button'); button.click(); button.click(); }"
+    : "document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
   const result = await waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); } catch { return null; } })()"));
+  if (process.env.MOEKOE_TEST_SCENARIO === 'double') {
+    await delay(5200);
+    result.afterDouble = await run("JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent)");
+  }
   if (process.env.MOEKOE_TEST_SCENARIO === 'boundary') result.boundary = await run(`(async () => {
     const button = document.querySelector('button[title="下一首"]');
     if (!button) throw new Error('Native next button unavailable');
     const requests = window.__prototypeSandbox.requests;
     const before = requests.length;
+    const preparations = entries => entries.filter(route => route === '/privilege/lite' || route === '/song/url');
     let interceptedClicks = 0;
     const intercept = event => { interceptedClicks++; event.preventDefault(); event.stopImmediatePropagation(); };
     button.addEventListener('click', intercept, true);
     try {
+      await new Promise(resolve => setTimeout(resolve, 160));
+      const afterSilent = requests.length;
       button.click();
       await new Promise(resolve => setTimeout(resolve, 160));
       const afterButton = requests.length;
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }));
       await new Promise(resolve => setTimeout(resolve, 160));
-      return { interceptedClicks, buttonRequests: afterButton - before, keyboardRequests: requests.length - afterButton };
+      return { interceptedClicks, silent: preparations(requests.slice(before, afterSilent)), button: preparations(requests.slice(afterSilent, afterButton)), keyboard: preparations(requests.slice(afterButton)) };
     } finally { button.removeEventListener('click', intercept, true); }
   })()`);
   result.mediaAttempts = await run('window.__prototypeSandbox.mediaAttempts');
