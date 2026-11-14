@@ -82,6 +82,8 @@ export function accountLists(adapter) {
       if (lease.id !== account.id || lease.generation !== account.generation) throw new Error('账号已切换：拒绝过期操作');
       if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
       const item = describeSong(song);
+      if (typeof item.hash !== 'string' || !item.hash.trim()) throw new Error('缺少宿主 hash：拒绝添加');
+      if (lists[index].some(s => s.hash === item.hash && s.source !== item.source)) throw new Error('来源冲突：需要明确选择');
       if (!lists[index].some(s => s.source === item.source && s.id === item.id)) lists[index].push(item);
       return lists[index].length;
     },

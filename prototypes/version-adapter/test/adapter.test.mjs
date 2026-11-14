@@ -39,11 +39,15 @@ test('snapshots do not expose the backing queue array', () => {
   adapter.rawQueue().pop();
   assert.equal(f.raw.length, 3);
 });
-test('same hash across sources is retained as three distinct prototype entries', () => {
+test('a cross-source hash conflict leaves the selected list unchanged until explicitly resolved', () => {
   const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
-  for (const song of f.raw) lists.add(0, song, lists.lease());
   lists.add(0, f.raw[0], lists.lease());
-  assert.equal(lists.counts()[0], 3);
+  lists.add(0, f.raw[0], lists.lease());
+  assert.throws(() => lists.add(0, f.raw[1], lists.lease()), /来源冲突/);
+  assert.equal(lists.add(0, f.raw[0], lists.lease()), 1);
+  assert.deepEqual(lists.counts(), [1, 0, 0, 0, 0]);
+  lists.add(1, f.raw[1], lists.lease());
+  assert.deepEqual(lists.counts(), [1, 1, 0, 0, 0]);
   assert.equal(describeSong(f.raw[1]).source, 'cloud');
 });
 test('unverified build or ambiguous active player is rejected', () => {
@@ -74,4 +78,9 @@ test('invalid source identity and list index are rejected', () => {
   const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
   assert.throws(() => describeSong({ name: 'ambiguous title' }), /身份/);
   assert.throws(() => lists.add(5, { hash: 'a' }, lists.lease()), /编号/);
+});
+test('a missing host hash does not silently bypass conflict detection', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  assert.throws(() => lists.add(0, { isLocal: true, cacheKey: 'folder/a' }, lists.lease()), /宿主 hash/);
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0]);
 });
