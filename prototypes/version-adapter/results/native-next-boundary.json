@@ -1,0 +1,13 @@
+{
+  "observed": true,
+  "nativeNextInvoked": true,
+  "exposedWrapperCalls": 0,
+  "nativePreparationRequests": [
+    "/privilege/lite",
+    "/song/url"
+  ],
+  "mediaAttempts": 0,
+  "P4": "BLOCKED：原生下一首绕过exposed包装，未取得统一仲裁",
+  "fullFeatureReady": false,
+  "fixtureResetAfterProbe": true
+}

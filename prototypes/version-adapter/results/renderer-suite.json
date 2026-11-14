@@ -1,0 +1,90 @@
+{
+  "ok": true,
+  "passed": 17,
+  "checks": [
+    {
+      "name": "实际生产前端指纹与活动组件定位",
+      "passed": true
+    },
+    {
+      "name": "完整队列含在线、本地、云盘来源",
+      "passed": true
+    },
+    {
+      "name": "读取快照不替换宿主队列",
+      "passed": true
+    },
+    {
+      "name": "直接修改生产Pinia会同步更新账号代次",
+      "passed": true
+    },
+    {
+      "name": "新账号为独立5个空列表",
+      "passed": true
+    },
+    {
+      "name": "拒绝旧账号异步写入",
+      "passed": true
+    },
+    {
+      "name": "切回原账号恢复其内存列表",
+      "passed": true
+    },
+    {
+      "name": "生产退出方法触发未登录状态",
+      "passed": true
+    },
+    {
+      "name": "挂接真实原生菜单而非替换菜单",
+      "passed": true
+    },
+    {
+      "name": "右侧子菜单包含5个列表",
+      "passed": true
+    },
+    {
+      "name": "悬停展开到父菜单右侧",
+      "passed": true
+    },
+    {
+      "name": "菜单方向键不传播到播放器快捷键",
+      "passed": true
+    },
+    {
+      "name": "正确捕获原菜单歌曲身份与目标列表",
+      "passed": true
+    },
+    {
+      "name": "账号切换后旧菜单不能写入新账号",
+      "passed": true
+    },
+    {
+      "name": "清理后恢复原函数且无注入残留",
+      "passed": true
+    },
+    {
+      "name": "错误构建指纹拒绝接管",
+      "passed": true
+    },
+    {
+      "name": "验证未尝试音频播放",
+      "passed": true
+    }
+  ],
+  "source": "实际安装包的未修改生产JS + 合成状态",
+  "gateResults": {
+    "G1": "隔离环境已验证身份与账号代次；实际客户端待测",
+    "G2": "在线原生菜单挂接通过；本地云盘行匹配未验证",
+    "G3": "完整三来源快照读取通过；真实播放和写入未验证",
+    "P4": "未通过：缺少完整自动播放仲裁接缝"
+  },
+  "unavailablePlaybackHooks": [
+    "onSongEnd",
+    "playSongFromQueue",
+    "audio",
+    "NextSong"
+  ],
+  "mediaAttempts": 0,
+  "externalMusicRequests": 0,
+  "fullFeatureReady": false
+}
