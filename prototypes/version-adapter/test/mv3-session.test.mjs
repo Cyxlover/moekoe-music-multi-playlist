@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -174,6 +174,44 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.mediaAttempts, null);
       assert.equal(result.blockedRequests, 0);
       assert.equal(result.diagnosticControls, 1);
+    }
+    if (['ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario)) {
+      const last = list => list[list.length - 1];
+      assert.equal(result.ordinary.startsAfterEmpty, result.ordinary.startsBefore);
+      assert.deepEqual(result.ordinary.started, ['A', 'D']);
+      assert.ok(last(result.ordinary.probe).src.includes('track=D'), JSON.stringify(result.ordinary.probe));
+      assert.ok(last(result.ordinary.probe).time < 0.5, `a restored song must start at its beginning, got ${last(result.ordinary.probe).time}`);
+      assert.ok(last(result.ordinary.laterProbe).time > last(result.ordinary.probe).time);
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.equal(result.ordinary.currentAfter, 'D');
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter, 'restoring a list must keep the playback mode');
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-record-advance') {
+      assert.deepEqual(result.ordinary.seeded.queue, ['D', 'C']);
+      assert.equal(result.ordinary.recordWhenD.hash, 'D');
+      // The record follows the song that really started after the natural advance.
+      assert.equal(result.ordinary.started.includes('D'), true);
+      assert.equal(result.ordinary.started.includes('C'), true);
+      assert.equal(result.ordinary.recordAfterAdvance.hash, 'C');
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-record-removal') {
+      // Recorded song deleted: the following song takes over, else the previous one.
+      assert.deepEqual(result.ordinary.seeded.two, ['A', 'D', 'C']);
+      assert.equal(result.ordinary.droppedTwo.removed, 'D');
+      assert.equal(result.ordinary.droppedTwo.recordAfter, 'C');
+      assert.equal(result.ordinary.droppedTwo.length, 2);
+      // [A, D] with D recorded: nothing follows, so the previous song takes over.
+      assert.equal(result.ordinary.droppedFour.recordAfter, 'A');
+      assert.equal(result.ordinary.droppedFour.length, 1);
+      const last = list => list[list.length - 1];
+      assert.ok(last(result.ordinary.probe).src.includes('track=C'), JSON.stringify(result.ordinary.probe));
+      assert.ok(last(result.ordinary.probe).time < 0.5);
+      assert.deepEqual(result.ordinary.started, ['A', 'C', 'A']);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
     }
     if (scenario === 'ordinary-select-start') {
       const last = list => list[list.length - 1];
@@ -545,6 +583,11 @@ test('the real extracted preload plus the host native next/previous channels dri
 test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
 test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
 test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));
+for (const mode of [['ordinary-restore-random', 'random'], ['ordinary-restore-list', 'list loop'], ['ordinary-restore-single', 'single loop']]) {
+  test(`restoring a list starts the recorded song in ${mode[1]} mode and keeps that mode`, { timeout: 60000 }, () => sessionTest(mode[0]));
+}
+test('the playback record follows the song that really advanced after a restore', { timeout: 60000 }, () => sessionTest('ordinary-record-advance'));
+test('removing the recorded song falls back to the next song, else the previous one, and that song really starts', { timeout: 60000 }, () => sessionTest('ordinary-record-removal'));
 test('selecting a designated song starts it at its beginning without disturbing the list', { timeout: 60000 }, () => sessionTest('ordinary-select-start'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));
 test('appending an ordinary entry does not interrupt the current local synthetic audio', { timeout: 60000 }, () => sessionTest('ordinary-playing'));
