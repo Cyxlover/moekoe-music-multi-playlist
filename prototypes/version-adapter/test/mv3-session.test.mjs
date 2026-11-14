@@ -243,13 +243,30 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.ordinary.currentAfter, 'A');
       assert.deepEqual(result.ordinary.queueAfter, ['A', 'D']);
     }
+    if (scenario === 'ordinary-account-clean') {
+      assert.deepEqual(result.ordinary.started, ['A']);
+      assert.equal(result.ordinary.accountAfter, '900000002');
+      assert.equal(result.ordinary.playingAfter, false);
+      assert.equal(result.ordinary.currentAfter, '');
+      assert.deepEqual(result.ordinary.queueAfter, []);
+      assert.equal(result.ordinary.oldCurrentBackup, 'A');
+      assert.equal(result.ordinary.currentStoredAfter, null);
+      assert.equal(result.ordinary.oldFixtureList, 'A_LIST');
+      assert.equal(result.ordinary.modeBefore, '3');
+      assert.equal(result.ordinary.modeAfter, result.ordinary.modeBefore);
+      assert.equal(result.ordinary.volumeBefore, '35');
+      assert.equal(result.ordinary.volumeAfter, result.ordinary.volumeBefore);
+      assert.equal(result.ordinary.controlsAfter, 1);
+      assert.equal(result.ordinary.listenersAfter, result.ordinary.listenersBefore);
+      assert.equal(result.ordinary.release.cancelled, 1);
+    }
     if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -388,3 +405,4 @@ test('pausing and clearing an ordinary playing queue stops the isolated session'
 test('selecting the active random mode after ordinary sorting keeps the current audio', { timeout: 60000 }, () => sessionTest('ordinary-random-reset'));
 test('account generation rejects an old list write while a host playback request can still finish', { timeout: 60000 }, () => sessionTest('ordinary-account-stale'));
 test('a synthetic account switch reload discards the old document playback request', { timeout: 60000 }, () => sessionTest('ordinary-account-reload'));
+test('synthetic account switch with an owned current-song cleanup reloads idle', { timeout: 60000 }, () => sessionTest('ordinary-account-clean'));

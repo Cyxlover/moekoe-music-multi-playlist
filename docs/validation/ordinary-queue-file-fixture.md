@@ -30,6 +30,7 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 | 重新选择当前随机模式 | 相同排序后点击宿主 active 随机模式项，150ms 内当前曲、播放状态、完整队列和模式保持，未新增媒体启动。源码中同模式 `setPlaybackMode` 会清空随机历史 | 历史被保留或重建、所有并发和 UI 状态安全，或产品已决定自动重置历史 |
 | 账号切换时旧宿主播放任务 | 实际播放 A，显式点播 B 并暂缓合成 URL 响应；暂停并切换合成账号后，旧账号代次的插件内存列表写入被拒绝，释放旧宿主请求后 B 仍实际启动 | 插件代次校验能取消已经进入宿主的播放任务；真实账号隔离和清空时旧任务安全已通过 |
 | 账号切换后整页重载候选 | 合成账号 B 的 MoeData 持久化后重载页面，旧文档的合成 XHR 被取消，释放后没有 B 启动或自动开播；账号、模式、音量和监听/控件数符合预期。测试自有旧账号哨兵仍在 | 真正的插件列表持久化或真实 IPC 请求取消已通过；在未清宿主存储时新页面仍恢复显示旧当前曲 A 和旧队列 `[A,D]`，所以并未实现新账号隔离 |
+| 账号切换的受控私有存储候选 | 仅在独立合成 profile，备份完整 `current_song` 值；确认新账号代次和宿主 `clearQueue` 已落盘、值未被其他操作改动后，仅移除该已核对的键再重载。释放旧合成请求后无旧曲启动，新账号当前曲为空、队列为空、模式3/音量35不变，监听/控件数及旧账号测试哨兵保持 | 真实账号原子切换、旧账号五列表保存恢复、真实 IPC 取消或产品已采用重载；该私有存储候选有页面重载代价且仅适用于明确的账号会话结束 |
 
 同 hash 结果说明既有队列冲突必须保留原数据并提示处理：仅以来源复合键保存插件自己的列表，不会自动改变宿主内部按 hash 定位当前曲目的方式；不得伪造请求 hash。新规则不再要求修复同列表同 hash 多来源共存路径。
 
@@ -61,6 +62,8 @@ file 页面测试仅将经指纹核对的 ASAR `dist` 资源复制到临时 prof
 
 账号重载候选另以 `node --test --test-name-pattern='synthetic account switch reload' test/mv3-session.test.mjs` 先因 `ordinary` 结果未定义失败，加入隔离会话后通过，并断言旧曲与旧队列确实仍被恢复。实验没有删除 `current_song` 或 `MusicQueue`：宿主 PlayerControl 初始化会读取前者和恢复音频源，MusicQueue 会持久化后者。旧账号哨兵是测试单独写入的字符串，并非插件列表存储实现。整页重载会中断页面交互且未验证真实 preload、真实账号、真实 IPC、身份切换原子性，不能作为已批准的产品事务，也不得用于普通浏览、添加或整理。
 
-曾核查通过实例 `currentSong` 赋空，再等待宿主自行持久化的候选。[SongQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/SongQueue.js#L4-L15)确实定义空曲对象，但 [PlayerControl 的 currentSong watcher](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L571-L583)只重置进度与歌词相关状态；`current_song` 在播放成功和本地封面恢复时写入，在初始化时读取。固定指纹 bundle 中的所有 `current_song` 引用也只对应这些写入和读取，未发现赋空时自动写回。故该候选缺少所需持久化前提，没有实现，也没有自行删除宿主键。
+曾核查通过实例 `currentSong` 赋空，再等待宿主自行持久化的候选。[SongQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/SongQueue.js#L4-L15)确实定义空曲对象，但 [PlayerControl 的 currentSong watcher](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L571-L583)只重置进度与歌词相关状态；`current_song` 在播放成功和本地封面恢复时写入，在初始化时读取。固定指纹 bundle 中的所有 `current_song` 引用也只对应这些写入和读取，未发现赋空时自动写回。故该候选缺少所需持久化前提，未予实现。
+
+随后经用户授权，仅对隔离合成 profile 验证单键清理：`node --test --test-name-pattern='synthetic account switch with an owned' test/mv3-session.test.mjs` 先因缺少会话结果失败，实施以上实验步骤后通过。备份仅在测试进程保留；清理 profile 后不向新账号回写旧当前曲，不触碰真实数据。这个实验使用普通 XHR 来模拟旧请求，与真实 preload/IPC 的取消或副作用不能等同；产品仍须解决保存失败、崩溃中断、账号变化竞态、既有异常数据和自有五列表事务。
 
 还需验证真实 file 页扩展生命周期、真实账户切换及旧异步结果、本地文件句柄恢复、云盘鉴权、来源冲突选择、歌曲级记录和当前列表同步。五列表产品功能、持久化、错误回滚和 UI 尚未因本报告自动完成；真实来源和账号须另获授权后在可用环境验收。

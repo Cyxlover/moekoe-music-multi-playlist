@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -40,7 +40,7 @@ app.whenReady().then(async () => {
   if (!loaded) throw new Error('Manager did not load diagnostic extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
-  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : process.env.MOEKOE_TEST_SCENARIO === 'ordinary-account-reload' ? '?playback=1&account_reload=1' : '?playback=1') : '';
+  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : ['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&account_reload=1' : '?playback=1') : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-original') {
@@ -251,7 +251,7 @@ app.whenReady().then(async () => {
     const started = [], observations = [];
     win.webContents.on('media-started-playing', () => { const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => started.push(value))); });
     let volumeBefore;
-    if (['native-reload', 'ordinary-account-reload'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
+    if (['native-reload', 'ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
       volumeBefore = await run("{ const slider = document.querySelector('.volume-slider input'); slider.value = '35'; slider.dispatchEvent(new Event('input', { bubbles: true })); slider.value; }");
     }
     const modeBefore = await run("localStorage.getItem('player_playback_mode')");
@@ -262,13 +262,22 @@ app.whenReady().then(async () => {
     if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-mixed-next') await run('window.__nativeTrial.seedMixedQueue()');
     await run('window.__nativeTrial.start()');
     await waitFor(() => ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? started.some(value => value.hash === 'A') : started.includes('A'));
-    if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-account-reload') {
+    if (['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
       const listenersBefore = await run("window.__prototypeSandbox.ipcListenerCount('play-next-track')");
       await run("localStorage.setItem('fixture-account-900000001', 'A_LIST'); window.__prototypeSandbox.holdSongHash = 'B'; window.__prototypeSandbox.externalHold = true; window.__nativeTrial.startPendingB(); true");
       const statusUrl = `http://127.0.0.1:${port}/fixture-hold-status`;
       await waitFor(async () => (await (await fetch(statusUrl)).json()).held === 1);
       await run('window.__nativeTrial.switchAccountAndTryOldWrite()');
       await waitFor(() => run("JSON.parse(localStorage.getItem('MoeData')).UserInfo?.userid === 900000002"));
+      let oldCurrentBackup, oldCurrentBytes;
+      if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-account-clean') {
+        oldCurrentBytes = await run("localStorage.getItem('current_song')");
+        oldCurrentBackup = JSON.parse(oldCurrentBytes || 'null')?.hash || '';
+        if (oldCurrentBackup !== 'A') throw new Error('Unexpected synthetic current-song backup');
+        await run('window.__nativeTrial.pauseAndClear()');
+        await waitFor(() => run("JSON.parse(localStorage.getItem('MusicQueue')).queue.length === 0"));
+        await run(`if (!window.__prototypeSandbox?.synthetic || JSON.parse(localStorage.getItem('MoeData')).UserInfo?.userid !== 900000002 || localStorage.getItem('current_song') !== ${JSON.stringify(oldCurrentBytes)}) throw new Error('Synthetic cleanup ownership changed'); localStorage.removeItem('current_song'); true`);
+      }
       await run("sessionStorage.setItem('moekoe-fixture-reloaded', 'yes'); true");
       await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1&account_reload=1`);
       await waitFor(() => run("document.querySelector('[data-moekoe-mv3-diagnostic]') !== null"));
@@ -276,7 +285,7 @@ app.whenReady().then(async () => {
       const release = await (await fetch(`http://127.0.0.1:${port}/fixture-release`)).json();
       await delay(600);
       await Promise.all(observations);
-      result.ordinary = { started, release, modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')"), volumeBefore, volumeAfter: await run("document.querySelector('.volume-slider input').value"), accountAfter: await run('window.__nativeTrial.account()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), queueAfter: await run('window.__nativeTrial.order()'), listenersBefore, listenersAfter: await run("window.__prototypeSandbox.ipcListenerCount('play-next-track')"), controlsAfter: await run("document.querySelectorAll('[data-moekoe-mv3-diagnostic]').length"), oldFixtureList: await run("localStorage.getItem('fixture-account-900000001')") };
+      result.ordinary = { started, release, modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')"), volumeBefore, volumeAfter: await run("document.querySelector('.volume-slider input').value"), accountAfter: await run('window.__nativeTrial.account()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), queueAfter: await run('window.__nativeTrial.order()'), listenersBefore, listenersAfter: await run("window.__prototypeSandbox.ipcListenerCount('play-next-track')"), controlsAfter: await run("document.querySelectorAll('[data-moekoe-mv3-diagnostic]').length"), oldFixtureList: await run("localStorage.getItem('fixture-account-900000001')"), oldCurrentBackup, currentStoredAfter: await run("localStorage.getItem('current_song')") };
     } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-account-stale') {
       await run("window.__prototypeSandbox.holdSongHash = 'B'; window.__nativeTrial.startPendingB(); true");
       await waitFor(() => run('window.__prototypeSandbox.songRequestHeld === true'));
