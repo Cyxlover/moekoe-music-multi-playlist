@@ -1,0 +1,34 @@
+{
+  "date": "2026-11-14",
+  "decision": "只取消本地/云盘右键添加菜单，保留队列播放、记录及恢复",
+  "method": "GitHub connector REST patch response verified after gh TLS timeout",
+  "changes": [
+    {
+      "number": 1,
+      "title": "规格：MoeKoe Music 1.7.2 多播放列表与版本适配（先验证自动播放仲裁）",
+      "state": "open",
+      "labels": [
+        "ready-for-agent"
+      ],
+      "bodyVerified": true
+    },
+    {
+      "number": 5,
+      "title": "支持本地与云盘歌曲的队列播放和恢复",
+      "state": "open",
+      "labels": [
+        "ready-for-agent"
+      ],
+      "bodyVerified": true
+    },
+    {
+      "number": 7,
+      "title": "完成整体验收、中文说明和本地安装包",
+      "state": "open",
+      "labels": [
+        "ready-for-agent"
+      ],
+      "bodyVerified": true
+    }
+  ]
+}

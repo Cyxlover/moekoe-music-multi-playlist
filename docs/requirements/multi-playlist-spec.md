@@ -1,5 +1,7 @@
 # MoeKoe Music 多播放列表功能规格
 
+最新范围（2026-11-14）：用户已确认仅在线歌曲提供右键添加菜单；本地/云盘不补菜单，仍保留队列播放、记录与恢复。此项覆盖下文历史菜单要求，见 [ADR-0004](../adr/0004-online-only-add-menu.md) 及当前 GitHub #1/#5。
+
 日期：2026-11-14（Asia/Shanghai）。
 跟踪规格已按to-spec模板发布为[GitHub Issue #1](https://github.com/Cyxlover/moekoe-music-multi-playlist/issues/1)，标记ready-for-agent；[发布记录](multi-playlist-issue-publication.md)包含测试边界确认及正文回读结果。下文保留详细需求和阶段历史，后续承接须同时核对Issue中的当前边界。
 状态：**需求已确认，需求澄清阶段已结束。用户于 2026-11-14 确认本规格及已列明的技术能力缺口；未授权开始功能开发、测试或打包。**
