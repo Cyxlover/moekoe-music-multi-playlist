@@ -3,17 +3,23 @@
   'use strict';
   window.__prototypeSandbox = { synthetic: true, requests: [], ipc: [], mediaAttempts: 0, errors: [] };
   const state = window.__prototypeSandbox;
+  const playback = location.search === '?playback=1';
+  if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
   window.addEventListener('error', e => state.errors.push(String(e.message).slice(0, 250)));
   window.addEventListener('unhandledrejection', e => state.errors.push(String(e.reason?.message || e.reason).slice(0, 250)));
   const user = { userid: 900000001, nickname: '原型测试账号 A', pic: '', vip_type: 0 };
   localStorage.setItem('MoeData', JSON.stringify({ UserInfo: user, Device: {}, Config: {} }));
-  localStorage.setItem('MusicQueue', JSON.stringify({ queue: [
+  localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
+    { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
+    { id: 2, hash: 'D', name: 'D', author: 'fixture', timeLength: 1200 }
+  ] : [
     { hash: 'PROTO_ONLINE_A', name: '原型在线曲目', author: '测试', timeLength: 60 },
     { hash: 'PROTO_LOCAL_A', cacheKey: 'fixture/local-a', relativePath: 'fixture-a.mp3', folderId: 'fixture-folder', name: '原型本地曲目', isLocal: true, timeLength: 70 },
     { hash: 'PROTO_CLOUD_A', fileid: 'fixture-cloud-a', name: '原型云盘曲目', isCloud: true, timeLength: 80 }
   ] }));
   localStorage.setItem('settings', JSON.stringify({ theme: 'light', navigationMode: 'top', apiMode: 'off', networkMode: 'mainnet', dataSource: 'concept', quality: '128', shortcuts: {} }));
   localStorage.setItem('version', '1.7.2');
+  if (playback) localStorage.setItem('player_playback_mode', '3');
   localStorage.setItem('disclaimerAccepted', 'true');
   localStorage.removeItem('current_song');
   const handlers = new Map();
@@ -28,8 +34,13 @@
   window.electron = { ipcRenderer, platform: 'win32' };
   window.electronAPI = { getApiModeUrl: async () => null, getExtensions: async () => ({ success: true, extensions: [] }), nativeHost: {} };
   window.kugouapi = {
-    async request(route) {
+    async request(route, payload) {
       state.requests.push(String(route).split('?')[0]);
+      if (playback && String(route).split('?')[0] === '/song/url') {
+        const hash = payload?.params?.hash;
+        if (!['A', 'B', 'C', 'D'].includes(hash)) throw new Error('Unexpected fixture track');
+        return { status: 200, body: { status: 1, url: [`${location.origin}/fixture-tone.wav?track=${hash}`], timeLength: 1200 }, cookie: [], headers: {} };
+      }
       const data = { info: [], list: [], songs: [], total: 0, userid: user.userid, nickname: user.nickname, lists: [], banner: [], rank: [], special: [], songlist: [] };
       return { status: 200, body: { status: 1, error_code: 0, data }, cookie: [], headers: {} };
     },
@@ -38,7 +49,7 @@
   window.fetch = async () => { throw new Error('External fetch disabled in prototype fixture'); };
   window.WebSocket = class { constructor() { throw new Error('WebSocket disabled in prototype fixture'); } };
   window.Notification = class { static permission = 'denied'; static async requestPermission() { return 'denied'; } };
-  HTMLMediaElement.prototype.play = function () { state.mediaAttempts++; return Promise.reject(new Error('Audio playback disabled in prototype fixture')); };
+  if (!playback) HTMLMediaElement.prototype.play = function () { state.mediaAttempts++; return Promise.reject(new Error('Audio playback disabled in prototype fixture')); };
   // Renderer messages below contain only synthetic values, not Electron IPC.
   setTimeout(() => { for (const fn of handlers.get('version') || []) fn({}, '1.7.2'); for (const fn of handlers.get('disclaimerAccepted') || []) fn({}, true); }, 300);
 })();

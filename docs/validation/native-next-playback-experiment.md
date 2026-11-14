@@ -1,0 +1,37 @@
+# 在线待播原生路径：隔离播放实验
+
+日期：2026-11-15。本记录只验证 #2 的候选接入，不是完整多列表实现。用户已明确：单曲循环时自然继续当前曲，待播不覆盖循环；播放失败沿用宿主原规则。删除当前曲及清空的产品行为正在调研，尚未确定。
+
+## 隔离环境
+
+沿用 [MV3 诊断实验](ticket-2-mv3-diagnostic.md)的 ASAR 与生产 JS 双指纹、复制版 Electron 42.11.18、原扩展管理器、独立临时 userData 和本地网络限制。只在 `?playback=1` 测试页启用本地合成在线 API 和 1.2 秒静音 PCM；窗口被 Electron 静音，媒体地址仅指向 localhost。该模式不替换 Audio 或其原型、不拦截播放调用，不启动安装目录下的 EXE。旧诊断页仍禁用媒体播放。
+
+生产组件调用真实 Chromium 媒体引擎播放合成音频；Electron 的 `media-started-playing` 事件与宿主 `currentSong.hash` 一起记录各次媒体启动。播放器实际本地媒体开始不是模拟 API 返回结果，但这仍不是物理音频输出、真实酷狗资源或真实账号的证明。
+
+## 顺序模式：候选通过一个场景
+
+初始宿主队列 A、D，顺序播放模式 `3`；宿主开始实际播放 A 后，测试调用已核对的 `PlayerControl.exposed.addToNext` 加入 B、C，之后只使用该实例的 `MusicQueue.setQueue` 将可观察队列校正：
+
+- 原生操作后的队列为 A、C、B、D；原生私有 `NextSong` 则按调用顺序消费 B、C。
+- 校正后的队列为 A、B、C、D。真实本地媒体的启动事件和当前歌曲共同观察到 A→B→C→D，前后模式均为 `3`。
+- 该场景说明顺序模式下补正队列顺序并复用宿主 FIFO **存在可行候选**；它不代表仅调用 `addToNext` 即满足需求，也不证明拖动重排能同步私有 FIFO。
+
+运行（按实际位置设置隔离副本路径，事先遵循诊断报告的准备和入口检查）：
+
+```powershell
+Set-Location .\prototypes\version-adapter
+$env:MOEKOE_TEST_ELECTRON = '<隔离副本绝对路径>\MoeKoe Music.exe'
+node --test --test-name-pattern='online native next' test/mv3-session.test.mjs
+```
+
+新增测试先因会话未提供 `playback.started` 失败；接入合成音频与观测后同一命令通过。测试开始前需把当前 `test/mv3-electron.cjs` 复制到隔离副本的 `resources/app/index.cjs`；预检会拒绝不同入口。静音本地音频探针不会读真实账号和队列。
+
+## 删除与清空：源码核对，尚非运行验收
+
+固定源码 [QueueList.vue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/QueueList.vue#L4-L25) 对当前 hash 对应的行不显示删除按钮；删除其他行通过复制队列、删除和 `setQueue`，清空按钮直接调用 `clearQueue`。[MusicQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/stores/musicQueue.js#L18-L25) 的删除和清空只改队列数组；上述关键逻辑已在固定指纹的实际 ASAR bundle 中对照。
+
+按 [PlayerControl 自然结束](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L409-L422)和[下一首分支](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1101-L1157)静态推导：清空不会由上述数组操作主动暂停音频；单曲循环维持原生循环；空队列的顺序模式在结束时满足 `-1 === -1` 而返回，其他非单曲模式走空队列提示。若通过内部操作移除当前曲而队列仍非空，待播优先；无待播时当前 hash 找不到，宿主选择队首，未必是被删曲原来后一首。以上是源码推导，没有逐场景实际验证弹窗、播放状态或重新开始行为。原生界面没有“删除当前曲”入口，不应声称只复用现有 UI 就支持该操作。
+
+## 仍需核查
+
+随机模式、暂停添加、单曲循环下的待播行为、连续重复添加与手动重排、主动点歌和切换列表时清除旧待播，以及真实在线鉴权和系统入口均未在此实验通过。私有 `NextSong` 的插入、消费与清理边界尚需逐项证明；模式保持不变并不自动解决这些问题。删除/清空策略等待用户根据产品调研确认，不依据旧规格推断。#2 是否通过应依据更新后的权威规格及实际验证，不以本次候选单独认定。
