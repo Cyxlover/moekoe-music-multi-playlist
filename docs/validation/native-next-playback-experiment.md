@@ -1,8 +1,8 @@
 # 在线待播原生路径：隔离播放实验
 
-> 历史记录：用户随后取消了插件待播。这里的原生 `NextSong` 观察只用于理解用户自行使用 MoeKoe 原功能时可能出现的兼容边界，不再要求插件实现待播或其重载清理；历史测试保留但默认跳过。当前目标和新验证见[普通队列与 file 页面](ordinary-queue-file-fixture.md)。
+> 历史记录：2026-11-15 用户取消插件待播功能，任意目标列表统一末尾追加，同列表重复只提示、不移动，不插队、不自动开播。固定 FIFO、优先标记清理与专用重载路线撤销；普通队列和三来源播放/恢复保留。这里的原生 `NextSong` 观察只用于理解用户自行使用 MoeKoe 原功能时可能出现的兼容边界，历史测试保留但默认跳过。当前以[现行范围](../requirements/limited-v1-scope.md)和 GitHub #1 为准；新验证见[普通队列与 file 页面](ordinary-queue-file-fixture.md)。
 
-日期：2026-11-15。本记录只验证 #2 的候选接入，不是完整多列表实现。当前规则保留单曲自然循环和宿主失败处理；清空当前列表需停止并清除待播，具体权威规格见主需求文件。
+日期：2026-11-15。本记录验证当时 #2 的候选接入，不是完整多列表实现。下文涉及插件待播和专用清理的规则属于历史阶段，不能覆盖现行规格。
 
 ## 隔离环境
 
@@ -48,7 +48,7 @@ node --test --test-name-pattern='online native next' test/mv3-session.test.mjs
 
 [SongQueue](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/SongQueue.js#L16-L49)在创建实例时初始化私有 `NextSong`，但 [PlayerControl 的暴露接口](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1804-L1941)没有提供清除或重排该数组的操作。[PlayerControl 卸载](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/PlayerControl.vue#L1755-L1792)会调用 [AudioController.destroy](https://github.com/MoeKoeMusic/MoeKoeMusic/blob/b54826180ff6b11b5f2e9e7672ad33b11cfd92d4/src/components/player/AudioController.js#L279-L286)，暂停并重载音频；明确清空、主动点歌和切换播放列表允许终止旧播放会话，因此可进一步研究实例重建，而普通整理仍不能用它打断当前歌曲。卸载还会调用 `ipcRenderer.removeAllListeners` 删除多个频道的全部监听，目标 preload 将其直接转发至 Electron IPC；可能影响其他监听者，须验证并限制，不能视为仅清理插件资源。组件重建、旧异步结果、模式与音量保持及新实例是否自动播放尚未通过验证。
 
-仅调用目前验证过的原生 `addToNext`、点歌、播放全部或队列清空，不能保证主动点歌、真正切换列表或清空后旧待播不回流；最新规格要求这些会话终止操作作废旧待播。
+仅调用目前验证过的原生 `addToNext`、点歌、播放全部或队列清空，不能保证主动点歌、真正切换列表或清空后宿主原生待播不回流。旧插件待播规则已撤销，用户自行使用宿主该功能时的兼容行为仍需审慎处理。
 
 ### 播放器实例重建的两项反例
 
@@ -68,7 +68,7 @@ node --test --test-name-pattern='online native next' test/mv3-session.test.mjs
 
 另一个会话依次调用 `addToNext(B)`、`addToNext(C)`、`addToNext(B)`：可见队列为 `[A,B,C,D]`，但实际媒体启动 A→B→C→B。结合固定源码，重复调用会先移动队列已有同 hash 项，再无条件向私有 FIFO 尾部追加；它不是去重不动，也不是重排原待播。业务层防重复能避免重复点击，不会使已有 FIFO 按拖动次序重排。
 
-在已核对的暴露方法、活动实例、原生点歌和播放全部、队列替换及受控组件重建中，尚未找到在 A 连续播放时安全清理或重排 `NextSong` 的入口。顺序模式下简单 B→C 待播和不改全局模式有隔离可行证据；清空/切歌时整页重载也仅有上述受限候选。已确认的无中断待播重排仍未满足，不能通过改显示队列、重复 `addToNext` 或整页重载冒充通过。要可靠实现该规则，需要可恢复的待播读取、清除和重排接缝，以及使旧在途播放操作失效的受控机制；现有证据不证明所有其他方案都不可能，也不授权修改宿主。
+在已核对的暴露方法、活动实例、原生点歌和播放全部、队列替换及受控组件重建中，尚未找到在 A 连续播放时安全清理或重排 `NextSong` 的入口。顺序模式下简单 B→C 待播和不改全局模式有隔离可行证据；清空/切歌时整页重载也仅有上述受限候选。这些曾经是旧插件待播设计的缺口，目前不再是插件功能验收项；宿主原生操作的兼容边界不能因此被假定不存在。现有证据不证明所有其他方案都不可能，也不授权修改宿主。
 
 ## 仍需核查
 
