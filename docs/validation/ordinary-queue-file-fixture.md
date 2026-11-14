@@ -86,16 +86,87 @@ ASAR 测试分别执行 `node --test --test-name-pattern='unmodified asar file p
 | 条目 | 本票现有证据及状态 |
 | --- | --- |
 | 1. 固定构建和隔离 | 已记录 ASAR、JS、复制 EXE 指纹、合成账号/资源、触发步骤和不启动原程序的隔离前提。 |
-| 2. 原生入口与模式 | **未通过**：顺序自然推进、单曲模式有限静音循环观察和部分模拟按钮、随机排序有证据；实体媒体键、托盘及故障路径的完整行为尚未证明。随机历史的已观察行为见上表。 |
-| 3. 追加、排序、点播恢复、清空 | **未通过**：普通追加不断音、无在途普通清空、部分点播已有合成媒体证据；恢复、当前曲保护、确认/记录、冲突选择和在途清空尚未验证。#2 仍须证明其接入能力，完整列表持久化和 UI 分别由 #3/#4 实施。 |
+| 2. 原生入口与模式 | **部分通过**：宿主原生入口通道（`webContents.send('play-next-track')`/`('play-previous-track')`，即任务栏缩略图、托盘菜单、全局快捷键三者共同的终点）实测驱动普通队列 A→D→A，每首有独立时间戳且时间戳晚于我发送的时刻；顺序自然推进、单曲模式静音循环、随机排序有证据。**仍缺**：实体媒体键（ASAR 内无 MediaPlayPause/MediaNextTrack 任何字符串，宿主未接系统媒体键，属源码确认的宿主缺口）、真实点击托盘/缩略图按钮（本轮只发送了它们 click 里的同一条 IPC）、故障路径。 |
+| 3. 追加、排序、点播恢复、清空 | **部分通过**：新增「指定曲从头点播」实测——A 已播到 1.49 s，点播 D 后同一媒体元素 src 切到 track=D 且 currentTime 从 0.09 s 重新增长，队列仍 `[A,D]`、模式 3 不变、只有两次媒体启动（无错误曲先播）。普通追加不断音、无在途普通清空、追加保留三来源身份（0 次准备请求）、暂停清空停止均有实测。**仍缺**：运行时从记录歌曲恢复（记录跟随身份目前只有 adapter 单测）、当前曲保护的系统级入口、确认清空的 UI 与记录清理、在途清空。 |
 | 4. 来源身份与实际开播 | 不同 hash 的合成在线、本地和云盘按顺序实际启动静音媒体，且不改请求 hash；真实文件、云盘鉴权及重启恢复属于 #5 和最终验收，不能由合成媒体代替。 |
 | 5. 不越界接管 | 本轮没有修改宿主或安装资源，也没有在真实宿主全局劫持 Audio、原型、定时器或 IPC。隔离测试用 sandbox 替身与单实例投影均仅为实验，不是交付适配。 |
 | 6. 可重复证据及缺口 | 本报告提供运行命令和正反例；**本票未完成**，账号在途播放、普通队列和扩展生命周期仍需解决或明确未通过，不能只以报告关闭或解锁后续票。 |
 | 7. 官方模板及 MV3 最小诊断 | 固定模板来源和差异见 [#2 诊断报告](ticket-2-mv3-diagnostic.md)；原管理器在隔离实例载入只读 MV3 诊断，非正式安装包。 |
-| 8. 目标运行时跨世界通信 | 原管理器、复制的对应 Electron、逐字 ASAR file 页与合成 preload 的限定诊断往返通过；真实 preload、当前客户端主窗口及同页消息可信性 **未通过**。 |
+| 8. 目标运行时跨世界通信 | 原管理器、复制的对应 Electron、逐字 ASAR file 页的限定诊断往返通过。新增：从只读 ASAR 抽出 `electron/preload.cjs` 作为**真实 preload** 装载，其暴露面与源码逐键相符（`electron`/`electronAPI` 20 键/`kugouapi`、`platform=win32`），`kugouapi.request` 经测试自有的 `ipcMain.handle('kugouapi:request')` 真实往返。**仍缺**：当前客户端主窗口（本轮用的是复制运行时 + 合成页 fixture）与同页消息可信性（同页脚本仍可伪造合法形状消息）。 |
 | 9. 只读数据边界 | 诊断只回传合成账号 ID 和各来源计数，不提供存储命名空间或任意写操作；同页可伪造合法形状消息，不能据此授权写入。 |
 | 10. 指纹与结构拒绝 | 在 ASAR file 页实测错误预期指纹拒绝；缺失脚本、多个活动播放器、账号/结构失配另有隔离或规则证据。真实客户端版本和写入事务 **未通过**。 |
-| 11. API 与权限 | 对照固定模板、实际扩展管理器与 Electron 文档；诊断无额外 storage、host 或 MoeKoe 权限，不使用远程脚本。管理器 `allowFileAccess` 及路径匹配带来超出目标页的访问范围，正式最小权限和可写桥 **未通过**。 |
+| 11. API 与权限 | 逐项核对见下节「扩展 API 与权限逐项核对」：manifest 无 `permissions`、无 `host_permissions`，实际只用到 `chrome.runtime.id`、`chrome.runtime.onMessage.addListener`、`chrome.runtime.sendMessage` 三项（均不需声明权限）；`prototypes/version-adapter/package.json` 无任何依赖，无远程脚本。管理器 `allowFileAccess` 及 `content_scripts.matches` 目前只匹配 `http://127.0.0.1/*`（fixture 专用，上线须改为宿主页来源）带来超出目标页的访问范围；正式最小权限清单和可写桥 **未通过**。 |
 | 12. 重载与退出清理 | 页面重载及隔离扩展会话移除后刷新、再加载通过，非法字段/动作与失配被拒绝；真实管理界面禁用/卸载、Worker 自然挂起唤醒及真实页面生命周期 **未通过**。 |
 
 后续 #3 负责五列表状态/冲突事务，#4 负责在线菜单与整理 UI，#5 负责本地与云盘真实资源恢复，#6 负责完整账号和异常会话，#7 负责整体与真实资源验收；这些分工不撤销上表中 #2 仍须证明的宿主接入及安全边界。
+
+## 宿主原生入口与真实 preload（2026-11-15 第二轮）
+
+本轮把「宿主接入能力」中此前只有合成替身的两项换成真实对象：装进 BrowserWindow 的是从只读 ASAR 抽出的 `electron/preload.cjs` 原件，驱动队列的是宿主自己 `webContents.send` 的原生入口通道。
+
+### 可复现命令
+
+```powershell
+$env:MOEKOE_TEST_ELECTRON = 'C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe'
+cd prototypes\version-adapter
+Copy-Item -Force test\mv3-electron.cjs 'C:\Users\USER\.codex\scratch\moekoe-copied-runtime\resources\app\index.cjs'
+node --test --test-name-pattern='real extracted preload|designated song' test/mv3-session.test.mjs
+node --test test/mv3-session.test.mjs   # 整套 43 项，30 pass / 0 fail / 13 skip
+npm test                                # adapter 15 + isolated 3 + preflight 1 = 19 pass
+```
+
+副本条目 `resources\app\index.cjs` 必须与工作树 `test\mv3-electron.cjs` 字节一致，否则 `validateEntry` 以 `Refresh the isolated test entry before running` 拒绝运行。本轮实测该条目 54054 B、SHA-256 `1AAD6AA8D1153667CA880B9B6D48E195015DC176A60C0F13ED9B277E95C8A2D5`；改动测试条目后此值随之变化，不属于固定指纹，只有 ASAR/前端脚本/复制 EXE 三个指纹是固定的。
+
+### 观察结果
+
+真实 preload 装载后的暴露面（在隔离运行时的页面里探针读取，与 `electron/preload.cjs` 源码逐键比对）：
+
+```json
+{"sandbox":true,"top":["electron","electronAPI","kugouapi"],
+ "ipc":["send","invoke","on","once","removeListener","removeAllListeners"],
+ "platform":"win32","api":[20 keys],"nativeHost":["getStatus","send","onMessage"],
+ "kugou":["generateNewDevice","getDevice","request"]}
+```
+
+原生入口驱动普通两首队列（fixture 音源改 8 秒，避免 1.2 秒自然结束造成假阳性）：
+
+- 开局 `addSongToQueue('A','A','','fixture')` → 观测到 A 开播；
+- 记下时刻后 `win.webContents.send('play-next-track')` → 观测到 D 开播，且该次开播时间戳落在我发送之后 3000 ms 内；
+- `win.webContents.send('play-previous-track')` → 观测到 A 再次开播，时间戳晚于发送时刻；
+- `started` = `["A","D","A"]`，`afterNext.current` = `D` 且 `playing` 为真，队列全程 `["A","D"]`，模式 `3`→`3`；`mediaAttempts` 为 `null`（未启用计数替身）；`blockedRequests` 0。
+- `kugouapi.request` 的真实往返由测试自有的 `ipcMain.handle('kugouapi:request')` 承担，`ipcRoutes` 记录到 `/song/url`、`/privilege/lite` 等。
+
+指定曲从头点播（直接读宿主自己的媒体元素，而不是读包装调用）：
+
+- 先让 A 播起来：`beforeProbe` = `{src:"…track=A&tone=long", time:1.49, paused:false, duration:8}`；
+- 点播 D：`startProbe` = `{src:"…track=D&tone=long", time:0.09, paused:false, duration:8}`；
+- 700 ms 后 `laterProbe` = `{…time:0.79}`，`currentAfter` = `D`，队列仍 `["A","D"]`，模式 `3`→`3`，媒体启动只有两次。
+
+即：宿主对同一个媒体元素换 src 后 currentTime 回到 0，随后继续增长——这是「点击指定曲从头播放」的真实观察证据，不是准备阶段返回值推断。
+
+### 扩展 API 与权限逐项核对
+
+`prototypes/version-adapter/mv3-diagnostic/manifest.json`：`manifest_version` 3，无 `permissions`、无 `host_permissions`，`background.service_worker` 为 `worker.js`，两条 content script 分别装 `main.js`（`world: MAIN`）与 `isolated.js`（默认 ISOLATED）。
+
+对 `mv3-diagnostic/*.js` 逐个匹配 `chrome.[a-zA-Z.]+` 得到的全部用法只有三项：`chrome.runtime.id`（Worker 校验 `sender.id`）、`chrome.runtime.onMessage.addListener`（Worker 接消息）、`chrome.runtime.sendMessage`（ISOLATED 向 Worker 申请许可）。三项都不需要声明权限，也没有 storage/host/moekoe 权限。`prototypes/version-adapter/package.json` 无任何依赖（adapter、serve、测试全部用 node 内置模块），无远程脚本。
+
+新增理由与仍缺的部分：`content_scripts.matches` 当前是 `http://127.0.0.1/*`，只覆盖 fixture；上线必须改成宿主页的真实来源，且需要重新核对 Electron 扩展管理器对 file/app 协议页的匹配行为，属于 #3 之后的事。可写桥仍未获授权，见下。
+
+### 可写桥的防伪造结论（未通过）
+
+现状：ISOLATED 与 Worker 之间有扩展侧校验（`sender.id === chrome.runtime.id`、`sender.tab` 存在、`sender.url` 前缀、消息键集合精确等于 `action`），页面脚本无法冒充这条链——页面没有该扩展的 `chrome.runtime`。但**写操作不可能放在这条链上**：宿主队列对象（`$pinia._s`、`PlayerControl`）只在 MAIN world 可见，而 MAIN world 与页面共享同一个 JS 世界。
+
+因此「MAIN 收到某条消息就执行写入」的方案一定可以被同页脚本伪造：任何 `window.postMessage` 的形状、任何 nonce、任何 MessageChannel 端口移交，页面都能观察到并复用；把凭据藏在 MAIN 闭包里也无效，因为页面能直接调用 MAIN 暴露的函数。本轮没有找到在此宿主上既能让 MAIN 拿到宿主对象、又能让页面无法伪造授权的机制，故不设计「看起来正当」的桥，只把结论记为缺口：
+
+- 已成立：跨世界通道的**身份**可以证（ISOLATED/Worker 侧的 `sender` 校验）。
+- 未成立：跨世界**写入授权**的防伪造；本轮未验证任何写操作。
+
+若产品接受「宿主页面本身是可信的，威胁模型只覆盖宿主脚本缺陷与其它扩展」，则可以把契约降级为「固定动作+固定字段+账号代次+build 指纹校验」，但这是产品决策，不是本文档能宣布的通过。
+
+### 本轮明确未通过／未验证
+
+- 实体媒体键：ASAR 内不存在 `MediaPlayPause`/`MediaNextTrack`/`MediaPreviousTrack` 任何字符串，宿主没有接系统媒体键，这一入口在本宿主上不可能通过。
+- 真实点击任务栏缩略图按钮与托盘菜单项：本轮只发送了它们 click 处理里同一条 IPC，没有驱动真实 UI 点击。
+- 当前客户端主窗口：所有观察都在复制的运行时 + 合成页 fixture 上，原安装正在运行且被禁止操作。
+- 运行时「从记录歌曲恢复」：`restore()` 目前只有 adapter 层单测，未在宿主上实际开播验证。
+- 确认清空 UI 与记录清理、在途清空、Worker 自然挂起/唤醒。
