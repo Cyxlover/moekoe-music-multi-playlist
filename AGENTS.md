@@ -18,10 +18,10 @@
 需求规格已于2026-11-14获得用户最终确认，需求澄清阶段已结束；该确认不授权开始实施。
 用户已选择路线A：允许1.7.2版本锁定私有对象适配。
 菜单与来源范围见 `docs/adr/0004-online-only-add-menu.md`：仅在线歌曲新增右键添加；本地/云盘保留队列播放、记录及恢复。
-播放、删除与清空按 `docs/research/native-playback-behavior.md` 的综合规则执行：当前曲保护；确认清空当前列表即停止并清临时待播，保留模式；普通整理不断音。
-首版采用用户已选的[受限独立插件路线](docs/requirements/limited-v1-scope.md)：待播固定FIFO，必要清理验证页面重载；不要继续承诺无中断待播重排。
+播放、删除与清空按 `docs/research/native-playback-behavior.md` 的综合规则执行：当前曲保护；确认清空当前列表即停止并清内容和记录，保留模式；普通整理不断音。
+最新范围见 `docs/requirements/limited-v1-scope.md`：取消插件待播，任意目标列表统一追加、同列表去重不移动。进入实现前阅读当前 `docs/requirements/multi-playlist-issue-spec.md`。
 当前授权原型代码和隔离验证，不安装到当前异常客户端、不操作真实账号/队列，不生成发布安装包。
-具体范围及对旧限制的替代见 `docs/adr/0003-version-adapter-prototype.md`；自动播放仲裁未通过前不推进完整功能。
+具体范围及对旧限制的替代见 `docs/adr/0003-version-adapter-prototype.md`；按最新范围验证普通队列及来源能力；不再以已取消的待播仲裁作为门槛。
 保留现有文件，不修改 MoeKoe Music 主程序，不执行部署或发布。
 
 讨论需求或进入实现前，阅读 `docs/requirements/multi-playlist-spec.md`、
@@ -39,7 +39,7 @@
 不能把内部方法存在、源码核查完成或moekoe协议入口视为完整功能已可实现。
 路线A的隔离原型和运行证据见 `prototypes/version-adapter/README.md` 及
 `docs/validation/version-adapter-prototype.md`：账号/队列读取/在线菜单子集已在生产前端隔离环境验证，
-原生下一首绕过exposed包装已复现，完整自动播放仲裁未通过，不能推进为正式插件交付。
+原生下一首绕过 exposed 包装已复现；旧待播仲裁已取消，普通队列与来源验证仍未全部完成，尚非正式插件交付。
 
 - 将结论区分为源码确认、文档说明、方案建议、待验证；源码阅读不等于客户端运行通过。
 - 本阶段起始目录没有 moekoe-helper 功能源码。用户选择研究官方远程模板；
