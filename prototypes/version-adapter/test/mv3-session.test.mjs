@@ -49,8 +49,8 @@ async function sessionTest(scenario = 'normal', context) {
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
     const extensionCopy = path.join(profile, 'extensions', 'diagnostic');
     await fs.cp(extension, extensionCopy, { recursive: true });
-    if (['file-adapted', 'file-reload', 'file-clear'].includes(scenario)) await adaptFileDiagnostic(extensionCopy);
-    const fileFixture = ['file-original', 'file-adapted', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : '';
+    if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, scenario === 'file-narrow');
+    const fileFixture = ['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '';
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
     const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -74,6 +74,18 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.file.productionRoot, true);
       assert.equal(result.file.protocol, 'file:');
       assert.equal(result.file.diagnosticRoundTrip, true, JSON.stringify(result));
+    }
+    if (scenario === 'file-narrow') {
+      assert.equal(result.file.productionRoot, true);
+      assert.equal(result.file.protocol, 'file:');
+      assert.equal(result.file.diagnosticRoundTrip, true);
+      assert.equal(result.file.matchedTargetPath, true);
+      assert.equal(result.file.unmatchedInjected, false);
+      assert.equal(result.file.controlsAfterReload, 1);
+      assert.equal(result.file.reloadRoundTrip, true);
+      assert.equal(result.file.mismatchRejected, true);
+      assert.equal(result.file.fingerprintRejected, true);
+      assert.equal(result.file.invalidMessageAccepted, false);
     }
     if (scenario === 'file-reload') {
       assert.equal(result.file.protocol, 'file:');
@@ -317,6 +329,7 @@ test('reordering the visible queue cannot reorder the native pending FIFO', reti
 test('adding an already pending song appends it again to the native FIFO', retiredPending, () => sessionTest('native-repeat'));
 test('the current localhost-only diagnostic does not inject into the isolated production file page', { timeout: 60000 }, () => sessionTest('file-original'));
 test('a test-scoped file diagnostic can report the synthetic production session', { timeout: 60000 }, () => sessionTest('file-adapted'));
+test('a narrowed file match reaches the isolated production-shaped page', { timeout: 60000 }, () => sessionTest('file-narrow'));
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));

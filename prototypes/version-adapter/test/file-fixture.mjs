@@ -3,9 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export async function createFileFixture(archiveBytes, profile, sandboxPath) {
+export async function createFileFixture(archiveBytes, profile, sandboxPath, productionShape = false) {
   const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
-  const root = path.join(profile, 'renderer', 'moekoe-fixture');
+  const root = productionShape ? path.join(profile, 'renderer', 'target', 'resources', 'app.asar', 'dist') : path.join(profile, 'renderer', 'moekoe-fixture');
   const base = 8 + archiveBytes.readUInt32LE(4);
   async function copyTree(node, parts = []) {
     for (const [name, item] of Object.entries(node.files || {})) {

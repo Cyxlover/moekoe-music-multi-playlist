@@ -59,6 +59,15 @@ app.whenReady().then(async () => {
     if (event.data?.channel === 'moekoe-diagnostic-request') window.postMessage({ channel: 'moekoe-diagnostic-response', id: event.data.id, result: { ok: true, accountId: '999', sources: { online: 0, local: 0, cloud: 0 }, automaticArbitration: false, token: 'forbidden' } }, location.origin);
   }, { once: true })`);
   if (process.env.MOEKOE_TEST_SCENARIO === 'mismatch') await run("document.querySelector('script[type=module][src]').removeAttribute('src')");
+  let invalidMessageAccepted;
+  if (process.env.MOEKOE_TEST_SCENARIO === 'file-narrow') invalidMessageAccepted = await run(`new Promise(resolve => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    const receive = event => { if (event.data?.channel === 'moekoe-diagnostic-response' && event.data.id === id) { window.removeEventListener('message', receive); resolve(true); } };
+    window.addEventListener('message', receive);
+    window.postMessage({ channel: 'moekoe-diagnostic-request', id, action: 'write' }, '*');
+    window.postMessage({ channel: 'moekoe-diagnostic-request', id, action: 'diagnose', extra: 'forbidden' }, '*');
+    setTimeout(() => { window.removeEventListener('message', receive); resolve(false); }, 200);
+  })`);
   await run(process.env.MOEKOE_TEST_SCENARIO === 'double'
     ? "{ const button = document.querySelector('[data-moekoe-mv3-diagnostic] button'); button.click(); button.click(); }"
     : "document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
@@ -83,9 +92,36 @@ app.whenReady().then(async () => {
         modeBefore, modeAfter: localStorage.getItem('player_playback_mode'), preparationRequests: window.__prototypeSandbox.requests.slice(requestsBefore).filter(x => ['/privilege/lite', '/song/url'].includes(x)).length };
     } finally { host.dispose(); }
   })()`);
-  if (process.env.MOEKOE_TEST_SCENARIO === 'file-adapted') {
+  if (['file-adapted', 'file-narrow'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
     result.file = { protocol: await run('location.protocol'), productionRoot: await run("Boolean(document.querySelector('#app')?.__vue_app__ && window.__prototypeSandbox?.synthetic)"), diagnosticRoundTrip: result.ok === true,
+      matchedTargetPath: await run("location.pathname.endsWith('/resources/app.asar/dist/index.html')"),
+      invalidMessageAccepted,
       probe: await run("({ pageOrigin: location.origin, scriptOrigin: new URL(document.querySelector('script[type=module][src]').src).origin, crypto: Boolean(crypto.subtle), failure: window.__fixtureFileDiagnosticFailure || '' })") };
+  }
+  if (process.env.MOEKOE_TEST_SCENARIO === 'file-narrow') {
+    const sibling = path.join(fileFixture, 'unrelated.html');
+    fs.writeFileSync(sibling, '<!doctype html><title>unrelated fixture</title>');
+    await win.loadURL(pathToFileURL(sibling).href);
+    await delay(300);
+    result.file.unmatchedInjected = await run("Boolean(document.querySelector('[data-moekoe-mv3-diagnostic]'))");
+    await win.loadURL(pathToFileURL(path.join(fileFixture, 'index.html')).href);
+    await waitFor(() => run("document.querySelector('[data-moekoe-mv3-diagnostic]') !== null"));
+    result.file.controlsAfterReload = await run("document.querySelectorAll('[data-moekoe-mv3-diagnostic]').length");
+    await run("document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
+    const reloaded = await waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); } catch { return null; } })()"));
+    result.file.reloadRoundTrip = reloaded.ok === true;
+    const pinnedScript = path.join(fileFixture, 'assets', 'index-8oha73DT.js');
+    const originalScript = fs.readFileSync(pinnedScript);
+    try {
+      fs.appendFileSync(pinnedScript, '\n/* synthetic fingerprint mismatch */\n');
+      await run("document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
+      const badHash = await waitFor(() => run("(() => { try { const r = JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); return r.ok === false ? r : null; } catch { return null; } })()"));
+      result.file.fingerprintRejected = badHash.error === 'build, structure or account unavailable' && (await run("window.__fixtureFileDiagnosticFailure")).includes('指纹不匹配');
+    } finally { fs.writeFileSync(pinnedScript, originalScript); }
+    await run("document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent = ''");
+    await run("document.querySelector('script[type=module][src]').removeAttribute('src'); document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
+    const rejected = await waitFor(() => run("(() => { try { const r = JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); return r.ok === false ? r : null; } catch { return null; } })()"));
+    result.file.mismatchRejected = rejected.error === 'build, structure or account unavailable';
   }
   if (['file-reload', 'file-clear'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
     const firstAccount = result.accountId;
