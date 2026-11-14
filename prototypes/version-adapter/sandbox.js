@@ -4,12 +4,13 @@
   window.__prototypeSandbox = { synthetic: true, requests: [], ipc: [], mediaAttempts: 0, errors: [] };
   const state = window.__prototypeSandbox;
   const playback = location.search === '?playback=1';
+  const resumed = playback && sessionStorage.getItem('moekoe-fixture-reloaded') === 'yes';
   if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
   window.addEventListener('error', e => state.errors.push(String(e.message).slice(0, 250)));
   window.addEventListener('unhandledrejection', e => state.errors.push(String(e.reason?.message || e.reason).slice(0, 250)));
   const user = { userid: 900000001, nickname: '原型测试账号 A', pic: '', vip_type: 0 };
   localStorage.setItem('MoeData', JSON.stringify({ UserInfo: user, Device: {}, Config: {} }));
-  localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
+  if (!resumed) localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
     { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
     { id: 2, hash: 'D', name: 'D', author: 'fixture', timeLength: 1200 }
   ] : [
@@ -19,7 +20,7 @@
   ] }));
   localStorage.setItem('settings', JSON.stringify({ theme: 'light', navigationMode: 'top', apiMode: 'off', networkMode: 'mainnet', dataSource: 'concept', quality: '128', shortcuts: {} }));
   localStorage.setItem('version', '1.7.2');
-  if (playback) localStorage.setItem('player_playback_mode', '3');
+  if (playback && !resumed) localStorage.setItem('player_playback_mode', '3');
   localStorage.setItem('disclaimerAccepted', 'true');
   localStorage.removeItem('current_song');
   const handlers = new Map();
@@ -31,6 +32,13 @@
     send(name) { state.ipc.push(name); },
     async invoke(name) { state.ipc.push(name); if (name === 'get-extensions') return { success: true, extensions: [] }; return null; }
   };
+  // Synthetic preload observer for testing native listener cleanup; not available in the real client.
+  if (playback) state.watchIpcListener = channel => {
+    const observer = () => {};
+    ipcRenderer.on(channel, observer);
+    return () => handlers.get(channel)?.has(observer) === true;
+  };
+  if (playback) state.ipcListenerCount = channel => handlers.get(channel)?.size || 0;
   window.electron = { ipcRenderer, platform: 'win32' };
   window.electronAPI = { getApiModeUrl: async () => null, getExtensions: async () => ({ success: true, extensions: [] }), nativeHost: {} };
   window.kugouapi = {
@@ -39,6 +47,12 @@
       if (playback && String(route).split('?')[0] === '/song/url') {
         const hash = payload?.params?.hash;
         if (!['A', 'B', 'C', 'D'].includes(hash)) throw new Error('Unexpected fixture track');
+        if (state.holdSongHash === hash) {
+          state.songRequestHeld = true;
+          if (state.externalHold) {
+            await new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', '/fixture-hold'); x.onload = () => x.status === 200 ? resolve() : reject(new Error('Fixture hold failed')); x.onerror = reject; x.send(); });
+          } else await new Promise(resolve => { state.releaseHeldSong = resolve; });
+        }
         return { status: 200, body: { status: 1, url: [`${location.origin}/fixture-tone.wav?track=${hash}`], timeLength: 1200 }, cookie: [], headers: {} };
       }
       const data = { info: [], list: [], songs: [], total: 0, userid: user.userid, nickname: user.nickname, lists: [], banner: [], rank: [], special: [], songlist: [] };

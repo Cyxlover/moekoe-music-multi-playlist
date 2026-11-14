@@ -26,7 +26,7 @@ async function waitFor(fn) {
   while (Date.now() < until) { try { const value = await fn(); if (value) return value; } catch {} await delay(100); }
   throw new Error('Timed out waiting for fixture server');
 }
-async function sessionTest(scenario = 'normal') {
+async function sessionTest(scenario = 'normal', context) {
   assert.ok(electron, 'Set MOEKOE_TEST_ELECTRON to the isolated runtime copy');
   await fs.access(path.join(extension, 'manifest.json'));
   const port = await unusedPort();
@@ -62,10 +62,10 @@ async function sessionTest(scenario = 'normal') {
     if (scenario === 'mismatch') assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, ['native-fifo', 'native-clear'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat'].includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -90,6 +90,69 @@ async function sessionTest(scenario = 'normal') {
       assert.deepEqual(result.playback.afterClear, []);
       assert.deepEqual(result.playback.rebuilt, ['D']);
       assert.deepEqual(result.playback.afterNext, ['D', 'B']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-select') {
+      assert.deepEqual(result.playback.started, ['A', 'D', 'B']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-play-all') {
+      assert.deepEqual(result.playback.started, ['A', 'D', 'B']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-switch') {
+      assert.deepEqual(result.playback.started, ['A', 'D', 'B']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-remount') {
+      assert.equal(result.playback.oldUnmounted, true);
+      assert.equal(result.playback.newInstance, true);
+      assert.equal(result.playback.externalIpcListenerSurvived, false);
+      assert.deepEqual(result.playback.started, ['A']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-stale') {
+      assert.equal(result.playback.oldUnmounted, true);
+      assert.equal(result.playback.newInstance, true);
+      assert.deepEqual(result.playback.started, ['A', 'B']);
+      assert.deepEqual(result.playback.newQueue, ['D', 'B']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-reload') {
+      context?.diagnostic(JSON.stringify(result.playback));
+      assert.deepEqual(result.playback.started, ['A', 'D']);
+      assert.deepEqual(result.playback.newQueue, ['D']);
+      assert.equal(result.playback.modeBefore, '3');
+      assert.equal(result.playback.modeAfter, '3');
+      assert.equal(result.playback.controlsAfter, 1);
+      assert.equal(result.playback.listenersBefore, 1);
+      assert.equal(result.playback.listenersAfter, result.playback.listenersBefore);
+      assert.ok(result.playback.reloadMs > 0);
+      assert.ok(result.playback.holdObserved);
+      assert.equal(result.playback.pendingQueued, true);
+      assert.deepEqual(result.playback.release, { released: 0, cancelled: 1 });
+      assert.equal(result.playback.volumeBefore, '35');
+      assert.equal(result.playback.volumeAfter, '35');
+    }
+    if (scenario === 'native-reorder') {
+      assert.deepEqual(result.playback.originalOrder, ['A', 'B', 'C', 'D']);
+      assert.deepEqual(result.playback.editedOrder, ['A', 'C', 'B', 'D']);
+      assert.equal(result.playback.playingBefore, true);
+      assert.equal(result.playback.playingAfter, true);
+      assert.deepEqual(result.playback.started, ['A', 'B']);
+      assert.equal(result.playback.modeAfter, '3');
+    }
+    if (scenario === 'native-repeat') {
+      assert.deepEqual(result.playback.queue, ['A', 'B', 'C', 'D']);
+      assert.deepEqual(result.playback.started, ['A', 'B', 'C', 'B']);
+      assert.equal(result.playback.playingAfterAdd, true);
+      assert.equal(result.playback.modeAfter, '3');
     }
     if (scenario === 'boundary') {
       assert.deepEqual(result.boundary.silent, []);
@@ -111,3 +174,11 @@ test('double clicking preserves the successful diagnostic after the timeout wind
 test('blocking the native next button does not control a keyboard next in the same session', { timeout: 60000 }, () => sessionTest('boundary'));
 test('online native next can play A B C D in sequential mode when queue order is corrected', { timeout: 60000 }, () => sessionTest('native-fifo'));
 test('clearing the native queue and rebuilding it can leave an old next song playable', { timeout: 60000 }, () => sessionTest('native-clear'));
+test('native song selection does not clear the previously scheduled song', { timeout: 60000 }, () => sessionTest('native-select'));
+test('native play all does not clear the previously scheduled song', { timeout: 60000 }, () => sessionTest('native-play-all'));
+test('replacing the queue and playing another list does not clear the previously scheduled song', { timeout: 60000 }, () => sessionTest('native-switch'));
+test('rebuilding the player removes another listener on a native playback channel', { timeout: 60000 }, () => sessionTest('native-remount'));
+test('an old in-flight song can start after player reconstruction', { timeout: 60000 }, () => sessionTest('native-stale'));
+test('reloading the fixture discards a delayed song request before explicitly playing the new queue', { timeout: 60000 }, context => sessionTest('native-reload', context));
+test('reordering the visible queue cannot reorder the native pending FIFO', { timeout: 60000 }, () => sessionTest('native-reorder'));
+test('adding an already pending song appends it again to the native FIFO', { timeout: 60000 }, () => sessionTest('native-repeat'));
