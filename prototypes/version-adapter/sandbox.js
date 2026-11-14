@@ -4,7 +4,7 @@
   window.__prototypeSandbox = { synthetic: true, requests: [], ipc: [], mediaAttempts: 0, errors: [] };
   const state = window.__prototypeSandbox;
   state.fixturePreparedHashes = [];
-  const playback = location.search === '?playback=1';
+  const playback = new URLSearchParams(location.search).get('playback') === '1';
   const resumed = (playback || location.protocol === 'file:') && sessionStorage.getItem('moekoe-fixture-reloaded') === 'yes';
   if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
   window.addEventListener('error', e => state.errors.push(String(e.message).slice(0, 250)));
@@ -21,7 +21,7 @@
   ] }));
   localStorage.setItem('settings', JSON.stringify({ theme: 'light', navigationMode: 'top', apiMode: 'off', networkMode: 'mainnet', dataSource: 'concept', quality: '128', shortcuts: {} }));
   localStorage.setItem('version', '1.7.2');
-  if (playback && !resumed) localStorage.setItem('player_playback_mode', '3');
+  if (playback && !resumed) localStorage.setItem('player_playback_mode', new URLSearchParams(location.search).get('mode') === '1' ? '1' : '3');
   localStorage.setItem('disclaimerAccepted', 'true');
   localStorage.removeItem('current_song');
   const handlers = new Map();
