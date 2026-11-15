@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CONFLICT_ATTR, ENTRY_ATTR, HINT_ATTR, ITEM_ATTR, buildItem, createOnlineMenu
+  CONFLICT_ATTR, ENTRY_ATTR, HINT_ATTR, ITEM_ATTR, ITEM_LABEL, buildItem, createOnlineMenu
 } from '../menu-lists.mjs';
 
 // 手写的极简 DOM：menu-lists.mjs 只用到 createElement / createTextNode / setAttribute /
@@ -73,9 +73,13 @@ function createDom() {
       append(...kids) { for (const kid of kids) { if (kid.parent) detach(kid); kid.parent = this; this.childNodes.push(kid); } },
       insertBefore(kid, before) {
         if (kid.parent) detach(kid);
-        const at = this.childNodes.indexOf(before);
         kid.parent = this;
-        if (at < 0) this.childNodes.push(kid); else this.childNodes.splice(at, 0, kid);
+        // 真 DOM 的 insertBefore 在参照节点不是自己子节点时抛 NotFoundError。这里照抛：
+        // 否则「拿一个已经被移除的节点当参照」这种错误在假 DOM 里会悄悄通过（已在 Electron 场景里踩到）。
+        if (before == null) { this.childNodes.push(kid); return; }
+        const at = this.childNodes.indexOf(before);
+        if (at < 0) throw new Error("NotFoundError: The node before which the new node is to be inserted is not a child of this node.");
+        this.childNodes.splice(at, 0, kid);
       },
       remove() { detach(this); },
       cloneNode(deep) {
@@ -130,7 +134,9 @@ function hostMenu(dom) {
 
   const playlist = dom.element('li');
   playlist.setAttribute('data-v-272840cd', '');
-  playlist.append(dom.element('i'), dom.document.createTextNode('添加到歌单'));
+  // 宿主模板是 li > i.fa-plus + 文案 + i.fa-chevron-right（源码核对见证据文档）：
+  // 文案夹在两个图标之间，注入项必须保持这个次序，否则图标会跑到文字后面。
+  playlist.append(dom.element('i'), dom.document.createTextNode('添加到歌单'), dom.element('i'));
   const nested = dom.element('ul');
   nested.setAttribute('class', 'submenu');
   const nestedItem = dom.element('li');
@@ -170,6 +176,9 @@ test('the added item sits last in the real menu, copies its scope attribute and 
   assert.equal(added.getAttribute(ITEM_ATTR), '');
   assert.equal(added.getAttribute('data-v-272840cd'), '', '作用域属性抄自真实节点，明暗主题与宿主一致');
   assert.match(added.textContent, /添加到播放列表/);
+  // 文案位置要与宿主一致：图标在前、箭头在后（源码里是 i.fa-plus → 文案 → i.fa-chevron-right）。
+  const shape = [...added.childNodes].map(node => node.nodeType === 3 ? node.textContent : node.tagName.toLowerCase());
+  assert.deepEqual(shape.slice(0, 3), ['i', ITEM_LABEL, 'i'], '文案仍在两个图标之间');
   assert.equal(added.querySelectorAll('ul').length, 1, '克隆带上来的宿主子菜单已去掉，只剩我们自己的');
   assert.equal(added.querySelectorAll('ul')[0].getAttribute('class'), 'submenu');
 

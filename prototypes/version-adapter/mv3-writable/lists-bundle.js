@@ -831,10 +831,14 @@ function buildItem(document, root, lists) {
   const item = template ? template.cloneNode(true) : document.createElement('li');
   syncAttributes(document, item, root, candidates);
   for (const nested of [...item.querySelectorAll('ul')]) nested.remove();
-  const textAnchor = [...item.childNodes].find(child => child.nodeType === 3) ?? null;
+  // 文案要放回原来文字所在的位置（图标之后、箭头之前），所以先记下「文字后面那个节点」当参照，
+  // 再清掉文字节点。不能在清完之后拿被清掉的那个节点当参照——它已不是子节点，真实 DOM 会抛
+  // NotFoundError（先在 Electron 场景里踩到，随后把假 DOM 也改成照抛，避免同类错误再溜过去）。
+  const at = [...item.childNodes].findIndex(child => child.nodeType === 3);
+  const anchor = at >= 0 ? item.childNodes[at + 1] ?? null : null;
   stripText(item);
   const label = document.createTextNode(ITEM_LABEL);
-  if (textAnchor) item.insertBefore(label, textAnchor); else item.append(label);
+  if (anchor) item.insertBefore(label, anchor); else item.append(label);
   item.setAttribute(ITEM_ATTR, '');
   item.setAttribute('tabindex', '0');
   return item;
