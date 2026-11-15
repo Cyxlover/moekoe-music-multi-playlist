@@ -147,9 +147,9 @@ const el = document.querySelector('[data-moekoe-writable]');
 - 宿主在途的云盘请求在切账号后**仍会开播**，插件无权取消它；插件只能保证不把旧账号的结果写进新账号、不顶掉新账号的记录。
 - 宿主原生「下一首播放」仍可能建立宿主内部的待播状态。这是宿主自己的队列，插件不接管、不清理，也不为它预设重载。
 - 本包没有在真实客户端安装验证过；仓库里也不提交 ZIP 二进制。
-- **面板在真实客户端里的位置、可见性与配色（未验证）**：#10 记录了不可见、无样式的现场，本版按浮层重做了结构与样式表，但「第一屏就能看到、不遮挡底栏、收起展开手感」只能由真实客户端证明。隔离测试只证明 DOM 结构、`panel.css` 的内容与打包，不证明渲染结果。
-- **宿主是否真的注入 `content_scripts[].css`（未验证，属源码确认 + 机制推断）**：宿主 `app.asar` 的 `electron/extensions/extensionManager.js` 第 49–50 行只调用 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`，自己不解析 `content_scripts`（`electron/extensions/utils.js` 的 `parsePermissions` 只读 `permissions`/`moekoe_permissions`）。因此 `panel.css` 的注入完全交给 Electron/Chromium 的扩展加载器，按 Chromium 对 MV3 声明式内容样式的既有行为应当与脚本一起注入——这是机制推断，没有在本机客户端里跑过一次 `getComputedStyle`。
-- 真机上若 `panel.css` 没有生效，现象会是「面板出现在右下角但没有边框/背景」（结构在、样式缺），排查顺序：插件目录里是否真的有 `panel.css`（少一个文件管理器也会照装不误）→ 装完是否刷新过页面 → DevTools 里 `document.styleSheets` 有没有来自 `chrome-extension://` 的那张表。
+- **面板在真实客户端里的位置、可见性与配色（未验证）**：#10 记录了不可见、无样式的现场，本版按浮层重做了结构与样式表。复制运行时 + 真实 1.7.2 `dist` 的 file 夹具里已经量到几何事实（见 §8 的 `lists-file-host` 一栏），但「真实客户端第一屏就能看到、不遮挡底栏、收起展开手感」仍然只能由真实客户端证明。
+- **宿主是否真的注入 `content_scripts[].css`（未在真实客户端验证）**：宿主 `app.asar` 的 `electron/extensions/extensionManager.js` 第 49–50 行只调用 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`，自己不解析 `content_scripts`（`electron/extensions/utils.js` 的 `parsePermissions` 只读 `permissions`/`moekoe_permissions`），注入交给 Electron/Chromium 的扩展加载器。**隔离侧已实测到注入生效**：在同一套 `loadExtension()` 装起来的夹具页里，`getComputedStyle(aside).position` 是 `fixed`、`display` 是 `grid`、`border-radius` 12px、`z-index` 2147483000，这些声明只写在 `panel.css` 里；页面对 `[data-moekoe-writable]` 一条规则都没有。真实客户端仍是待验证。
+- 真机上若 `panel.css` 没有生效，现象会是「面板出现在右下角但没有边框/背景」（结构在、样式缺）。排查顺序：插件目录里是否真的有 `panel.css`（少一个文件管理器也会照装不误）→ 装完是否刷新过页面 → Console 里读 `getComputedStyle(document.querySelector('[data-moekoe-writable]')).position`，是 `fixed` 说明样式进了。**不要拿 `document.styleSheets` 当判据**：内容脚本注入的样式表在页面 CSSOM 里既不出现也不可枚举（探针实测 `styleSheets` 命中数为 0，而 `getComputedStyle` 读得到全部声明）。
 
 ## 8. 测试
 
@@ -161,7 +161,7 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 | 命令 | 覆盖 | 实测 |
 | --- | --- | --- |
 | `npm test` | 13 个纯 Node 文件 | 196 项，196 pass / 0 fail / 0 skip |
-| `npm run test:all` | 15 个文件（含 `mv3-session`、`prepare-runtime`） | 259 项，246 pass / 0 fail / 13 skip，exit 0（约 173 s） |
+| `npm run test:all` | 15 个文件（含 `mv3-session`、`prepare-runtime`） | 259 项，246 pass / 0 fail / 13 skip，exit 0（约 176 s） |
 | `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集，需要 Electron |
 
 - `test:all` 是**人工维护的显式文件名清单**（`package.json` 里逐个列出）。新增测试文件必须手工加进去，否则不会被跑到。
@@ -169,6 +169,7 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 - `mv3-session` 与 `prepare-runtime` 需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量会**明确失败并说明原因**，不会静默跳过。
 - 打包相关的测试在 `test/package.test.mjs`（35 项）：正常包通过、四种坏包各报错、两次构建字节一致、ZIP 内字节等于 git blob 的 LF 字节、生成物与源码重新生成一致、包内条目从五个变六个（`panel.css`）。
 - 面板样式与收起行为在 `test/panel-style.test.mjs`（7 项）：manifest 的 `css` 声明、`panel.css` 的定位与封顶、配色不写死粉色、类名与 `data-collapsed` 收放、491 首时的滚动容器、六条目打包与 git blob 字节、以及「面板自己不插 `<style>`」。
+- 面板的**真实渲染几何**在 `test/mv3-session.test.mjs` 的 `lists-file-host` 一栏（测试项数不变，断言加在这一条里）：复制运行时 + 真实 1.7.2 `dist` 的 file 页上量到 `position: fixed`、`display: grid`、面板 rect 全在视口内、页面未被滚动、面板隐藏前后 `body.scrollHeight` 相同、中心点 `elementFromPoint` 命中面板自己、底边离视口底 96px、塞 491 行后歌曲区 `scrollHeight` 12823 / `clientHeight` 107 而面板高度仍被自身 `max-height` 封住、点「收起」后 `data-collapsed="true"` 且只剩 82×34 的把手、点把手恢复原高度。反证：把 `panel.css` 的 `position: fixed` 临时改成 `static`，这一条立即红（`rect.top` 538 = `innerHeight`、`body.scrollHeight` 867 vs 538、`elementFromPoint` 命中不到面板）。
 - 13 项 skip 全部来自 `test/mv3-session.test.mjs` 的 `retiredPending` 场景（插件待播已取消，场景保留为历史记录），不是被跳过的失败。
 
 ## 9. 生成物与打包
