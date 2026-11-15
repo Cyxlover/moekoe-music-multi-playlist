@@ -11,7 +11,9 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 // 顶层目录名：宿主用它当 extensions/ 下的目录名，并且会执行 replace(/-main$/, '')，
-// 所以不能以 -main 结尾。它与 manifest 的 plugin_id 解耦：plugin_id 是插件身份，目录名只是落盘位置。
+// 所以不能以 -main 结尾。机制上它与 manifest 的 plugin_id 是两件事（plugin_id 是插件身份，
+// 目录名只是落盘位置）；本包刻意让两者取同一个字符串，便于在管理器 UI 与安装目录之间对上号，
+// 但校验时分别校验，谁改了一个都不会被另一个默默盖住。
 export const PACKAGE_DIR_NAME = 'moekoe-multi-playlist';
 
 // ZIP 里允许出现的文件，正好是运行时需要的五个。构建脚本、桥接模板、测试与文档一律不进包。
@@ -28,6 +30,7 @@ export const EXPECTED = {
   manifestVersion: 3,
   name: '多播放列表',
   version: '1.0.0',
+  pluginId: 'moekoe-multi-playlist',
   permissions: ['storage'],
 };
 
@@ -256,6 +259,9 @@ export function verifyPackage(input) {
   }
   if (manifest.version !== EXPECTED.version) {
     fail(`manifest 的 version 必须是 ${EXPECTED.version}，实际：${JSON.stringify(manifest.version)}`);
+  }
+  if (manifest.plugin_id !== EXPECTED.pluginId) {
+    fail(`manifest 的 plugin_id 必须是 ${EXPECTED.pluginId}，实际：${JSON.stringify(manifest.plugin_id)}`);
   }
   if (typeof manifest.description !== 'string' || manifest.description.trim() === '') {
     fail('manifest 缺少中文 description（管理器插件列表显示的就是它）');

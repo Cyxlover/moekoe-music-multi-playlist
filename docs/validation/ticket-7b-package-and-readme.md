@@ -7,10 +7,11 @@
 ## 1. 结论
 
 - 生成物：`C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip`
-- 字节数：**42467**
-- SHA-256：**`b6f9cb37edfde555841d5e9c9ccae519589a078413495a7521e79a4e8b9104f6`**
+- 字节数：**42454**
+- SHA-256：**`5f11d02ce436c189d4e3b2e98387c8a526b8c3f76a9c25287c9cb174eace91e7`**
 - 结构：恰好一层顶层目录 `moekoe-multi-playlist/`，`manifest.json` 直接在顶层目录里，共 5 个文件条目，无目录条目。
-- **哈希可复现**：同一天连跑两次构建（第二次输出到另一个目录 `…\run2`），两次 SHA-256 都是 `b6f9cb37…04f6`，字节数都是 42467（`identical=True`）。可复现来自三个确定性来源：ZIP 内条目名排序固定、时间戳写成常量（`DOS_DATE` 固定 2026-01-01、`DOS_TIME` 为 0）、压缩用固定 level 的 `deflateRawSync`。
+- **哈希可复现**：同一天连跑两次构建（第二次输出到另一个目录 `…\run2`），两次 SHA-256 都是 `5f11d02c…91e7`，字节数都是 42454（`identical=True`）。可复现来自三个确定性来源：ZIP 内条目名排序固定、时间戳写成常量（`DOS_DATE` 固定 2026-01-01、`DOS_TIME` 为 0）、压缩用固定 level 的 `deflateRawSync`。
+  （本节数字对应 `plugin_id` 定为 `moekoe-multi-playlist` 之后的最终包；同一份证据的上一版 `plugin_id` 还是 `moekoe-multi-playlist-writable-prototype`，包为 42467 字节、SHA-256 `b6f9cb37edfde555841d5e9c9ccae519589a078413495a7521e79a4e8b9104f6`，改名理由见第 3 节。）
 - 仓库内**没有**提交 ZIP 二进制：`git status --porcelain` 为空，`git ls-files` 里没有任何 `.zip`。
 
 ## 2. 条目清单（逐条）
@@ -19,7 +20,7 @@
 
 | ZIP 内条目 | 字节数 | SHA-256 | 与 git blob 一致 |
 | --- | --- | --- | --- |
-| `moekoe-multi-playlist/manifest.json` | 780 | `8d9b2151dcb52d81689cd25963fdf811e55bd358a0d0aed0a0735679196e2e3b` | 是（780 B） |
+| `moekoe-multi-playlist/manifest.json` | 761 | `db2445c934c78ce4be977916c803dff0a268a32b143ec01a0f1299cb8d62cebf` | 是（761 B） |
 | `moekoe-multi-playlist/worker.js` | 18141 | `5ab40e320129cba4794df2dfe1bea344469e90a4e37b32b3d2263ee4473a9fb8` | 是（18141 B） |
 | `moekoe-multi-playlist/lists-bundle.js` | 56233 | `f9f71f7b3ae5cbdb91dd50246c15d9240ab5db3b5c875a6422861001aa04e443` | 是（56233 B） |
 | `moekoe-multi-playlist/isolated.js` | 18705 | `1399c1bd18715880d5cb66b5c85056868488ecb688eaec7778e81238f8d18840` | 是（18705 B） |
@@ -37,7 +38,7 @@
 moekoe-multi-playlist\capability-main.js  23728 B  ef284ad61f9870a59fe1d306539c29d94b9c378bcf27c6013c7bdeb08943ba18
 moekoe-multi-playlist\isolated.js         18705 B  1399c1bd18715880d5cb66b5c85056868488ecb688eaec7778e81238f8d18840
 moekoe-multi-playlist\lists-bundle.js     56233 B  f9f71f7b3ae5cbdb91dd50246c15d9240ab5db3b5c875a6422861001aa04e443
-moekoe-multi-playlist\manifest.json          780 B  8d9b2151dcb52d81689cd25963fdf811e55bd358a0d0aed0a0735679196e2e3b
+moekoe-multi-playlist\manifest.json          761 B  db2445c934c78ce4be977916c803dff0a268a32b143ec01a0f1299cb8d62cebf
 moekoe-multi-playlist\worker.js           18141 B  5ab40e320129cba4794df2dfe1bea344469e90a4e37b32b3d2263ee4473a9fb8
 ```
 
@@ -52,7 +53,7 @@ moekoe-multi-playlist\worker.js           18141 B  5ab40e320129cba4794df2dfe1bea
 | `version` | 1.0.0 | |
 | `description` | 在 MoeKoe Music 1.7.2 中保留五个播放列表：右键添加到指定列表、浏览与点播、记住每个列表上次播放的歌曲。 | 管理器列表显示的就是它（`getExtensionInfo` 的 `description: manifest.description \|\| ''`） |
 | `permissions` | `["storage"]` | 只有 storage。宿主 `checkMoeKoePermissions` 在 `permissions.moekoe.length < 1` 时直接放行 |
-| `plugin_id` | `moekoe-multi-playlist-writable-prototype` | 沿用原型标识，未改 |
+| `plugin_id` | `moekoe-multi-playlist` | 与顶层目录名一致。改名理由：v1.0.0 交付物不该带 `prototype` 字样；宿主 `nativeHostManager.js:540` 的 `getPluginId` 是 `manifest?.plugin_id \|\| directory \|\| extensionId`，本插件没有 native host，该字段只被 `extensionIPC.js:137` 原样回显给管理器 UI，而扩展 ID 取自加载路径，所以改名不影响已装实例的识别（不会变成两个扩展）。校验脚本与测试都盯住这个值 |
 | `moekoe` | `true` | |
 | `minversion` | `1.7.2` | |
 | `background.service_worker` | `worker.js` | |
@@ -277,7 +278,7 @@ moekoe-multi-playlist\worker.js           18141 B  5ab40e320129cba4794df2dfe1bea
 
 ## 7. 发现的问题（本票不修，交主代理决定是否另开票）
 
-1. **宿主解压存在 zip-slip**（`electron/extensions/extensionManager.js:372-391`）：解压循环用 `entryName.startsWith(pluginEntry + '/')` 过滤，然后 `relativePath = entryName.substring(pluginEntry.length + 1)`、`path.join(targetDir, relativePath)`，**没有任何 `..` 归一化或拒绝**。一个条目名为 `moekoe-multi-playlist/../../x.js` 的 ZIP 会把文件写到插件目录之外。这是宿主侧缺陷，不是本插件的缺陷；本票只在自家 `verify-package.mjs` 里拒绝这类条目（用例 ⑧ ⑨），没有、也不应该去改宿主。
+1. **宿主解压存在 zip-slip**（`electron/extensions/extensionManager.js:372-391`）：解压循环用 `entryName.startsWith(pluginEntry + '/')` 过滤，然后 `relativePath = entryName.substring(pluginEntry.length + 1)`、`path.join(targetDir, relativePath)`，**既没有 `..` 归一化，也没有 `path.resolve(targetPath).startsWith(targetDir)` 这类兜底校验**。一个条目名为 `moekoe-multi-playlist/../../x.js` 的 ZIP 会把文件写到插件目录之外。这是**宿主的缺陷，不是本插件的**，本票不改宿主。就本插件而言：`verify-package.mjs` 已经拒绝路径穿越条目（`..`、绝对路径，见第 4.2 节用例 ⑧ ⑨，各有测试），所以**本插件自己产出的包不会触发它**——但这只保住了本插件自己的包。用户若把**别的**恶意 ZIP 交给宿主安装，本插件管不了，宿主也不会拦，这不属于本插件范围，此处仅记为**宿主风险**。
 2. **宿主只认第一个命中的 manifest 条目**（同文件 `:328`）：`parts.length === 2 && parts[1] === 'manifest.json'` 命中即 break，包里若有多个候选目录，装哪个取决于条目顺序。本包结构固定不会触发，但这是分发时的隐性风险。
 3. **宿主会静默改写安装目录名**：`:360` 的 `pluginEntry.replace(/-main$/, '')`。顶层目录若叫 `xxx-main`，安装目录就变成 `xxx`，与 ZIP 里看到的目录名不一致。校验器因此禁止 `-main` 结尾（用例 ⑭）。
 4. **测试脚手架与复制运行时是硬耦合**：`test/mv3-session.test.mjs:53` 用 `validateEntry(copiedApp, fs.readFile('test/mv3-electron.cjs'))` 要求复制运行时里的 `resources/app/index.cjs` 与仓库的 `test/mv3-electron.cjs` **逐字节相同**。本票把 manifest 的 `name` 改成「多播放列表」后必须同步 `test/mv3-electron.cjs:65` 的期望扩展名，同步之后就**必须重新刷新复制运行时的 `index.cjs`**，否则 34 个 mv3 场景全部红，报错是 `Refresh the isolated test entry before running`（不会提示「你改了期望名」）。已刷新，但这是隐性的手工步骤，未来改这个文件的人会再踩一次。
@@ -288,5 +289,5 @@ moekoe-multi-playlist\worker.js           18141 B  5ab40e320129cba4794df2dfe1bea
 
 - **没有真实安装**：没有把 ZIP 装进 `E:\酷狗音乐概念版\` 的客户端，没有在真实 1.7.2 里验证加载、指纹核对、面板与菜单。这是 7c。
 - **没有上架、Release、推送**：本票不 push、不建 PR、不做任何 `gh` 写操作。
-- **没有改产品功能代码**：`git diff --name-only ad7044d..HEAD` 只有 6 个文件——`build-package.mjs`（新增）、`verify-package.mjs`（新增）、`test/package.test.mjs`（新增）、`package.json`（脚本与测试清单）、`mv3-writable/manifest.json`（元数据）、`test/mv3-electron.cjs`（一行期望名）。`adapter.mjs`、`list-store.mjs`、`isolated-lists.mjs`、`menu-lists.mjs`、`isolated.js`、`worker.js`、`lists-bundle.js`、`capability-main.js` **一个字节都没改**，所以第 2 节的 blob 对照同时也是「生成物没被本票动过」的证明。
+- **没有改产品功能代码**：`git diff --name-only ad7044d..HEAD` 共 8 个文件——本票新增的 3 个（`build-package.mjs`、`verify-package.mjs`、`test/package.test.mjs`）、改动的 3 个（`package.json` 脚本与测试清单、`mv3-writable/manifest.json` 元数据、`test/mv3-electron.cjs` 一行期望名）、以及 2 个文档（本文件与 `prototypes/version-adapter/README.md`）。也就是说**运行时与产品逻辑文件一个都没动**：`adapter.mjs`、`list-store.mjs`、`isolated-lists.mjs`、`menu-lists.mjs`、`isolated.js`、`worker.js`、`lists-bundle.js`、`capability-main.js` **一个字节都没改**，所以第 2 节的 blob 对照同时也是「生成物没被本票动过」的证明。
 - ZIP 外的分发包形态（签名、更新源、商店元数据）不在本票范围。

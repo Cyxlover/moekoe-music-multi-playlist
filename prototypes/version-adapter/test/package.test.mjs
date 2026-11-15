@@ -91,7 +91,8 @@ test('manifest 元数据符合票面要求，matches 保持 7a 原样', () => {
   assert.equal(manifest.web_accessible_resources, undefined);
   assert.equal(manifest.moekoe_native_hosts, undefined, '声明了 moekoe_native_hosts 会触发宿主额外校验');
   assert.equal(manifest.minversion, '1.7.2');
-  assert.equal(manifest.plugin_id, 'moekoe-multi-playlist-writable-prototype');
+  // v1.0.0 交付物不带 prototype 字样；且与顶层目录名保持一致，便于在管理器 UI 与安装目录之间对上号。
+  assert.equal(manifest.plugin_id, PACKAGE_DIR_NAME);
   const matches = ['http://127.0.0.1/*', 'file:///*/resources/app.asar/dist/index.html*'];
   assert.deepEqual(manifest.content_scripts.map((item) => item.matches), [matches, matches]);
 });
