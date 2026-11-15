@@ -28,12 +28,14 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, holdSave = false } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
   const plays = [];
   const pauses = [];
+  // 被扣住的写入应答（holdSave）：测试自己决定什么时候、以什么结果结算。
+  const held = [];
   // 面板对 Worker 说的每一句话都记下来：用来区分「永久失败只问一次」和「一直在轮询」。
   const messages = [];
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
@@ -43,7 +45,13 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       id,
       onMessage: { addListener: fn => listeners.push(fn) },
       // refuseSave 让真 Worker 的写入被存储层拒绝（配额/权限这类真实失败），用来观察面板怎么报。
-      sendMessage: message => new Promise(resolve => { messages.push(message); listeners[0](message, { id }, answer => { resolve(refuseSave && message.action === 'save' && answer?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : answer); }); })
+      // holdSave 把写入应答扣在手里：模拟「保存很慢」，用来观察延迟保存与账号代次的先后（验收 5）。
+      sendMessage: message => new Promise(resolve => {
+        messages.push(message);
+        const finish = result => resolve(refuseSave && message.action === 'save' && result?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : result);
+        if (holdSave && message.action === 'save') { held.push({ message, finish }); return; }
+        listeners[0](message, { id }, finish);
+      })
     },
     storage: { local: {
       get: async name => (name in store ? { [name]: structuredClone(store[name]) } : {}),
@@ -95,7 +103,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   };
   const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
   await flush();
-  return { box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host };
+  return {
+    box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // 结算最早一次被扣住的写入；返回它的消息，方便测试断言「扣住的是哪一次」。
+    release: (result = { ok: true }) => { const item = held.shift(); if (!item) return null; item.finish(result); return item.message; }
+  };
 }
 
 const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
@@ -434,8 +446,39 @@ test('a save failure of the old account is not reported on the new account', asy
   assert.equal(painted.save, null, '旧账号的保存失败不得显示在新账号上（验收 5）');
 });
 
-const seeded = () => {
-  const root = emptyRoot();
+test('a save that is still in flight when the account switches never lands on the new account', async () => {
+  // 延迟保存：写入应答被扣住不放，此时账号已经切走（验收 5「延迟保存受账号代次约束」）。
+  const ui = await panel({
+    seed: seeded(),
+    host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001', current: { hash: 'A', name: 'A' } },
+    holdSave: true
+  });
+  // 先把启用时的写入放行（挂载本身要等它），再让「改名」这一次留在途。
+  while (ui.held.length) { ui.release({ ok: true }); await ui.flush(); }
+  const [third] = named(ui.box, '列表 3', 'button');
+  await third.click(); await ui.flush();
+  assert.equal(ui.held.length, 1, '这次改动应该有一次保存在途');
+  ui.host.accountId = '900000002';
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  // 保存在途时不许越过它去加载新账号：写入是串行的，切换排在它后面（这次刷新还没结算）。
+  assert.equal(ui.held.length, 1, '切换账号不得越过在途的写入');
+  const heldMessage = ui.release({ ok: false, error: '配额已满：拒绝写入' });
+  assert.equal(heldMessage.accountId, '900000001', '扣住的必须是旧账号的写入');
+  await ui.flush();
+  await ui.flush();
+  // 新账号自己的写入（第一次启用会导入宿主队列）也要放行，否则面板会停在等它。
+  while (ui.held.length) { ui.release({ ok: true }); await ui.flush(); }
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 旧账号的失败只归旧账号；新账号不许继承这条错误（验收 5/11）。
+  assert.equal(painted.accountId, '900000002');
+  assert.equal(painted.save, null, '延迟结算的旧账号失败不得显示在新账号上');
+  assert.equal(ui.doc().accounts['900000001'].browsing, 0, '被拒的写入确实没有落盘：不虚报已保存（验收 11）');
+  assert.equal(ui.doc().accounts['900000002'].browsing, 0);
+  assert.deepEqual(ui.plays, [], '切换与失败都不得开始播放');
+});
+
+const seeded = () => {  const root = emptyRoot();
   const account = accountFor(root, '900000001');
   account.lists[0].items.push(online('A', 'A'));
   account.lists[1].items.push(online('B', 'B'), online('C', 'C'));
