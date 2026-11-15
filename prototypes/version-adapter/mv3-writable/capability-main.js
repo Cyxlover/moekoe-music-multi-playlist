@@ -138,7 +138,7 @@ async function localHandleRecord(hash) {
     return await new Promise(resolve => {
       let request;
       try { request = db.transaction(LOCAL_STORE, 'readonly').objectStore(LOCAL_STORE).get(LOCAL_KEY + hash); } catch { resolve(null); return; }
-      request.onsuccess = () => { const row = request.result; resolve(row && row.handle ? row.handle : null); };
+      request.onsuccess = () => { const row = request.result; const found = row && row.handle; resolve(found && typeof found.getFile === 'function' ? found : null); };
       request.onerror = () => resolve(null);
     });
   } catch { return null; } finally { try { db.close(); } catch { /* 关不掉也不影响结论 */ } }
@@ -152,12 +152,25 @@ async function localSourceFact(hash, queue = []) {
   const file = live && live.file && typeof live.file === 'object' && typeof live.file.size === 'number' ? live.file : null;
   if (file) return { state: 'file', live, file };
   const liveHandle = live && live.handle && typeof live.handle.getFile === 'function' ? live.handle : null;
-  const handle = liveHandle || await localHandleRecord(hash);
+  let handle = liveHandle;
+  let permission = liveHandle ? await permissionOf(liveHandle) : null;
+  // 活对象的句柄没权限时，记录里可能存着一个更新的句柄：再读一次记录，拿到了就以记录为准。
+  if (!handle || permission !== 'granted') {
+    const record = await localHandleRecord(hash);
+    if (record && record !== handle) { handle = record; permission = await permissionOf(record); }
+  }
   if (!handle) return { state: 'none' };
-  return { state: 'handle', live, handle, permission: await permissionOf(handle) };
+  return { state: 'handle', live, handle, permission };
 }
 
 function describeSong(song) {
+  if (!song || typeof song !== 'object') throw new Error('缺少可靠来源身份');
+  // 已经是来源描述就直接归一返回：会话里存的条目就是这个形状。
+  // 持久化条目没有 isLocal/isCloud 标记，若再按宿主字段推断，本地条目会被当成在线歌，
+  // 于是「点自己列表里的本地歌」找不到条目、更会走错播放入口。
+  if ((song.source === 'online' || song.source === 'local' || song.source === 'cloud') && song.id) {
+    return { source: song.source, id: String(song.id), hash: song.hash || '', name: song.name || '' };
+  }
   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
   const identity = source === 'local' ? song.hash || song.cacheKey
     : source === 'cloud' ? song.hash || song.fileid || song.kv_id

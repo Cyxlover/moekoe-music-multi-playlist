@@ -276,6 +276,13 @@ function hostSong(entry) {
 // 所以云的 fileid 只作为没有 hash 时的兜底。
 
 function describeSong(song) {
+  if (!song || typeof song !== 'object') throw new Error('缺少可靠来源身份');
+  // 已经是来源描述就直接归一返回：会话里存的条目就是这个形状。
+  // 持久化条目没有 isLocal/isCloud 标记，若再按宿主字段推断，本地条目会被当成在线歌，
+  // 于是「点自己列表里的本地歌」找不到条目、更会走错播放入口。
+  if ((song.source === 'online' || song.source === 'local' || song.source === 'cloud') && song.id) {
+    return { source: song.source, id: String(song.id), hash: song.hash || '', name: song.name || '' };
+  }
   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
   const identity = source === 'local' ? song.hash || song.cacheKey
     : source === 'cloud' ? song.hash || song.fileid || song.kv_id
