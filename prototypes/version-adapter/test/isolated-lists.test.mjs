@@ -549,7 +549,6 @@ test('a restart restores names, songs, order, records, the current list and the 
   await listsOne.rename(1, '通勤');
   await listsOne.rename(3, '夜跑');
   await listsOne.browse(1);
-  await listsOne.choose(2, online('D'));
   const picked = await listsOne.choose(2, online('D'));
   assert.equal(picked.ok, true);
   const committed = await listsOne.commitPlayEffect(picked.effect.token);

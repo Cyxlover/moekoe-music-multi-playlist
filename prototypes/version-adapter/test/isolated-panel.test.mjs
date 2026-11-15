@@ -478,7 +478,8 @@ test('a save that is still in flight when the account switches never lands on th
   assert.deepEqual(ui.plays, [], '切换与失败都不得开始播放');
 });
 
-const seeded = () => {  const root = emptyRoot();
+const seeded = () => {
+  const root = emptyRoot();
   const account = accountFor(root, '900000001');
   account.lists[0].items.push(online('A', 'A'));
   account.lists[1].items.push(online('B', 'B'), online('C', 'C'));
