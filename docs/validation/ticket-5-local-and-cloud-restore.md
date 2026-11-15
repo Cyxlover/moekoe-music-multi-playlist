@@ -53,18 +53,17 @@ e.isCloud ? emit('addCloudMusicToQueue', e.hash, e.name, e.author, e.timeLength,
 
 `kv_id` 在全量检索里只有 1 处（偏移 750686）。`fileid` 共 14 处，偏移为
 581787、581805、581839、701022、701044、702815、702888、703675、703729、750665、750675、754720、754915、754940；
-其中唯一带赋值的云盘列表映射在 750415–750780 之间（`fileid` 赋值在 750665，`kv_id` 兜底在 750686）：
+其中唯一带赋值的云盘列表映射是 **750473–750852** 的整段表达式（`he` 起于 750473，`e.map` 起于 750477，
+末端的 `}})` 收在 750852；`fileid` 赋值在 750665，`kv_id` 兜底在 750686）。原文逐字如下（反引号模板字符串，13 个字段）：
 
 ```js
-he = e => e.map(e => {
-  let t = me(e.bitrate || 0);
-  return { hash: e.hash || ``, OriSongName: e.filename || ``, name: e.name,
-           author: e.author_name || `云盘音乐`, timelen: e.timelen || 0, qualityInfo: t,
-           fileid: e?.fileid || e?.kv_id || 0, filesize: _e(e.size) || 0, bitrate: e.bitrate || 0, ... }
-})
+he=e=>e.map(e=>{let t=me(e.bitrate||0);return{hash:e.hash||``,OriSongName:e.filename||``,name:e.name,
+author:e.author_name||`云盘音乐`,album:e.album_name||`云盘音乐`,timelen:e.timelen||0,qualityInfo:t,
+fileid:e?.fileid||e?.kv_id||0,filesize:_e(e.size)||0,bitrate:e.bitrate||0,
+cover:e?.album_info?.sizable_cover?.replace(`{size}`,480)||e?.authors?.[0]?.sizable_avatar?.replace(`{size}`,480)}})
 ```
 
-（注意：该片段整段用反引号模板字符串书写，不是单引号。）另外三处 `fileid` 用途不同：581787–581839 与
+（注意：该片段整段用反引号模板字符串书写，不是单引号；`album` 与 `cover` 两行之前漏记，此处已补齐。）另外三处 `fileid` 用途不同：581787–581839 与
 701022–703729 是云盘页/播放态的读取与筛选，754720–754940 是删除流程里按 `fileid` 组批
 （`a.value[t].fileid ? e.push(a.value[t].fileid) : n.push(a.value[t].name)`）。
 751433 处**不是** fileid 映射，而是云盘页的播放调用：`O.playerControl.addCloudMusicToQueue(e,t,n,r,i)`。
@@ -256,14 +255,17 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 ## 5. 变异 / 负向验证（真的会红）
 
 每次都是"改坏一处 → 定向跑相关文件（或 `npm test`）→ 记录真实失败项 → `git checkout --` 还原"，
-还原后 `npm test` 与相关文件重跑均为 0 fail。
+还原后 `npm test` 与相关文件重跑均为 0 fail。**口径**：下表"红 N 项"除注明外都是**整文件跑**
+（`node --test test/isolated-lists.test.mjs test/isolated-panel.test.mjs`，共 34 项），
+不是 `--test-name-pattern` 只跑某一两条的组合。
 
 | 变异 | 预期 | 实测 |
 | --- | --- | --- |
 | M1：把 `localPlayGuard` 的"句柄存在但权限不是 granted"分支改成放行（`{ play: true, kind: 'handle' }`） | 权限失效仍会去调用宿主 | **3 红**：`a local entry with a readable file or a granted handle is allowed, everything else is refused with a reason`、`the stored record is read from LocalMusicDB folderHandles with a read-only transaction`、`resolving a local source never writes to the host database and never touches the source file` |
 | M2：让 `beginPlay` 立刻写记录（把 `commitPlay` 的写入搬进 `beginPlay`） | 失败播放会留下记录 | **4 红**：`clicking a song makes its list current and hands back the song to start`、`the record is a local identity, so the same local song resumes after a reload`、`a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)`、`a cloud play started on one account can never write its record into the next account` |
 | M3：把 `commitPlayEffect` 的 `await attach()` 去掉（改前状态） | 旧账号结果写进新账号 | **1 红**：`a cloud play started on one account can never write its record into the next account`（实际观测量：新账号 `records[0] = {source:'cloud', id:'CLOUD_X', …}`） |
-| M4（复核后补的 P1 红证）：在 `adapter.mjs` 的 `beginPlay` 里插入 `if (item) { doc.records[index] = { ...item }; persist(account.id); }`，即"失败路径也写记录" | 面板真 `ok:false` 那条新断言必须红 | **红 2 项**（定向跑两个文件）：<br>① `a local entry whose file is gone keeps its place and the panel says why it did not play` → `AssertionError: 失败不得写记录`，`actual '[null,{"source":"local","id":"LOCAL_MISSING",…},null,null,null]'` vs `expected '[null,{"source":"online","id":"B",…},null,null,null]'`（`test/isolated-panel.test.mjs:306`）；<br>② `a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)` → `AssertionError: 点下去还没播成之前，记录仍停在上一首`，`actual 'local_FIXTURE'` vs `expected 'A'`（`test/isolated-lists.test.mjs:440`）。<br>还原：`git checkout -- adapter.mjs`，`git hash-object adapter.mjs` = `a064b73d8b8f99355b2df7221d31f0a9d9f31d6c` = `HEAD:` 中同一 blob，两文件重跑 34 pass / 0 fail。 |
+| M4a（"失败路径也写记录"，改在 `adapter.mjs` 的 `beginPlay`）：在 `const token = \`play-${++playToken}\`;` 之后插入 `if (item) { doc.records[index] = { ...item }; persist(account.id); }` | 任何"还没开播就落记录"的用例都必须红 | 整文件跑 **34 tests / 29 pass / 5 fail**，五条红项（复核实测同一数字，我重跑确认）：<br>① `clicking a song makes its list current and hands back the song to start`（`test/isolated-lists.test.mjs:131`）→ `AssertionError: 还没开播就落记录等于把没播的歌写进记录`，`actual 'Z'` vs `expected null`；<br>② `the record is a local identity, so the same local song resumes after a reload`（`:394`）→ `actual 'local_FIXTURE'` vs `expected null`；<br>③ `a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)`（`:440`）→ `AssertionError: 点下去还没播成之前，记录仍停在上一首`，`actual 'local_FIXTURE'` vs `expected 'A'`；<br>④ `a cloud play started on one account can never write its record into the next account`（`:457`）→ `AssertionError: 解析还没回来，记录不写`，`actual 'CLOUD_X'` vs `expected null`；<br>⑤ `a local entry whose file is gone keeps its place and the panel says why it did not play`（`test/isolated-panel.test.mjs:306`）→ `AssertionError: 失败不得写记录`，`actual '[null,{"source":"local","id":"LOCAL_MISSING",…},null,null,null]'` vs `expected '[null,{"source":"online","id":"B",…},null,null,null]'`。<br>还原后 `git hash-object adapter.mjs` = `a064b73d8b8f99355b2df7221d31f0a9d9f31d6c` = `HEAD:` 同一 blob，两文件 34 pass / 0 fail。 |
+| M4b（"失败也提交"，改在 `mv3-writable/isolated.js` 的 `command`）：把 `if (view.effect && view.effect.kind === 'play' && result.effect && typeof result.effect.token === 'string')` 放宽成 `if (result.effect && typeof result.effect.token === 'string')` | 只有面板那条真 `ok:false` 用例会红 | 整文件跑 **34 tests / 33 pass / 1 fail**：只红 `a local entry whose file is gone keeps its place and the panel says why it did not play`（`test/isolated-panel.test.mjs:306`）→ `AssertionError: 失败不得写记录`，`actual '[null,{"source":"local","id":"LOCAL_MISSING",…},…]'` vs `expected '[null,{"source":"online","id":"B",…},…]'`。会话层不经过 `isolated.js`，所以对它无影响（这也说明两个变体测的是不同的门）。<br>还原后 `git hash-object mv3-writable/isolated.js` = `06f5d452358510e08800d04a36588a607a244150` = `HEAD:` 同一 blob。 |
 
 负向验收（真实宿主、真实媒体）：
 
