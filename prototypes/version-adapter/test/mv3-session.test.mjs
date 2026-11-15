@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -149,6 +149,31 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.extensionLifecycle.outputBeforeClick, '');
       assert.equal(result.extensionLifecycle.roundTripAfterReload, true);
     }
+    if (scenario === 'lists-signed-out') {
+      const observed = result.lists;
+      // 未登录就启用插件：列表功能不启用——没有面板、没有视图，也没有接管任何播放入口。
+      assert.equal(observed.signedOut.panels, 0, JSON.stringify(observed.signedOut));
+      assert.equal(observed.signedOut.view, null);
+      // 宿主原生播放照常：这首歌真的开始播（媒体事件 + 宿主自己的当前曲）。
+      assert.equal(observed.signedOut.nativePlay.ok, true, JSON.stringify(observed.signedOut.nativePlay));
+      assert.deepEqual(observed.signedOut.nativeStarted, ['A']);
+      assert.equal(observed.signedOut.nativePlaying, true);
+      // 第一个账号登录的那一刻导入它当时的宿主队列：列表 1 收到两首，面板这时才出现。
+      assert.equal(observed.afterSignIn.accountId, '900000001');
+      assert.equal(observed.afterSignIn.imported.count, 2);
+      assert.deepEqual(observed.afterSignIn.counts, [2, 0, 0, 0, 0], JSON.stringify(observed.afterSignIn));
+      assert.equal(observed.afterSignIn.songs, 2);
+      // 全局标记已经被第一个账号消耗：第二个账号只拿到五个空列表。
+      assert.equal(observed.otherAccount.accountId, '900000002');
+      assert.deepEqual(observed.otherAccount.counts, [0, 0, 0, 0, 0], JSON.stringify(observed.otherAccount));
+      // 重新加载页面后仍保持正确状态：不重复导入，列表原样在。
+      assert.equal(observed.afterReload.accountId, '900000001');
+      assert.equal(observed.afterReload.imported, null);
+      assert.deepEqual(observed.afterReload.counts, [2, 0, 0, 0, 0], JSON.stringify(observed.afterReload));
+      assert.equal(observed.panelsAfterReload, 1);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
     if (writable) {
       const observed = result.lists;
       assert.equal(observed.ready.accountId, '900000001');
@@ -171,6 +196,8 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(observed.browse.browsing, 2);
       assert.equal(observed.browse.current, observed.ready.current ?? 0);
       assert.equal(observed.browse.effect, null);
+      // 浏览这一下没有保存失败要报告（#2 的 clicked.saved.ok 在新面板里的等价断言）。
+      assert.equal(observed.browse.save, null);
       assert.equal(observed.browse.startedAfter, observed.browse.startedBefore);
       // 空列表只提示。
       assert.equal(observed.emptyHint.effect.kind, 'hint');
@@ -692,4 +719,5 @@ test('a writable write needs the click on the extension own node, and page messa
 test('the first enable files the host queue into list one and a reload never imports it twice', { timeout: 120000 }, () => sessionTest('lists-first-import'));
 test('browsing a list never starts a song while clicking a song really starts it', { timeout: 120000 }, () => sessionTest('lists-choose'));
 test('each account keeps its own five lists across an account switch and a reload', { timeout: 120000 }, () => sessionTest('lists-account'));
+test('a signed-out enable shows no lists and leaves the host playing, then the first sign-in files the queue once', { timeout: 120000 }, () => sessionTest('lists-signed-out'));
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));

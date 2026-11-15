@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -74,7 +74,7 @@ app.whenReady().then(async () => {
   const scenario0 = process.env.MOEKOE_TEST_SCENARIO;
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario0);
-  const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}` : '';
+  const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}` : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
   if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
@@ -155,6 +155,48 @@ app.whenReady().then(async () => {
     win.webContents.on('media-started-playing', () => { started.push(run('window.__listsProbe ? window.__listsProbe.current() : null')); });
     const startedHashes = () => Promise.all(started);
     await run("window.__clickLog = []; document.addEventListener('click', function (event) { window.__clickLog.push(String(event.target.textContent).slice(0, 40)); }, true); true");
+    if (scenarioName === 'lists-signed-out') {
+      // 未登录就启用插件：列表功能不启用——不显示面板、不写存储、不接管播放入口。
+      await delay(1500);
+      const panelsSignedOut = await run("document.querySelectorAll('[data-moekoe-writable]').length");
+      const viewSignedOut = await panelView();
+      // 宿主原生播放照常：用宿主自己的入口点播一首，媒体真的起来。
+      const startedBeforeNative = started.length;
+      const nativePlay = await run("window.__listsProbe.play('A').then(function () { return { ok: true }; }, function (error) { return { ok: false, error: String(error && error.message || error) }; })");
+      let nativeStarted = [];
+      try {
+        await waitFor(() => started.length > startedBeforeNative, 15000);
+        nativeStarted = (await startedHashes()).slice(startedBeforeNative);
+      } catch { nativeStarted = []; }
+      const nativePlaying = await run('window.__listsProbe.playing()');
+      // 登录（不重载页面）：第一个账号进入「已登录且列表可用」的那一刻触发导入。
+      await run('window.__listsProbe.switchAccount(900000001)');
+      const ready = await waitFor(async () => { const value = await panelReady(); return value && Array.isArray(value.lists) ? value : null; });
+      const importedAfterSignIn = ready.imported;
+      const countsAfterSignIn = ready.lists.map(list => list.count);
+      const songsAfterSignIn = await run("document.querySelectorAll('[data-moekoe-writable] > div')[1].children.length");
+      // 第二个账号：五个空列表，不继承第一个账号的导入结果（全局标记已被消耗）。
+      await run('window.__listsProbe.switchAccount(900000002)');
+      await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+      const other = await viewWhen(value => value.accountId === '900000002', 25000);
+      // 重载（宿主回到登录态 900000001）：状态保持，且不重复导入。
+      await run("sessionStorage.setItem('moekoe-fixture-reloaded', 'yes'); true");
+      await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1`);
+      const afterReload = await waitFor(async () => { const value = await panelReady(); return value && Array.isArray(value.lists) ? value : null; });
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+        lists: {
+          scenario: scenarioName,
+          signedOut: { panels: panelsSignedOut, view: viewSignedOut, nativePlay, nativeStarted, nativePlaying },
+          afterSignIn: { accountId: ready.accountId, imported: importedAfterSignIn, counts: countsAfterSignIn, songs: songsAfterSignIn },
+          otherAccount: { accountId: other.accountId, counts: other.lists.map(list => list.count), current: other.current, browsing: other.browsing },
+          afterReload: { accountId: afterReload.accountId, imported: afterReload.imported, counts: afterReload.lists.map(list => list.count) },
+          panelsAfterReload: await run("document.querySelectorAll('[data-moekoe-writable]').length")
+        },
+        blockedRequests,
+        runtime: { electron: process.versions.electron, appPath: app.getAppPath(), loadedName: loaded.name }
+      }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
     const ready = await waitFor(panelReady);
     // 首次导入就发生在面板打开时：先把这一刻的播放状态拍下来，后面每一步都跟它比。
     const startedAfterOpen = started.length;
@@ -257,12 +299,12 @@ app.whenReady().then(async () => {
         // 每段都给出动作前后的真实媒体启动次数：这样「导入/浏览有没有起播」是可判定的，
         // 而不是靠包装函数的返回值或队列数组顺序去猜。
         open: { started: startedAfterOpen, current: currentAfterOpen, playing: playingAfterOpen },
-        browse: { browsing: browsed.browsing, current: browsed.current, effect: browsed.effect, startedBefore: startedBeforeBrowse, startedAfter: startedAfterBrowse, playing: playingAfterBrowse },
+        browse: { browsing: browsed.browsing, current: browsed.current, effect: browsed.effect, save: browsed.save, startedBefore: startedBeforeBrowse, startedAfter: startedAfterBrowse, playing: playingAfterBrowse },
         emptyHint: { effect: emptyHint.effect, startedBefore: startedBeforeEmptyHint, startedAfter: startedAfterEmptyHint },
         browsedSongs,
         choose: { target: chooseTarget, effect: chosen.effect, current: chosen.current, started: startedAfterChoose, hostCurrent: currentAfterChoose },
         afterNative: { played: nativeTarget, record: afterNative.lists[0].record, browsing: afterNative.browsing, current: afterNative.current },
-        renamed: { name: renamed.lists[1].name, browsing: renamed.browsing },
+        renamed: { name: renamed.lists[1].name, browsing: renamed.browsing, save: renamed.save },
         account,
         idle,
         afterReload,

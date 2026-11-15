@@ -193,3 +193,17 @@ test('an account document carrying a file, a handle or a temporary address is re
   assert.match(outcome.error, /形状|限制/);
   assert.deepEqual(worker.store[STORAGE_KEY].accounts['900000001'].lists[0].items, []);
 });
+
+// 重载、重启、重复探活都会用同一个账号再 open 一次：这不该被当成账号切换，
+// 否则代次会白白推进，正在用的租约和写入全部作废。
+test('opening the same account again keeps its generation and its stored lists', async () => {
+  const worker = await loadWorker();
+  const first = await worker.send({ action: 'open', accountId: '900000001' });
+  await worker.send({ action: 'save', accountId: '900000001', generation: first.generation, lists: [[item('A')], [], [], [], []] });
+  const again = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.equal(again.generation, first.generation);
+  assert.deepEqual(again.lists[0].map(entry => entry.hash), ['A']);
+  // 同一个代次仍然可以写，说明没有被打成过期。
+  const write = await worker.send({ action: 'save', accountId: '900000001', generation: again.generation, lists: [[item('A'), item('B')], [], [], [], []] });
+  assert.equal(write.ok, true);
+});

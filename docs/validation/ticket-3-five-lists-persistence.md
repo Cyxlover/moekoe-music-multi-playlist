@@ -11,8 +11,8 @@
 | 持久化文档结构、版本戳、字段边界拒绝、首次导入一次性标记、当前/浏览列表分离、代次拒绝旧写入 | 源码确认（`list-store.mjs`、`worker-bridge.txt`）+ 纯 Node 测试实测 |
 | 面板只浏览、点歌才切换当前列表并真正起播、空列表只提示、宿主原生播放更新当前列表而不动浏览列表、重载不重复导入、账号切换互不继承 | 隔离 Electron 会话实测（下表） |
 | 本地歌曲无法从插件侧起播，只能明确拒绝 | 源码确认（`addLocalMusicToQueue` 需要真实 `File`）；未做真实媒体验证 |
-| 「未登录时不启用列表功能」 | 纯 Node 实测（`test/list-session.test.mjs`：`ready()` 返回 `signed-out`、任何列表 API 抛 `未登录`、播放器方法零调用、存储零写入）；**真实宿主里的未登录页面未验证** |
-| 多设备/多窗口并发写同一账号 | 待验证，本轮只做了单页面串行写入 |
+| 「未登录时不启用列表功能」 | 纯 Node 实测（`test/list-session.test.mjs`、`test/isolated-lists.test.mjs`）+ **隔离 Electron 实测**（`lists-signed-out`：未登录时面板数量 0、宿主原生点播照常起播；登录后按规则导入一次；重载后不重复导入）；真实客户端登录流程未验证 |
+| 多设备/多窗口并发写同一账号 | 待验证（已知限制）：单页面串行写入；两个页面同时写同一账号时后写者覆盖，本版不仲裁，未在真实场景观察到该路径 |
 
 ## 持久化数据结构
 
@@ -44,7 +44,12 @@
 
 ## 首次导入（规格 ID7）
 
-- 导入只发生在 `imported.done === false` 时：把宿主当时的队列整体归入**列表 1**，按 `source:id` 去重，并写 `imported = { done: true, accountId }`。因为标记是**全局一次性**的，之后出现的任何新账号都拿到五个空列表（与 ID7 一致），不会各自再导入一次。
+- **触发时机（明确规则，写进 `list-store.mjs` 的注释，并由场景实测）**：插件**首次进入「已登录且列表功能可用」状态的那一刻**触发导入，全局只触发一次。
+  - 启用时宿主已登录 → 启用那一刻导入它当时的宿主队列（`lists-first-import` / `lists-choose` / `lists-account`）。
+  - 启用时宿主未登录 → 不导入、也不建列表（列表功能不启用），等第一个账号登录时导入**那个账号当时**的宿主队列（`lists-signed-out`）。
+  - 无论哪种入口，`imported.done` 一旦写入就永久消耗：之后出现的任何新账号都只拿到五个空列表。
+- 导入的是「宿主此刻队列的原样」：不等待、不延迟、不重试。若宿主恢复队列比登录事件更晚，导入到的就是那一刻的队列 —— 这是规则的直接后果，见「不能据此推断的部分」。
+- 导入只发生在 `imported.done === false` 时：把宿主当时的队列整体归入**列表 1**，按 `source:id` 去重，并写 `imported = { done: true, accountId }`。
 - 导入不启动播放、不改宿主队列，只读取 `rawQueue()` 的快照。
 - 「已导入」标记随列表文档一起持久化，因此页面重载、Worker 回收、进程重启都不会重复导入。
 
@@ -54,13 +59,14 @@
 
 | 场景 | 结果 | 耗时 |
 | --- | --- | --- |
-| `lists-first-import` | 通过 | 2 742 ms |
-| `lists-choose` | 通过 | 2 593 ms |
-| `lists-account` | 通过 | 2 978 ms |
-| `writable-append` | 通过 | 2 765 ms |
-| `writable-lifecycle` | 通过 | 48 061 ms（含 45 s 空闲） |
+| `lists-first-import` | 通过 | 2 732 ms |
+| `lists-choose` | 通过 | 2 600 ms |
+| `lists-account` | 通过 | 2 969 ms |
+| `lists-signed-out` | 通过 | 3 268 ms |
+| `writable-append` | 通过 | 2 903 ms |
+| `writable-lifecycle` | 通过 | 48 078 ms（含 45 s 空闲） |
 
-整份 `node --test test/mv3-session.test.mjs`：**57 tests / 44 pass / 0 fail / 13 skip**，两次运行 150 899 ms 与 150 276 ms（#2 交付时是 54 / 41 / 13 / 141 s；本票新增 3 条 lists 场景）。纯 Node 侧 `npm test`：**78 pass / 0 fail / 0 skip / 314.5 ms**（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 14 + isolated-lists 9 + isolated-panel 4）。
+整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip / 154 010 ms**（#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**80 pass / 0 fail / 0 skip / 310 ms**（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
 
 `lists-first-import` 的实际观测（`MOEKOE_RESULT.lists`，同一份数据在四个场景里一致）：
 
@@ -84,7 +90,26 @@
 
 这次探活一开始是失败的：面板发 `alive` 时没带账号标识，Worker 对**每个**动作都要求合法账号，于是回 `{ok: false, error: '账号标识无效'}`，`before.ok` 为 `false`。修法是让探活也带上当前账号（`worker({ action: 'alive', accountId: view.accountId })`），而不是放宽 Worker 的校验——「没有合法账号就没有任何动作」是这里要保的性质。
 
-## 实测中修掉的一个缺陷：面板静默吞点击
+## 未登录 → 登录（「未登录不启用」的隔离实测）
+
+fixture 页面现在可以用 `?signedout=1` 让宿主以**没有 `UserInfo`** 的状态启动（`sandbox.js`，测试替身），登录仍由测试脚本调用宿主自己的 `MoeData` Store 完成（`host.auth.setData({ UserInfo: { userid, nickname } })`，与 #2 的账号切换同一手段）。场景 `lists-signed-out` 的实测：
+
+| 观测点 | 实际值 | 说明 |
+| --- | --- | --- |
+| `signedOut.panels` | `0` | 未登录时页面上**没有**列表面板（面板只在确认已登录后才挂载） |
+| `signedOut.view` | `null` | 没有面板，也就没有视图 |
+| `signedOut.nativePlay` / `nativeStarted` / `nativePlaying` | `{ok:true}` / `["A"]` / `true` | 宿主原生点播照常：媒体元素真的开始播这首 |
+| `afterSignIn.accountId` | `"900000001"` | 登录后（页面**未**重载）面板才出现 |
+| `afterSignIn.imported` | `{count:2, skipped:0}` | 登录那一刻导入该账号当时的宿主队列（`A`、`D`） |
+| `afterSignIn.counts` / `songs` | `[2,0,0,0,0]` / `2` | 列表 1 收到两首，面板显示两首 |
+| `otherAccount` | `900000002` → `counts [0,0,0,0,0]`、`current 0`、`browsing 0` | 全局标记已被第一个账号消耗，新账号只有五个空列表 |
+| `afterReload` | `900000001` → `imported null`、`counts [2,0,0,0,0]` | 重新加载页面后状态仍正确：不重复导入 |
+| `panelsAfterReload` | `1` | 只注入一个面板 |
+| `blockedRequests` | `0` | fixture 没有发出被拦截的请求 |
+
+「未登录不启用」是怎么实现的：能力层的 `snapshot` 在宿主没有账号时**如实回 `{ok:false, kind:'signed-out', error:'未登录'}`**，隔离层据此既不建列表、也不挂载面板、不接管任何播放入口；随后以 1 s 间隔轮询只读快照（隔离世界订阅不到页面 Store），一旦拿到账号就挂载面板并走首次导入。这条轮询只是兜底：真实客户端登录后多半会重载页面（新页面重新注入脚本），该路径未在真实客户端验证。
+
+
 
 第一轮跑 `lists-first-import` 时断言失败，卡在「点了列表名之后 browsing 应该变成 2」：
 
@@ -99,13 +124,40 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 ## 本票没做到的部分
 
-- **未登录**只有纯 Node 证据。fixture 页面始终处于登录态，因此「登录前打开插件、之后再登录」这条真实路径没有在隔离 Electron 里跑过。
 - **本地歌曲起播**只到「明确拒绝」为止。`addLocalMusicToQueue` 需要真实 `File`，插件按规格不持有文件，所以没有本地媒体的起播证据。
 - **歌曲内秒数恢复**按 Out of Scope 未做：恢复只从该曲开头（实测 `currentTime` 从 0.09 s 起增长，与 #2 的 ordinary-restore 一致）。
 - **每列表独立播放模式、少于或多于五个列表、访客列表集、导入导出**均按 Out of Scope 未做。
-- **并发写入仲裁**未做：`active.generation` 只区分「活动账号切换」，两个页面同时写同一账号仍是后写者覆盖。
+- **并发写入仲裁**未做（已知限制）：两个页面同时写同一账号时**后写者覆盖**，本版不仲裁；单窗口应用不是真实场景，未在真实场景观察到这条路径，规格的 Testing Decisions 也未要求。
+- **「未登录 → 登录」只在合成 fixture 上验证**：登录由测试脚本直接写宿主 `MoeData`，页面**没有重载**；真实客户端登录多半伴随重载（那条路径走的是普通的「启用时已登录」分支）。轮询兜底在真实客户端未验证。
+- **登录瞬间队列内容**由规则决定：导入的就是**登录那一刻**宿主队列的快照。若宿主恢复队列晚于登录事件，导入结果只会包含当时已有的歌 —— 这一点在 fixture 里没有构造出「晚到队列」的时序，属待验证。
 - **真实宿主 origin 未覆盖**：清单只匹配 `http://127.0.0.1/*`，生产页面的 `file://` 与 testnet/devnet origin 不在证据内（#2 已记录同一限制）。
 - **面板只是验证载体**：它是原型 UI，不是最终交互形态；本票没有做与宿主原生菜单的整合。
+
+## 重写 `writable-*` 断言之后的自查
+
+`test/mv3-session.test.mjs` 的 `writable` 断言块是重写的（#2 的 `result.writable` 形状已不存在），逐条对照 #2（基线 `f0cf634`）：
+
+| #2 的断言 | 现在 | 是否被削弱 |
+| --- | --- | --- |
+| `ready.accountId === '900000001'` | 保留（另有 `lists-*` 每一场景都断言） | 否 |
+| `ready.generation === 1` | 删除 | **是**：端到端不再断言具体代次。代次语义改由 Worker 层直接断言（`a save with a stale generation is refused`、`a new account id starts a fresh generation`、`opening the same account again keeps its generation and its stored lists`）与 #2 的 `ordinary-account-stale` 覆盖 |
+| `ready.first === 0` | 改为 `ready.imported` = `{count:2, skipped:0}`，重载后必须为 `null` | 否，更强（导入次数与重载不重导都可判） |
+| `pageRuntime === false` | 保留 | 否 |
+| `forgedAppend.ok === true` | 保留（`forgery.append.ok`） | 否 |
+| `afterForgery === beforeForgery + 1` | 改为 `queueAfter` 精确等于 `[...queueBefore, 'C']` | 否，更强（原来只比长度） |
+| `forgedMalformedAnswered === false` | 保留 | 否 |
+| `clicked.added deepEqual ['online:B']` | 删除 | **是，但对应行为已不存在**：#2 的面板是「点一下往队列追加 B」，本票的面板不做追加（添加语义按规格 13 走别处）。「点击才产生写入」改由「点重命名 → 名字改了 → 重载后还在」覆盖 |
+| `clicked.saved.ok === true` | 改为 `browse.save === null`（无保存失败要报告）+ 重命名后重载仍在 | 否 |
+| `clicked.generation === 1` | 删除 | **是**，同上，代次下沉到 Worker 层测试 |
+| `afterReload.generation === 1` | 删除 | **是**，同上；「重载不推进代次、不毁数据」由新增的 Worker 测试 `opening the same account again keeps its generation and its stored lists` 直接断言 |
+| `afterReload.first === 1` | 改为 `afterReload.imported === null` 且计数仍 `[2,0,0,0,0]` | 否，更强 |
+| `panelsAfterReload === 1` | 保留 | 否 |
+| `blockedRequests === 0` | 保留 | 否 |
+| lifecycle `before.first === 1` / `after.first === 1` | 改为 `before.ok` / `after.ok`（探活往返）+ 空闲之后的重载仍读回五个列表与计数 | 否：数据存活由「空闲后再重载」断言，比原来只看探活字段更直接 |
+| lifecycle `after.generation === before.generation` | 删除，改为 `after.ok` + 实例令牌/应答计数的观察断言 | **是**：探活不再返回代次。同一性质由新增的 Worker 测试覆盖 |
+| lifecycle `seconds >= 45`、`instance` 是字符串、同实例时应答计数递增 | 保留 | 否 |
+
+结论：**三条「具体代次数字」的端到端断言被删掉**（它们锚在 `generation === 1` 这种脆弱常量上），代次性质改为在 Worker 层用更直接的方式断言并新增了一条「同账号重复 open 不推进代次」的测试；一条「面板追加歌曲」的断言随该行为一起消失。没有把任何「必须成立」降级成「允许不成立」的现象——新增的空列表提示、浏览不起播、点歌真起播、账号隔离、保存失败可见都是原来没有或更弱的断言。
 
 ## 复现
 
@@ -116,7 +168,7 @@ $env:MOEKOE_TEST_ELECTRON = '<复制运行时目录>\MoeKoe Music.exe'
 Copy-Item -LiteralPath 'test\mv3-electron.cjs' -Destination '<复制运行时目录>\resources\app\index.cjs' -Force
 npm test                                              # 纯 Node，约 0.3 s
 node --test --test-name-pattern='the first enable files the host queue' test/mv3-session.test.mjs
-node --test --test-name-pattern='browsing a list never starts|each account keeps its own|writable write needs' test/mv3-session.test.mjs
+node --test --test-name-pattern='browsing a list never starts|each account keeps its own|a signed-out enable|writable write needs' test/mv3-session.test.mjs
 ```
 
 判定「真实开播」的依据是 Electron 的 `media-started-playing` 事件加上宿主 `player.currentSong` 的实际值，不是包装函数的返回值、不是队列数组顺序、也不是调用次数。
@@ -126,5 +178,6 @@ node --test --test-name-pattern='browsing a list never starts|each account keeps
 - 没有启动原安装客户端，没有真实账号、真实队列或真实音乐服务；`900000001`/`900000002` 与 `A/B/C/D` 都是合成数据。
 - fixture 页面只覆盖 `http://127.0.0.1/*`；宿主主窗口的 `file://`（ASAR）页面与 testnet/devnet origin 不在本次证据内。
 - 本地歌曲只能明确拒绝起播（插件不持有 `File`），未验证本地媒体真实播放。
-- 未登录不启用只有纯 Node 证据（见上表）；多窗口并发写、跨设备同步、以及真实进程重启后的恢复都未验证。
-- 面板串行排队只是把「同一次点击被静默丢掉」这个缺陷修掉（见下），没有做并发写入仲裁：两个页面同时写同一账号时仍是后写者覆盖。
+- 「未登录不启用」在合成 fixture 上验证（登录由脚本写 `MoeData`、页面不重载）；真实客户端登录流程、登录伴随重载的路径、以及登录瞬间宿主队列是否已经恢复，均未验证。
+- 多窗口并发写、跨设备同步、真实进程重启后的恢复未验证；两个页面同时写同一账号时后写者覆盖，本版不仲裁。
+- 面板串行排队只是把「同一次点击被静默丢掉」这个缺陷修掉，不是并发写入仲裁。
