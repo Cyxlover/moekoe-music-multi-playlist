@@ -23,7 +23,7 @@ function readArchive(name) {
 const packageInfo = JSON.parse(readArchive('package.json'));
 const originalIndex = readArchive('dist/index.html').toString('utf8');
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.jpg': 'image/jpeg' };
-const localFiles = new Set(['harness.html', 'harness.mjs', 'sandbox.js', 'adapter.mjs', 'menu-probe.mjs', 'style.css']);
+const localFiles = new Set(['harness.html', 'harness.mjs', 'sandbox.js', 'adapter.mjs', 'list-store.mjs', 'menu-probe.mjs', 'style.css']);
 const requests = new Map();
 const held = new Set(); let cancelledHolds = 0;
 // Silent PCM fixture. It is served locally only for the explicit playback probe.

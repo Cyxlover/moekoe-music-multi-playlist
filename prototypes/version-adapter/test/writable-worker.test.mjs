@@ -4,6 +4,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// 两个值写在测试里是对的：存储键与格式版本号是持久化契约，改动必须有意识地改测试。
+const STORAGE_KEY = 'moekoe-multi-playlist:lists';
+const FORMAT_VERSION = 1;
 
 // Loads the real Worker with a stubbed extension API, so the rules that decide who may write
 // and what may be written are exercised directly rather than inferred from the page.
@@ -42,10 +45,10 @@ test('the storage key and the namespace are the worker own, never the caller', a
   const opened = await worker.send({ action: 'open', accountId: '900000001' });
   assert.equal(opened.ok, true);
   const keys = worker.writes.flatMap(entry => Object.keys(entry));
-  assert.deepEqual([...new Set(keys)], ['moekoe-multi-playlist:prototype']);
+  assert.deepEqual([...new Set(keys)], [STORAGE_KEY]);
   // A page-supplied key or namespace must not reach storage at all.
   await worker.send({ action: 'save', accountId: '900000001', generation: opened.generation, lists: [[]], key: 'attacker', namespace: 'attacker' });
-  assert.deepEqual([...new Set(worker.writes.flatMap(entry => Object.keys(entry)))], ['moekoe-multi-playlist:prototype']);
+  assert.deepEqual([...new Set(worker.writes.flatMap(entry => Object.keys(entry)))], [STORAGE_KEY]);
 });
 
 test('a save with a stale generation is refused and changes nothing', async () => {
@@ -103,4 +106,90 @@ test('a new account id starts a fresh generation and does not inherit the old li
   assert.deepEqual(second.lists, Array.from({ length: limits.lists }, () => []));
   const staleWrite = await worker.send({ action: 'save', accountId: '900000002', generation: first.generation, lists: [[item('A')]] });
   assert.equal(staleWrite.ok, false);
+});
+
+// #2 的原型在开新账号时整体覆盖了存储，把上一个账号的列表删掉了。这条测试固定修复。
+test('opening a second account keeps the first account document instead of replacing it', async () => {
+  const worker = await loadWorker();
+  const first = await worker.send({ action: 'open', accountId: '900000001' });
+  const saved = await worker.send({ action: 'save', accountId: '900000001', generation: first.generation, lists: [[item('A'), item('B')]] });
+  assert.equal(saved.ok, true);
+  const second = await worker.send({ action: 'open', accountId: '900000002' });
+  assert.equal(second.ok, true);
+  assert.deepEqual(Object.keys(worker.store[STORAGE_KEY].accounts).sort(), ['900000001', '900000002']);
+  assert.equal(worker.store[STORAGE_KEY].accounts['900000001'].lists[0].items.length, 2);
+  assert.deepEqual(worker.store[STORAGE_KEY].accounts['900000002'].lists[0].items, []);
+});
+
+test('the stored document carries the format version and the five list names', async () => {
+  const worker = await loadWorker();
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  const stored = worker.store[STORAGE_KEY];
+  assert.equal(stored.version, FORMAT_VERSION);
+  assert.deepEqual(stored.imported, { done: false, accountId: null });
+  assert.deepEqual(stored.active, { accountId: '900000001', generation: opened.generation });
+  assert.equal(stored.accounts['900000001'].lists.length, limits.lists);
+  assert.deepEqual(stored.accounts['900000001'].lists.map(list => list.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
+});
+
+test('the first import marker is written once and reported back, so no later open imports again', async () => {
+  const worker = await loadWorker();
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.deepEqual(opened.imported, { done: false, accountId: null });
+  const saved = await worker.send({
+    action: 'save',
+    accountId: '900000001',
+    generation: opened.generation,
+    account: { ...opened.account, lists: [{ name: '列表 1', items: [item('A')] }, ...opened.account.lists.slice(1)] },
+    imported: { done: true, accountId: '900000001' }
+  });
+  assert.equal(saved.ok, true);
+  const again = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.deepEqual(again.imported, { done: true, accountId: '900000001' });
+  assert.equal(again.lists[0].length, 1);
+});
+
+test('an import marker that names no account is refused', async () => {
+  const worker = await loadWorker();
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  for (const imported of [{ done: true, accountId: null }, { done: 'yes', accountId: '900000001' }, { done: true, accountId: 'nickname' }, { done: false }]) {
+    const outcome = await worker.send({ action: 'save', accountId: '900000001', generation: opened.generation, lists: [[]], imported });
+    assert.equal(outcome.ok, false, JSON.stringify(imported));
+    assert.match(outcome.error, /形状|限制/);
+  }
+});
+
+test('stored data from another format version is reported and never overwritten', async () => {
+  const future = { version: FORMAT_VERSION + 1, imported: { done: false, accountId: null }, active: { accountId: null, generation: 0 }, accounts: {} };
+  const worker = await loadWorker({ data: { [STORAGE_KEY]: structuredClone(future) } });
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.equal(opened.ok, false);
+  assert.equal(opened.kind, 'unknown-version');
+  assert.match(opened.error, /版本未知/);
+  const saved = await worker.send({ action: 'save', accountId: '900000001', generation: 1, lists: [[item('A')]] });
+  assert.equal(saved.ok, false);
+  assert.deepEqual(worker.writes, []);
+  assert.deepEqual(worker.store[STORAGE_KEY], future);
+});
+
+test('damaged stored data is reported and never repaired in place', async () => {
+  const corrupt = { version: FORMAT_VERSION, imported: { done: false, accountId: null }, active: { accountId: null, generation: 0 }, accounts: { '900000001': { current: 9 } } };
+  const worker = await loadWorker({ data: { [STORAGE_KEY]: structuredClone(corrupt) } });
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.equal(opened.ok, false);
+  assert.equal(opened.kind, 'corrupt');
+  assert.equal(typeof opened.reason, 'string');
+  assert.deepEqual(worker.writes, []);
+  assert.deepEqual(worker.store[STORAGE_KEY], corrupt);
+});
+
+test('an account document carrying a file, a handle or a temporary address is refused outright', async () => {
+  const worker = await loadWorker();
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  const withFile = structuredClone(opened.account);
+  withFile.lists[0].items = [{ source: 'local', id: 'folder/a', hash: 'LOCAL_A', name: 'a', file: { path: 'C:/a.mp3' } }];
+  const outcome = await worker.send({ action: 'save', accountId: '900000001', generation: opened.generation, account: withFile });
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.error, /形状|限制/);
+  assert.deepEqual(worker.store[STORAGE_KEY].accounts['900000001'].lists[0].items, []);
 });

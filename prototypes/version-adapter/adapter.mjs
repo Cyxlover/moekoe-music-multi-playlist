@@ -1,4 +1,6 @@
 // PROTOTYPE. These are private build-specific entry points, not official APIs.
+import { LIST_COUNT, emptyAccount, accountShape, importQueue, addItem, moveItem, removeItem, restorePlan, renameList, indexOfItem } from './list-store.mjs';
+
 export const BUILD = Object.freeze({ version: '1.7.2', script: 'index-8oha73DT.js', sha256: '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee' });
 export const unref = value => value && value.__v_isRef === true ? value.value : value;
 
@@ -66,93 +68,227 @@ export function connectHost(document, proof) {
   };
 }
 
-// In-memory prototype state only. It is deliberately not a persistence layer.
+// In-memory prototype state only.
+// ↑ 上一行是 `mv3-writable/build-main.mjs` 的分割标记：只有标记之上的宿主访问会进入 MAIN 能力层，
+//   这一段是列表会话策略，不进 MAIN。自本票起它不再只是内存原型：可以注入持久化端口（store）
+//   把每个账号的 5 个列表存进 Worker；不注入端口时保持第 2 轮的纯内存语义（现有隔离场景依赖它）。
 // rules: 规格 11-13/17（追加末尾、记录跟随身份、恢复回退、清空保留模式由宿主负责）
-export function accountLists(adapter) {
-  const groups = new Map();
+export function accountLists(adapter, options = {}) {
+  // store 的形状就是 Worker 的动作：{ open(accountId) → {ok, generation, account, imported}, save({accountId, generation, account, imported}) → {ok} }。
+  // 页面世界没有 chrome.runtime，所以端口必须由调用方注入（隔离内容脚本传 Worker 代理，Node 测试传真 Worker）。
+  const store = options.store ?? null;
+  const docs = new Map();
+  const generations = new Map();
   const confirmations = new Map();
   const intents = new Map();
-  const epochs = [0, 0, 0, 0, 0];
+  const epochs = Array.from({ length: LIST_COUNT }, () => 0);
+  const errorListeners = new Set();
+  let imported = { done: false, accountId: null };
+  let readyState = { ok: true, mode: store ? 'persistent' : 'memory' };
   let confirmToken = 0;
   let playToken = 0;
-  function selected() {
-    const account = adapter.account();
-    if (!account.id) throw new Error('未登录');
-    if (!groups.has(account.id)) groups.set(account.id, { lists: Array.from({ length: 5 }, () => []), records: Array.from({ length: 5 }, () => null) });
-    return { account, ...groups.get(account.id) };
+  let pendingWrites = 0;
+  let saveError = null;
+  let chain = Promise.resolve();
+  let detached = null;
+
+  function assertIndex(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= LIST_COUNT) throw new Error('列表编号无效');
   }
   function assertLease(account, lease) {
     if (!lease || lease.id !== account.id || lease.generation !== account.generation) throw new Error('账号已切换：拒绝过期操作');
   }
-  function indexOf(list, item) { return list.findIndex(s => s.source === item.source && s.id === item.id); }
+  // 读取当前账号的存储文档。持久化模式下未加载完就不允许操作：同步 API 不能悄悄写错账号。
+  function selected() {
+    const account = adapter.account();
+    if (!account.id) throw new Error('未登录');
+    if (!docs.has(account.id)) {
+      if (store) throw new Error('列表未就绪：等待账号数据加载');
+      docs.set(account.id, emptyAccount());
+    }
+    return { account, doc: docs.get(account.id) };
+  }
+  function queueEntries() {
+    const entries = [];
+    let skipped = 0;
+    for (const song of adapter.rawQueue()) {
+      try { entries.push(describeSong(song)); } catch { skipped += 1; }
+    }
+    return { entries, skipped };
+  }
+  function enqueue(task) {
+    pendingWrites += 1;
+    const run = chain.then(task);
+    chain = run.then(() => { pendingWrites -= 1; }, () => { pendingWrites -= 1; });
+    return run;
+  }
+  async function saveAccount(accountId) {
+    const doc = docs.get(accountId);
+    if (!store || !doc) return null;
+    const outcome = await store.save({ accountId, generation: generations.get(accountId), account: doc, imported });
+    if (!outcome || outcome.ok !== true) throw new Error(outcome?.error ?? '保存失败：未收到确认');
+    saveError = null;
+    return outcome;
+  }
+  // 保存失败必须显式暴露（规格 16）：失败消息留在 status() 里，并通知订阅者，下一次成功才清除。
+  function persist(accountId) {
+    if (!store) return Promise.resolve();
+    return enqueue(() => saveAccount(accountId)).catch(error => {
+      saveError = String(error?.message ?? error);
+      for (const fn of errorListeners) { try { fn(saveError); } catch { /* 订阅者自己的错误不影响保存链 */ } }
+    });
+  }
+  // 打开一个账号：取它的代次和存储文档；第一次在已登录状态启用时把宿主原队列整体归入列表 1。
+  // 只读 adapter.rawQueue()，不调用任何播放器方法，所以导入不打断播放。
+  async function openAccount(accountId) {
+    const opened = await store.open(accountId);
+    if (!opened || opened.ok !== true) {
+      return { state: { ok: false, mode: 'persistent', kind: opened?.kind ?? 'unavailable', error: opened?.error ?? '列表存储不可用：拒绝操作' }, firstImport: null };
+    }
+    imported = opened.imported ? { ...opened.imported } : { done: false, accountId: null };
+    generations.set(accountId, opened.generation);
+    const stored = opened.account ? accountShape(opened.account) : null;
+    docs.set(accountId, stored ?? emptyAccount());
+    const root = { accounts: { [accountId]: docs.get(accountId) }, imported };
+    const backlog = queueEntries();
+    const outcome = importQueue(root, accountId, backlog.entries);
+    imported = root.imported;
+    const state = { ok: true, mode: 'persistent', generation: opened.generation, imported: { ...imported } };
+    return { state, firstImport: outcome.imported ? { ...outcome, skipped: backlog.skipped } : null };
+  }
+  if (typeof adapter.onAccount === 'function') {
+    detached = adapter.onAccount(({ id }) => {
+      if (!store || !id) return;
+      // 账号切换：先让排在链上的旧账号写入落地（那时旧账号仍是活动账号），再加载新账号。
+      readyState = { ok: false, mode: 'persistent', kind: 'switching', error: '账号已切换：列表加载中' };
+      enqueue(async () => {
+        const { state, firstImport } = await openAccount(id);
+        readyState = state;
+        if (firstImport) {
+          try { await saveAccount(id); } catch (error) { readyState = { ...state, ok: false, kind: 'save-failed', error: String(error?.message ?? error) }; }
+        }
+      }).catch(error => { readyState = { ok: false, mode: 'persistent', kind: 'unavailable', error: String(error?.message ?? error) }; });
+    });
+  }
+
   return {
     lease() { return { ...selected().account }; },
-    add(index, song, lease) {
-      const { account, lists } = selected();
+    // 初始化入口：持久化模式下必须先 await ready()，之后同步 API 才可用。
+    async ready() {
+      if (!store) { readyState = { ok: true, mode: 'memory' }; return readyState; }
+      const account = adapter.account();
+      if (!account.id) { readyState = { ok: false, mode: 'persistent', kind: 'signed-out', error: '未登录' }; return readyState; }
+      const { state, firstImport } = await openAccount(account.id);
+      readyState = state;
+      if (firstImport) {
+        await persist(account.id);
+        readyState = saveError === null ? { ...state, firstImport } : { ...state, ok: false, kind: 'save-failed', error: saveError, firstImport };
+      }
+      return readyState;
+    },
+    settled() { return chain.then(() => undefined, () => undefined); },
+    status() { return { ok: saveError === null, error: saveError, pending: pendingWrites, mode: store ? 'persistent' : 'memory', ready: readyState }; },
+    onSaveError(fn) { errorListeners.add(fn); return () => errorListeners.delete(fn); },
+    async close() { if (detached) { detached(); detached = null; } errorListeners.clear(); await this.settled(); },
+    // 浏览：只看不动。不切歌、不改当前列表（规格 12）。
+    browse(index, lease) {
+      const { account, doc } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      assertIndex(index);
+      doc.browsing = index;
+      persist(account.id);
+      return index;
+    },
+    current() { return selected().doc.current; },
+    browsing() { return selected().doc.browsing; },
+    // 当前列表：只有“点了某首歌”或“从该列表播放”才会变（规格 12）。
+    activate(index, lease) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
+      doc.current = index;
+      persist(account.id);
+      return index;
+    },
+    // 点某首歌：把该列表设为当前列表，并把要播放的歌曲交回调用方，由它从头播放。
+    // 本层不调用宿主播放方法；播放失败与副作用由调用方按规格 16 处理。
+    selectSong(index, song, lease) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
+      const item = describeSong(song);
+      if (indexOfItem(doc.lists[index].items, item) < 0) throw new Error('歌曲不在列表中');
+      doc.current = index;
+      persist(account.id);
+      return { current: index, item: { ...item } };
+    },
+    rename(index, name, lease) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      const saved = renameList(doc.lists, index, name);
+      persist(account.id);
+      return saved;
+    },
+    name(index) { const { doc } = selected(); assertIndex(index); return doc.lists[index].name; },
+    view() {
+      const { doc } = selected();
+      return {
+        current: doc.current,
+        browsing: doc.browsing,
+        lists: doc.lists.map((list, index) => ({ index, name: list.name, count: list.items.length, record: doc.records[index]?.id ?? null }))
+      };
+    },
+    add(index, song, lease) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
       const item = describeSong(song);
       if (typeof item.hash !== 'string' || !item.hash.trim()) throw new Error('缺少宿主 hash：拒绝添加');
-      if (lists[index].some(s => s.hash === item.hash && s.source !== item.source)) throw new Error('来源冲突：需要明确选择');
-      if (indexOf(lists[index], item) >= 0) return { length: lists[index].length, added: false, hint: '已存在' };
-      lists[index].push(item);
-      return { length: lists[index].length, added: true };
+      const outcome = addItem(doc.lists[index].items, item);
+      if (outcome.added) persist(account.id);
+      return outcome;
     },
     // 记录只保存歌曲身份；不保存歌曲内秒数（规格 10/12）。
     note(index, song, lease) {
-      const { account, records, lists } = selected();
+      const { account, doc } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      assertIndex(index);
       const item = describeSong(song);
-      if (indexOf(lists[index], item) < 0) throw new Error('记录歌曲不在列表中');
-      records[index] = item;
-      return records[index];
+      const at = indexOfItem(doc.lists[index].items, item);
+      if (at < 0) throw new Error('记录歌曲不在列表中');
+      doc.records[index] = { ...doc.lists[index].items[at] };
+      persist(account.id);
+      return { ...doc.records[index] };
     },
-    recordOf(index) { return selected().records[index]; },
-    items(index) { return selected().lists[index].slice(); },
+    recordOf(index) { const { doc } = selected(); assertIndex(index); const record = doc.records[index]; return record ? { ...record } : null; },
+    items(index) { const { doc } = selected(); assertIndex(index); return doc.lists[index].items.map(item => ({ ...item })); },
     // 恢复：记录歌曲（从头开始）→ 第一首 → 空列表只提示，不打断当前播放。
-    restore(index) {
-      const { lists, records } = selected();
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
-      const record = records[index];
-      if (record && indexOf(lists[index], record) >= 0) return { kind: 'record', item: { ...record } };
-      if (lists[index].length) return { kind: 'first', item: { ...lists[index][0] } };
-      return { kind: 'empty', hint: '列表为空' };
-    },
+    restore(index) { const { doc } = selected(); assertIndex(index); return restorePlan(doc.lists[index].items, doc.records[index]); },
     // 排序只动列表；记录按身份跟随，不因旧索引漂移（规格 41/12）。
     move(index, song, to, lease) {
-      const { account, lists } = selected();
+      const { account, doc } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
-      const from = indexOf(lists[index], describeSong(song));
-      if (from < 0) throw new Error('歌曲不在列表中');
-      if (!Number.isInteger(to) || to < 0 || to >= lists[index].length) throw new Error('目标位置无效');
-      const [item] = lists[index].splice(from, 1);
-      lists[index].splice(to, 0, item);
-      return lists[index].map(s => s.id);
+      assertIndex(index);
+      const ids = moveItem(doc.lists[index].items, describeSong(song), to);
+      persist(account.id);
+      return ids;
     },
     // 移除：记录曲被删优先原后一首，否则剩余前一首，空则清记录（规格 17/55）。
     remove(index, song, lease) {
-      const { account, lists, records } = selected();
+      const { account, doc } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
-      const item = describeSong(song);
-      const at = indexOf(lists[index], item);
-      if (at < 0) throw new Error('歌曲不在列表中');
-      lists[index].splice(at, 1);
-      const record = records[index];
-      if (record && record.source === item.source && record.id === item.id) {
-        const next = lists[index][at] || lists[index][at - 1] || null;
-        records[index] = next;
-      }
-      return { removed: item.id, record: records[index]?.id ?? null };
+      assertIndex(index);
+      const outcome = removeItem(doc.lists[index].items, doc.records[index], describeSong(song));
+      doc.records[index] = outcome.record;
+      persist(account.id);
+      return { removed: outcome.removed, record: outcome.record?.id ?? null };
     },
     // 播放意图：插件先取令牌，真正调用宿主前再提交。确认清空或账号切换后令牌作废，
     // 迟到的结果在碰到宿主之前就被拒（规格 17；宿主的 clearQueue 不会撤回已解析的请求）。
     beginPlay(index, lease) {
       const { account } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      assertIndex(index);
       const token = `play-${++playToken}`;
       intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index] });
       return { token, index };
@@ -168,35 +304,37 @@ export function accountLists(adapter) {
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；
     // 停止播放与“保留模式”由宿主队列负责（本层不持有播放状态）。
     requestClear(index, lease) {
-      const { account, lists } = selected();
+      const { account, doc } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
+      assertIndex(index);
       const token = `clear-${++confirmToken}`;
       confirmations.set(token, { index, account: account.id, generation: account.generation });
-      return { token, index, items: lists[index].length };
+      return { token, index, items: doc.lists[index].items.length };
     },
     cancelClear(token) { return confirmations.delete(token); },
     confirmClear(token, lease) {
-      const { account, lists, records } = selected();
+      const { account, doc } = selected();
       assertLease(account, lease);
       const pending = confirmations.get(token);
       if (!pending || pending.account !== account.id || pending.generation !== account.generation) throw new Error('确认已失效：拒绝清空');
       confirmations.delete(token);
-      lists[pending.index].length = 0;
-      records[pending.index] = null;
+      doc.lists[pending.index].items.length = 0;
+      doc.records[pending.index] = null;
       epochs[pending.index] += 1;
+      persist(account.id);
       return { index: pending.index, items: 0, record: null };
     },
     clear(index, lease) {
-      const { account, lists, records } = selected();
+      const { account, doc } = selected();
       assertLease(account, lease);
-      if (!Number.isInteger(index) || index < 0 || index > 4) throw new Error('列表编号无效');
-      lists[index].length = 0;
-      records[index] = null;
+      assertIndex(index);
+      doc.lists[index].items.length = 0;
+      doc.records[index] = null;
       epochs[index] += 1;
+      persist(account.id);
       return { items: 0, record: null };
     },
-    counts() { return selected().lists.map(list => list.length); }
+    counts() { return selected().doc.lists.map(list => list.items.length); }
   };
 }
 

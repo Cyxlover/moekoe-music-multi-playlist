@@ -1,0 +1,89 @@
+// Trusted persistence layer. Only same-extension senders are honoured; the storage key, the
+// account generation, the shape and the bounds are all decided here, so a page cannot name a
+// storage namespace of its own. The schema above is generated from ../list-store.mjs: the
+// format version, the five-list shape and the validation rules have exactly one definition.
+
+// 新的存储键：文档结构从 #2 的 {accountId, generation, lists} 换成了带版本号的根文档
+// （首次导入标记 + 按账号分区 + 活动账号代次）。故意换键，让 #2 的原型数据原样留在旧键下，
+// 既不会被误读成新格式，也不会被新代码覆盖。
+const KEY = 'moekoe-multi-playlist:lists';
+
+// Instance identity of this worker module evaluation, plus how many messages it has answered.
+// Both are memory-only on purpose: a fresh token after an idle period is evidence that the
+// worker was actually torn down and started again, and the stored lists surviving that is the
+// point of keeping state in storage rather than in the worker.
+const INSTANCE = (globalThis.crypto?.randomUUID?.() ?? String(Math.random()));
+let answered = 0;
+
+const read = async () => (await chrome.storage.local.get(KEY))[KEY] ?? null;
+const write = state => chrome.storage.local.set({ [KEY]: state });
+
+// 读不懂的已存数据只报告，不迁移、不修补、不覆盖（规格 11）。
+function unreadable(parsed) {
+  if (parsed.status === 'unknown-version') return { ok: false, kind: 'unknown-version', version: parsed.version, error: '已存数据版本未知：拒绝写入' };
+  if (parsed.status === 'corrupt') return { ok: false, kind: 'corrupt', reason: parsed.reason, error: '已存数据损坏：拒绝写入' };
+  return null;
+}
+
+// 打开账号：取它的代次与文档；没有就建 5 个空列表。
+// 代次只在“活动账号变化”时前进：同一账号重复打开不推进，切走再切回一定推进，
+// 于是切走前拿到的代次在回来之后已经过期（规格 6）。
+async function open(accountId) {
+  const raw = await read();
+  const parsed = parseRoot(raw);
+  const refused = unreadable(parsed);
+  if (refused) return refused;
+  const root = parsed.status === 'empty' ? emptyRoot() : parsed.root;
+  const switched = root.active.accountId !== accountId;
+  if (switched) root.active = { accountId, generation: root.active.generation + 1 };
+  const known = Boolean(root.accounts[accountId]);
+  const account = accountFor(root, accountId);
+  if (parsed.status === 'empty' || switched || !known) await write(root);
+  return { ok: true, instance: INSTANCE, answered, generation: root.active.generation, account, lists: account.lists.map(list => list.items), imported: root.imported };
+}
+
+// #2 的旧协议只带 lists；保留它是为了不改动已经跑通的隔离场景，同时接受完整文档。
+function legacyAccount(root, message) {
+  if (!Array.isArray(message.lists) || message.lists.length > LIST_COUNT) return null;
+  const current = root.accounts[message.accountId] ?? emptyAccount();
+  const lists = Array.from({ length: LIST_COUNT }, (_value, index) => ({
+    name: current.lists[index]?.name ?? DEFAULT_NAMES[index],
+    items: message.lists[index] ?? []
+  }));
+  return accountShape({ current: current.current, browsing: current.browsing, lists, records: current.records });
+}
+
+async function save(message) {
+  const raw = await read();
+  const parsed = parseRoot(raw);
+  const refused = unreadable(parsed);
+  if (refused) return refused;
+  if (parsed.status === 'empty') return { ok: false, error: '账号已切换：拒绝写入' };
+  const root = parsed.root;
+  if (root.active.accountId !== message.accountId) return { ok: false, error: '账号已切换：拒绝写入' };
+  if (root.active.generation !== message.generation) return { ok: false, error: '代次已过期：拒绝写入' };
+  const account = message.account === undefined ? legacyAccount(root, message) : accountShape(message.account);
+  if (!account) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  const imported = message.imported === undefined ? root.imported : importedShape(message.imported);
+  if (!imported) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  // 只替换本账号的分区，其它账号的数据原样保留。
+  root.accounts[message.accountId] = account;
+  root.imported = imported;
+  await write(root);
+  return { ok: true, generation: root.active.generation };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  if (!message || typeof message !== 'object' || typeof message.action !== 'string') return false;
+  const run = async () => {
+    if (typeof message.accountId !== 'string' || !/^[1-9]\d*$/.test(message.accountId) || message.accountId.length > LIMITS.account) return { ok: false, error: '账号标识无效' };
+    answered += 1;
+    if (message.action === 'alive') return { ok: true, instance: INSTANCE, answered };
+    if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
+    if (message.action === 'save') return save(message);
+    return { ok: false, error: '未知动作' };
+  };
+  run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));
+  return true;
+});

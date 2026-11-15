@@ -1,9 +1,232 @@
-// Trusted persistence layer. Only same-extension senders are honoured; the storage key,
-// the account generation, the shape and the bounds are all decided here, so a page cannot
-// name a storage namespace of its own.
-const KEY = 'moekoe-multi-playlist:prototype';
-const BOUNDS = { lists: 5, items: 500, hash: 128, name: 200, id: 128, account: 64 };
-const SOURCES = new Set(['online', 'local', 'cloud']);
+// 由 build-worker.mjs 生成，请勿手改；改 ../list-store.mjs 或 worker-bridge.txt 后重新生成。
+(() => {
+'use strict';
+// 列表数据模型：schema 形状、格式版本号、校验与纯列表规则。
+// 这里不接触宿主、不接触 DOM、不接触 chrome；输入输出都是普通 JSON 值。
+// Worker（mv3-writable/worker.js 由 build-worker.mjs 从本文件生成）与页面会话（adapter.mjs）
+// 共用这一份定义，所以格式版本号只有一处。
+const SCHEMA_VERSION = 1;
+const LIST_COUNT = 5;
+const LIMITS = Object.freeze({ items: 500, name: 200, id: 128, hash: 128, account: 64 });
+const SOURCES = Object.freeze(['online', 'local', 'cloud']);
+const DEFAULT_NAMES = Object.freeze(['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
+const ACCOUNT_ID = /^[1-9]\d*$/;
+
+const text = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// keys 是已排序的逗号串，调用点写死字段集合，多一个少一个都算形状不符。
+const sameKeys = (value, keys) => Object.keys(value).sort().join(',') === keys;
+
+// 一条持久化条目只保留能重建播放的东西：来源、可靠身份、宿主 hash、显示名。
+// 文件句柄、File、Vue/Pinia 对象、临时音频地址一律不接受（多一个字段就整条拒绝，绝不静默丢弃）。
+function entryShape(value) {
+  if (!plain(value) || !sameKeys(value, 'hash,id,name,source')) return null;
+  if (!SOURCES.includes(value.source)) return null;
+  if (!text(value.id, LIMITS.id) || !text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
+  return { source: value.source, id: value.id, hash: value.hash, name: value.name };
+}
+
+function listShape(value) {
+  if (!plain(value) || !sameKeys(value, 'items,name')) return null;
+  if (typeof value.name !== 'string' || !text(value.name, LIMITS.name)) return null;
+  if (!Array.isArray(value.items) || value.items.length > LIMITS.items) return null;
+  const items = [];
+  for (const raw of value.items) {
+    const item = entryShape(raw);
+    if (!item) return null;
+    items.push(item);
+  }
+  return { name: value.name, items };
+}
+
+// 记录位可以是 null（没有记录），但“有值却读不懂”不能当成 null 混过去。
+function recordsShape(value) {
+  if (!Array.isArray(value) || value.length !== LIST_COUNT) return null;
+  const records = [];
+  for (const raw of value) {
+    if (raw === null) { records.push(null); continue; }
+    const item = entryShape(raw);
+    if (!item) return null;
+    records.push(item);
+  }
+  return records;
+}
+
+function position(value) {
+  return Number.isInteger(value) && value >= 0 && value < LIST_COUNT;
+}
+
+function importedShape(value) {
+  if (!plain(value) || !sameKeys(value, 'accountId,done')) return null;
+  if (typeof value.done !== 'boolean') return null;
+  if (value.done === false) return value.accountId === null ? { done: false, accountId: null } : null;
+  if (typeof value.accountId !== 'string' || !ACCOUNT_ID.test(value.accountId)) return null;
+  return { done: true, accountId: value.accountId };
+}
+
+function activeShape(value) {
+  if (!plain(value) || !sameKeys(value, 'accountId,generation')) return null;
+  const generation = value.generation;
+  if (!Number.isInteger(generation) || generation < 0) return null;
+  if (value.accountId === null) return { accountId: null, generation };
+  if (typeof value.accountId !== 'string' || !ACCOUNT_ID.test(value.accountId)) return null;
+  return { accountId: value.accountId, generation };
+}
+
+function accountShape(value) {
+  if (!plain(value) || !sameKeys(value, 'browsing,current,lists,records')) return null;
+  if (!position(value.current) || !position(value.browsing)) return null;
+  if (!Array.isArray(value.lists) || value.lists.length !== LIST_COUNT) return null;
+  const lists = [];
+  for (const raw of value.lists) {
+    const list = listShape(raw);
+    if (!list) return null;
+    lists.push(list);
+  }
+  const records = recordsShape(value.records);
+  if (!records) return null;
+  return { current: value.current, browsing: value.browsing, lists, records };
+}
+
+function checkRoot(value) {
+  if (!plain(value)) return { reason: '根数据不是对象' };
+  if (!sameKeys(value, 'accounts,active,imported,version')) return { reason: '根数据字段集合不符合 schema' };
+  if (!Number.isInteger(value.version)) return { reason: '格式版本号缺失' };
+  if (value.version !== SCHEMA_VERSION) return { version: value.version };
+  const imported = importedShape(value.imported);
+  if (!imported) return { reason: '首次导入标记不符合 schema' };
+  const active = activeShape(value.active);
+  if (!active) return { reason: '账号代次记录不符合 schema' };
+  if (!plain(value.accounts)) return { reason: '账号分区不是对象' };
+  const accounts = {};
+  for (const [id, raw] of Object.entries(value.accounts)) {
+    if (!ACCOUNT_ID.test(id)) return { reason: '账号分区键不是可靠账号 ID' };
+    const account = accountShape(raw);
+    if (!account) return { reason: `账号 ${id} 的列表数据不符合 schema` };
+    accounts[id] = account;
+  }
+  return { ok: { version: SCHEMA_VERSION, imported, active, accounts } };
+}
+
+function rootShape(value) {
+  const checked = checkRoot(value);
+  return checked.ok ?? null;
+}
+
+// 读取已存数据的唯一入口。四种结果：从未写过 / 可识别 / 版本未知 / 损坏。
+// 后两种只报告，不迁移、不修补、不覆盖（规格 11）。
+function parseRoot(raw) {
+  if (raw === undefined || raw === null) return { status: 'empty' };
+  const checked = checkRoot(raw);
+  if (checked.ok) return { status: 'ok', root: checked.ok };
+  if (checked.version !== undefined) return { status: 'unknown-version', version: checked.version };
+  return { status: 'corrupt', reason: checked.reason };
+}
+
+function emptyLists() {
+  return DEFAULT_NAMES.map(name => ({ name, items: [] }));
+}
+
+function emptyAccount() {
+  return { current: 0, browsing: 0, lists: emptyLists(), records: Array.from({ length: LIST_COUNT }, () => null) };
+}
+
+function emptyRoot() {
+  return { version: SCHEMA_VERSION, imported: { done: false, accountId: null }, active: { accountId: null, generation: 0 }, accounts: {} };
+}
+
+function assertAccountId(accountId) {
+  if (typeof accountId !== 'string' || !ACCOUNT_ID.test(accountId)) throw new Error('账号标识无效');
+  return accountId;
+}
+
+// 取该账号自己的数据；没有就建 5 个空列表。绝不触碰其它账号的分区。
+function accountFor(root, accountId) {
+  assertAccountId(accountId);
+  if (!root.accounts[accountId]) root.accounts[accountId] = emptyAccount();
+  return root.accounts[accountId];
+}
+
+function identify(value) {
+  return `${value.source}:${value.id}`;
+}
+
+function indexOfItem(items, item) {
+  const key = identify(item);
+  return items.findIndex(kept => identify(kept) === key);
+}
+
+// 首次导入：只有第一次在已登录状态启用时把宿主的原有队列整体归入列表 1。
+// 标记写进持久化文档，重载、重启、换账号都不会重复导入。
+function importQueue(root, accountId, entries) {
+  assertAccountId(accountId);
+  if (root.imported.done) return { imported: false, count: 0 };
+  const account = accountFor(root, accountId);
+  const seen = new Set();
+  const items = [];
+  for (const raw of entries) {
+    const item = entryShape(raw);
+    if (item && !seen.has(identify(item))) { seen.add(identify(item)); items.push(item); }
+  }
+  account.lists[0].items = items;
+  account.current = 0;
+  account.browsing = 0;
+  root.imported = { done: true, accountId };
+  return { imported: true, count: items.length };
+}
+
+// 追加语义（规格 13）：同来源已存在只提示，不移动、不改记录；同 hash 跨来源必须由用户明确选择。
+function addItem(items, item) {
+  if (items.some(kept => kept.hash === item.hash && kept.source !== item.source)) throw new Error('来源冲突：需要明确选择');
+  if (indexOfItem(items, item) >= 0) return { length: items.length, added: false, hint: '已存在' };
+  items.push({ source: item.source, id: item.id, hash: item.hash, name: item.name });
+  return { length: items.length, added: true };
+}
+
+function moveItem(items, item, to) {
+  const from = indexOfItem(items, item);
+  if (from < 0) throw new Error('歌曲不在列表中');
+  if (!Number.isInteger(to) || to < 0 || to >= items.length) throw new Error('目标位置无效');
+  const [moved] = items.splice(from, 1);
+  items.splice(to, 0, moved);
+  return items.map(kept => kept.id);
+}
+
+// 记录曲被删：优先原后一首，否则剩余前一首，空则清记录（规格 17）。
+function removeItem(items, record, item) {
+  const at = indexOfItem(items, item);
+  if (at < 0) throw new Error('歌曲不在列表中');
+  const [removed] = items.splice(at, 1);
+  const next = record && identify(record) === identify(removed) ? items[at] || items[at - 1] || null : record ?? null;
+  return { removed: removed.id, record: next ? { ...next } : null };
+}
+
+// 恢复：记录歌曲 → 第一首 → 空列表只提示。不含歌曲内秒数（规格 12）。
+function restorePlan(items, record) {
+  if (record) {
+    const at = indexOfItem(items, record);
+    if (at >= 0) return { kind: 'record', item: { ...items[at] } };
+  }
+  if (items.length) return { kind: 'first', item: { ...items[0] } };
+  return { kind: 'empty', hint: '列表为空' };
+}
+
+function renameList(lists, index, name) {
+  if (!position(index)) throw new Error('列表编号无效');
+  if (typeof name !== 'string' || !text(name, LIMITS.name)) throw new Error('列表名称无效：拒绝保存');
+  lists[index].name = name;
+  return name;
+}
+
+// Trusted persistence layer. Only same-extension senders are honoured; the storage key, the
+// account generation, the shape and the bounds are all decided here, so a page cannot name a
+// storage namespace of its own. The schema above is generated from ../list-store.mjs: the
+// format version, the five-list shape and the validation rules have exactly one definition.
+
+// 新的存储键：文档结构从 #2 的 {accountId, generation, lists} 换成了带版本号的根文档
+// （首次导入标记 + 按账号分区 + 活动账号代次）。故意换键，让 #2 的原型数据原样留在旧键下，
+// 既不会被误读成新格式，也不会被新代码覆盖。
+const KEY = 'moekoe-multi-playlist:lists';
 
 // Instance identity of this worker module evaluation, plus how many messages it has answered.
 // Both are memory-only on purpose: a fresh token after an idle period is evidence that the
@@ -12,53 +235,69 @@ const SOURCES = new Set(['online', 'local', 'cloud']);
 const INSTANCE = (globalThis.crypto?.randomUUID?.() ?? String(Math.random()));
 let answered = 0;
 
-const empty = () => Array.from({ length: BOUNDS.lists }, () => []);
-const short = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
-const entry = value => {
-  if (!value || typeof value !== 'object') return null;
-  if (Object.keys(value).sort().join(',') !== 'hash,id,name,source') return null;
-  if (!SOURCES.has(value.source) || !short(value.id, BOUNDS.id) || !short(value.hash, BOUNDS.hash) || !short(value.name, BOUNDS.name)) return null;
-  return { source: value.source, id: value.id, hash: value.hash, name: value.name };
-};
-const lists = value => {
-  if (!Array.isArray(value) || value.length > BOUNDS.lists) return null;
-  const out = [];
-  for (const list of value) {
-    if (!Array.isArray(list) || list.length > BOUNDS.items) return null;
-    const items = [];
-    for (const raw of list) { const item = entry(raw); if (!item) return null; items.push(item); }
-    out.push(items);
-  }
-  while (out.length < BOUNDS.lists) out.push([]);
-  return out;
-};
-
 const read = async () => (await chrome.storage.local.get(KEY))[KEY] ?? null;
 const write = state => chrome.storage.local.set({ [KEY]: state });
 
+// 读不懂的已存数据只报告，不迁移、不修补、不覆盖（规格 11）。
+function unreadable(parsed) {
+  if (parsed.status === 'unknown-version') return { ok: false, kind: 'unknown-version', version: parsed.version, error: '已存数据版本未知：拒绝写入' };
+  if (parsed.status === 'corrupt') return { ok: false, kind: 'corrupt', reason: parsed.reason, error: '已存数据损坏：拒绝写入' };
+  return null;
+}
+
+// 打开账号：取它的代次与文档；没有就建 5 个空列表。
+// 代次只在“活动账号变化”时前进：同一账号重复打开不推进，切走再切回一定推进，
+// 于是切走前拿到的代次在回来之后已经过期（规格 6）。
 async function open(accountId) {
-  const stored = await read();
-  if (stored && stored.accountId === accountId) return { ok: true, generation: stored.generation, lists: stored.lists };
-  const fresh = { accountId, generation: (stored?.generation ?? 0) + 1, lists: empty() };
-  await write(fresh);
-  return { ok: true, generation: fresh.generation, lists: fresh.lists };
+  const raw = await read();
+  const parsed = parseRoot(raw);
+  const refused = unreadable(parsed);
+  if (refused) return refused;
+  const root = parsed.status === 'empty' ? emptyRoot() : parsed.root;
+  const switched = root.active.accountId !== accountId;
+  if (switched) root.active = { accountId, generation: root.active.generation + 1 };
+  const known = Boolean(root.accounts[accountId]);
+  const account = accountFor(root, accountId);
+  if (parsed.status === 'empty' || switched || !known) await write(root);
+  return { ok: true, instance: INSTANCE, answered, generation: root.active.generation, account, lists: account.lists.map(list => list.items), imported: root.imported };
+}
+
+// #2 的旧协议只带 lists；保留它是为了不改动已经跑通的隔离场景，同时接受完整文档。
+function legacyAccount(root, message) {
+  if (!Array.isArray(message.lists) || message.lists.length > LIST_COUNT) return null;
+  const current = root.accounts[message.accountId] ?? emptyAccount();
+  const lists = Array.from({ length: LIST_COUNT }, (_value, index) => ({
+    name: current.lists[index]?.name ?? DEFAULT_NAMES[index],
+    items: message.lists[index] ?? []
+  }));
+  return accountShape({ current: current.current, browsing: current.browsing, lists, records: current.records });
 }
 
 async function save(message) {
-  const stored = await read();
-  if (!stored || stored.accountId !== message.accountId) return { ok: false, error: '账号已切换：拒绝写入' };
-  if (stored.generation !== message.generation) return { ok: false, error: '代次已过期：拒绝写入' };
-  const next = lists(message.lists);
-  if (!next) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
-  await write({ accountId: stored.accountId, generation: stored.generation, lists: next });
-  return { ok: true, generation: stored.generation };
+  const raw = await read();
+  const parsed = parseRoot(raw);
+  const refused = unreadable(parsed);
+  if (refused) return refused;
+  if (parsed.status === 'empty') return { ok: false, error: '账号已切换：拒绝写入' };
+  const root = parsed.root;
+  if (root.active.accountId !== message.accountId) return { ok: false, error: '账号已切换：拒绝写入' };
+  if (root.active.generation !== message.generation) return { ok: false, error: '代次已过期：拒绝写入' };
+  const account = message.account === undefined ? legacyAccount(root, message) : accountShape(message.account);
+  if (!account) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  const imported = message.imported === undefined ? root.imported : importedShape(message.imported);
+  if (!imported) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  // 只替换本账号的分区，其它账号的数据原样保留。
+  root.accounts[message.accountId] = account;
+  root.imported = imported;
+  await write(root);
+  return { ok: true, generation: root.active.generation };
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!sender || sender.id !== chrome.runtime.id) return false;
   if (!message || typeof message !== 'object' || typeof message.action !== 'string') return false;
   const run = async () => {
-    if (!short(message.accountId, BOUNDS.account)) return { ok: false, error: '账号标识无效' };
+    if (typeof message.accountId !== 'string' || !/^[1-9]\d*$/.test(message.accountId) || message.accountId.length > LIMITS.account) return { ok: false, error: '账号标识无效' };
     answered += 1;
     if (message.action === 'alive') return { ok: true, instance: INSTANCE, answered };
     if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
@@ -68,3 +307,5 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));
   return true;
 });
+
+})();
