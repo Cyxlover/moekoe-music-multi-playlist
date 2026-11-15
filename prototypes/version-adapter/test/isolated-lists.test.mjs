@@ -275,7 +275,8 @@ test('a same-hash song from another source asks first and only writes the choice
   const replaced = await lists.addTo(3, { hash: 'X', fileid: 'cloud-x', isCloud: true, name: 'X 云盘' }, lease, 'replace');
   assert.equal(replaced.outcome.status, 'replaced');
   assert.deepEqual(replaced.lists.map(list => list.count), [1, 0, 0, 1, 0]);
-  assert.deepEqual(store.doc().accounts['900000001'].lists[3].items, [{ source: 'cloud', id: 'cloud-x', hash: 'X', name: 'X 云盘' }]);
+  // 换成云盘来源后身份是 hash（队列里的云盘条目没有 fileid，见本票证据文档的源码核对）。
+  assert.deepEqual(store.doc().accounts['900000001'].lists[3].items, [{ source: 'cloud', id: 'X', hash: 'X', name: 'X 云盘' }]);
   assert.deepEqual(host.plays, [], '冲突处理也不许动播放');
   await lists.close();
 });

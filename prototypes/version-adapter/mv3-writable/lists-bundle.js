@@ -259,19 +259,27 @@ function renameList(lists, index, name) {
 }
 
 // 把持久化的来源描述还原成宿主能认的歌对象，只为让隔离内容脚本把它当作 rawQueue 的元素交给会话。
-// 三个分支的字段名与 describeSong 一一对应（local 用 cacheKey、cloud 用 fileid、online 用 hash），
+// 三个分支的字段名与 describeSong 一一对应（local/cloud/online 都以 hash 为身份），
 // 所以 describeSong(hostSong(entry)) 必须还原出同一个 entry；这不是伪造身份，是同一份描述的往返。
+// 本地条目刻意只给 hash：宿主的 `rk()` 会自己到 `localSong:<hash>` 记录里取句柄，
+// 这正是「重启后不靠 File 也能恢复」的宿主原生路径（源码核对见本票证据文档）。
 function hostSong(entry) {
   if (!entry || typeof entry !== 'object') throw new Error('缺少可靠来源身份');
-  if (entry.source === 'local') return { isLocal: true, cacheKey: entry.id, hash: entry.hash, name: entry.name };
-  if (entry.source === 'cloud') return { isCloud: true, fileid: entry.id, hash: entry.hash, name: entry.name };
+  if (entry.source === 'local') return { isLocal: true, hash: entry.hash || entry.id, name: entry.name };
+  if (entry.source === 'cloud') return { isCloud: true, hash: entry.hash || entry.id, name: entry.name };
   return { hash: entry.hash || entry.id, name: entry.name };
 }
 
+// 来源与身份：只认宿主自己的标记与标识，不按歌名合并、不按数组下标当身份、不伪造 hash。
+// 本地身份就是宿主自己的 hash（同样是 IndexedDB 句柄记录的键，见 `KO` 与 `tk` 的源码核对）；
+// 队列里的云盘条目只有 hash（没有 fileid/kv_id，那两个字段只存在于云盘页列表对象），
+// 所以云的 fileid 只作为没有 hash 时的兜底。
 
 function describeSong(song) {
   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
-  const identity = source === 'local' ? song.cacheKey || song.hash : source === 'cloud' ? song.fileid || song.kv_id || song.hash : song.hash || song.FileHash;
+  const identity = source === 'local' ? song.hash || song.cacheKey
+    : source === 'cloud' ? song.hash || song.fileid || song.kv_id
+      : song.hash || song.FileHash;
   if (!identity) throw new Error('缺少可靠来源身份');
   return { source, id: String(identity), hash: song.hash || song.FileHash || '', name: song.name || song.OriSongName || '' };
 }
