@@ -34,6 +34,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const listeners = [];
   const plays = [];
   const pauses = [];
+  // 面板对 Worker 说的每一句话都记下来：用来区分「永久失败只问一次」和「一直在轮询」。
+  const messages = [];
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
   globalThis.chrome = {
@@ -41,7 +43,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       id,
       onMessage: { addListener: fn => listeners.push(fn) },
       // refuseSave 让真 Worker 的写入被存储层拒绝（配额/权限这类真实失败），用来观察面板怎么报。
-      sendMessage: message => new Promise(resolve => { listeners[0](message, { id }, answer => { resolve(refuseSave && message.action === 'save' && answer?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : answer); }); })
+      sendMessage: message => new Promise(resolve => { messages.push(message); listeners[0](message, { id }, answer => { resolve(refuseSave && message.action === 'save' && answer?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : answer); }); })
     },
     storage: { local: {
       get: async name => (name in store ? { [name]: structuredClone(store[name]) } : {}),
@@ -93,7 +95,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   };
   const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
   await flush();
-  return { box, plays, pauses, flush, requests, doc: () => store[key], refuseSave, host };
+  return { box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host };
 }
 
 const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
@@ -155,10 +157,45 @@ test('a save the worker refuses is shown on the panel', async () => {
   assert.equal(view(ui.box).save, '代次已过期：拒绝写入');
 });
 
+// 存储里的数据读不懂（损坏/版本未知）时，「等登录」的轮询会永远转下去：
+// 面板既不说原因，也不停下，用户只会以为列表是空的。必须停下来并说明原因（验收 11）。
+test('damaged stored data stops the panel with a reason instead of waiting for a login forever', async () => {
+  const corrupt = {
+    version: 1,
+    imported: { done: false, accountId: null },
+    active: { accountId: null, generation: 0 },
+    accounts: { '900000001': { current: 9 } }
+  };
+  const ui = await panel({ seed: corrupt, host: { queue: [{ hash: 'A', name: 'A' }] } });
+  await ui.flush();
+  const ready = JSON.parse(ui.box.dataset.ready);
+  assert.equal(ready.ok, false);
+  assert.equal(ready.kind, 'corrupt');
+  assert.match(ready.error, /损坏/);
+  assert.equal(ui.box.dataset.waiting, undefined, '永久失败不许还停在等待登录');
+  assert.equal(ui.box.dataset.failed, 'corrupt');
+  assert.equal(listRows(ui.box).length, 0, '不许画出五个空列表冒充「没有歌」');
+  assert.equal(songRows(ui.box).length, 0);
+  assert.equal(named(ui.box, '列表读取失败：已存数据损坏：拒绝写入').length, 1, '原因必须写在面板上');
+  assert.ok(ui.messages.filter(message => message.action === 'open').length <= 2, '永久失败不许继续轮询（首次登录最多两次：快照一次、adapter 切账号一次）');
+  assert.deepEqual(ui.doc(), corrupt, '读不懂的数据不许被覆盖');
+});
+
+test('an unknown stored format also stops the panel and keeps the file untouched', async () => {
+  const future = { version: 99, imported: { done: false, accountId: null }, active: { accountId: null, generation: 0 }, accounts: {} };
+  const ui = await panel({ seed: future, host: { queue: [{ hash: 'A', name: 'A' }] } });
+  await ui.flush();
+  const ready = JSON.parse(ui.box.dataset.ready);
+  assert.equal(ready.ok, false);
+  assert.equal(ready.kind, 'unknown-version');
+  assert.equal(ui.box.dataset.failed, 'unknown-version');
+  assert.ok(ui.messages.filter(message => message.action === 'open').length <= 2, '版本未知也不许继续轮询');
+  assert.deepEqual(ui.doc(), future);
+});
+
 // 列表行、歌曲行都靠位置取：box.append(label, hint, rows, songs, …) 的顺序就是面板结构。
 const listRows = box => box.children[2].children;
-const songRows = box => box.children[3].children;
-const exact = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && item.textContent === text);
+const songRows = box => box.children[3].children;const exact = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && item.textContent === text);
 
 test('dragging a song in the panel saves the new order and never touches playback', async () => {
   const root = emptyRoot();

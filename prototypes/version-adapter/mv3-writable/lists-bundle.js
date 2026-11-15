@@ -673,12 +673,13 @@ function createLists({ capability, worker }) {
   async function attach() {
     const snapshot = await capability('snapshot');
     if (!snapshot || snapshot.ok !== true) {
-      if (snapshot?.kind === 'signed-out') await signOut();
-      throw new Error(snapshot?.error ?? '宿主快照不可用');
+      const kind = typeof snapshot?.kind === 'string' ? snapshot.kind : null;
+      if (kind === 'signed-out') await signOut();
+      throw failure(snapshot?.error ?? '宿主快照不可用', kind);
     }
     if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') {
       await signOut();
-      throw new Error('未登录');
+      throw failure('未登录', 'signed-out');
     }
     queue = Array.isArray(snapshot.queue) ? snapshot.queue : [];
     if (snapshot.accountId !== accountId) {
@@ -725,7 +726,23 @@ function createLists({ capability, worker }) {
     try { session.note(session.current(), current, session.lease()); } catch { /* 不在列表里或列表未就绪：不记录 */ }
   }
 
-  const failed = error => ({ ok: false, error: String(error?.message ?? error) });
+  // 失败要带上可判定的类别：只有「未登录」值得等，存储损坏/版本未知是永久失败，
+  // 调用方必须停止重试并把原因显示出来，不能当成「还没登录」无限轮询（验收 11）。
+  const failure = (message, kind) => Object.assign(new Error(message), { kind: typeof kind === 'string' ? kind : null });
+  const failed = error => ({
+    ok: false,
+    kind: typeof error?.kind === 'string' ? error.kind : null,
+    error: String(error?.message ?? error)
+  });
+
+  // 持久化模式的初始化结果必须逐次检查：ready() 返回 ok:false 时列表根本没加载，
+  // 后面的 session.view() 只会抛出「列表未就绪」，把真实原因（corrupt / unknown-version）盖掉。
+  // 例外是「保存失败」：账号文档已经加载好了，只是这次写入没落地，面板要照常显示并标出保存失败。
+  async function opened() {
+    const state = await session.ready();
+    if (state?.ok === true || state?.kind === 'save-failed') return state;
+    throw failure(state?.error ?? '列表未就绪：等待账号数据加载', state?.kind ?? 'unavailable');
+  }
 
   // 菜单上下文里的租约：capture 时记下账号代次，点击时用实时代次比对（规格 9）。
   // 过期就拒绝提交——不能把「A 账号菜单里选的歌」写进 B 账号的列表。
@@ -749,12 +766,13 @@ function createLists({ capability, worker }) {
     async open() {
       try {
         const snapshot = await sync();
-        await session.ready();
+        await opened();
         await session.settled();
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
     // 刷新：重取快照并记录宿主自己播到哪首。不改变当前列表与浏览列表。
+    // 这里**不**重跑初始化：ready() 会重新打开账号文档，把刚刚记录下的当前曲覆盖回旧值。
     async refresh() {
       try {
         const snapshot = await sync();

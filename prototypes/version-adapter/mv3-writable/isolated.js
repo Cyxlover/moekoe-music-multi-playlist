@@ -268,6 +268,16 @@
     ui = api.createLists({ capability, worker });
     let opened = await ui.open();
     while (opened.ok !== true && !closed) {
+      // 只有「还没登录」值得等。存储读不出来（数据损坏、版本未知）是永久失败：
+      // 继续轮询既不会好，也会让用户以为「列表是空的」——必须停下来并说明原因（验收 11）。
+      if (opened.kind !== 'signed-out') {
+        delete box.dataset.waiting;
+        box.dataset.failed = typeof opened.kind === 'string' ? opened.kind : 'unavailable';
+        box.dataset.ready = JSON.stringify(opened);
+        mount();
+        output.textContent = '列表读取失败：' + String(opened.error ?? '未知原因');
+        return;
+      }
       box.dataset.waiting = JSON.stringify(opened);
       await delay(POLL_MS);
       if (closed) return;
