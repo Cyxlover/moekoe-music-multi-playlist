@@ -188,6 +188,13 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 
 ## 3. 十条验收 → 测试 → 结果
 
+全份入口 `npm run test:all`（`--test-concurrency=1`，12 个文件，含真实 Electron 场景）实测：
+**tests 200 / pass 187 / fail 0 / skipped 13 / duration 168328 ms**。上一票基线 172 项（159 pass / 13 skip），
+本票**新增 28 项**：16 项 `test/local-cloud-sources.test.mjs`、3 项 `test/isolated-panel.test.mjs`、
+7 项 `test/isolated-lists.test.mjs`、2 项真实 Electron 场景（`lists-sources`、`lists-cloud-account`）。
+13 项 skip 全是 `retiredPending`（已取消的待播仲裁套件）与本票无关。
+生成物同步：重跑 `build-main.mjs` / `build-isolated.mjs` / `build-worker.mjs` 后 `git status` 无变化。
+
 | # | 验收要求 | 测试（可执行证据） | 结果 |
 | --- | --- | --- | --- |
 | 1 | 本地/云盘通过已确认的首次接入与原生播放操作同步到当前列表；不新增两类页面的右键菜单或专用入口 | `isolated-lists`：`a mixed host queue keeps each song own source and stores nothing but its identity`；Electron `lists-sources`（真实宿主队列 + 真能力层）；菜单仍只在 `menu-lists.mjs` 的在线项，未新增本地/云盘入口 | 通过（真实组件 + 合成队列行） |
