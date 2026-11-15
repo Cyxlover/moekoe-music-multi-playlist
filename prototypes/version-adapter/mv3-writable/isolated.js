@@ -22,18 +22,78 @@
   const api = globalThis.__moekoeLists;
   if (!api || typeof api.createLists !== 'function') return;
 
+  // 外观全部在 panel.css（manifest 的 isolated content_script 以 "css": ["panel.css"] 注入，
+  // 不受宿主页面 CSP 的 script-src 限制）。这里只给节点贴类名，并把宿主的主色读成一个自定义属性；
+  // 除了这一个属性之外，本文件不写任何内联样式 —— 内联样式既绕不过 CSP 的讨论，也让布局无法集中维护。
+  //
+  // 子节点顺序是既有契约，不能重排：#10 之后的 mv3 场景按
+  // `[data-moekoe-writable] > div`[0]/[1] 取列表行与歌曲行，vm 测试按 children[2]/[3] 取。
+  // 新增的收起按钮与入口把手一律追加在末尾。
   const box = document.createElement('aside');
+  box.className = 'moekoe-panel';
   box.dataset.moekoeWritable = '';
-  const label = document.createElement('span'); label.textContent = '列表';
+  box.dataset.collapsed = 'false';
+  const label = document.createElement('span');
+  label.className = 'moekoe-panel__title';
+  label.textContent = '列表';
   const hint = document.createElement('p');
+  hint.className = 'moekoe-panel__hint';
   const rows = document.createElement('div');
+  rows.className = 'moekoe-panel__lists';
   const songs = document.createElement('div');
+  songs.className = 'moekoe-panel__songs';
   const nameInput = document.createElement('input');
+  nameInput.className = 'moekoe-panel__input';
   nameInput.placeholder = '新名称';
-  const renameButton = document.createElement('button'); renameButton.textContent = '重命名当前浏览的列表';
-  const refreshButton = document.createElement('button'); refreshButton.textContent = '刷新';
+  const renameButton = document.createElement('button');
+  renameButton.className = 'moekoe-panel__rename';
+  renameButton.type = 'button';
+  renameButton.textContent = '重命名当前浏览的列表';
+  const refreshButton = document.createElement('button');
+  refreshButton.className = 'moekoe-panel__refresh';
+  refreshButton.type = 'button';
+  refreshButton.textContent = '刷新';
   const output = document.createElement('output');
-  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output);
+  output.className = 'moekoe-panel__output';
+  const collapseButton = document.createElement('button');
+  collapseButton.className = 'moekoe-panel__collapse';
+  collapseButton.type = 'button';
+  collapseButton.textContent = '收起';
+  const handle = document.createElement('button');
+  handle.className = 'moekoe-panel__handle';
+  handle.type = 'button';
+  handle.textContent = '播放列表';
+  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output, collapseButton, handle);
+
+  // 收起/展开：只切 data-collapsed，全部显隐由 panel.css 决定。收起后留下的就是 handle 那个按钮。
+  const setCollapsed = collapsed => { box.dataset.collapsed = collapsed ? 'true' : 'false'; };
+  collapseButton.addEventListener('click', () => setCollapsed(true));
+  handle.addEventListener('click', () => setCollapsed(false));
+
+  // 主色：优先从宿主根元素的 CSS 变量继承（不同版本的宿主用的是不同的变量名，用户还能自选主题色，
+  // 所以本插件不写死任何颜色）。读不到、读到的不是颜色、或者根本没有 documentElement 时什么都设，
+  // 让 panel.css 的 var(--moekoe-panel-accent, <中性色>) 走降级路径。
+  const ACCENT_VARIABLES = ['--el-color-primary', '--moekoe-theme-color', '--theme-color', '--primary-color'];
+  const COLOR_LIKE = /^(?:#[0-9a-f]{3,8}|rgba?\([^()]*\)|hsla?\([^()]*\)|[a-z]{3,20})$/i;
+  const inheritAccent = () => {
+    try {
+      const root = document.documentElement;
+      if (!root || typeof getComputedStyle !== 'function') return;
+      const styles = getComputedStyle(root);
+      if (!styles || typeof styles.getPropertyValue !== 'function') return;
+      for (const name of ACCENT_VARIABLES) {
+        const value = String(styles.getPropertyValue(name) || '').trim();
+        if (value && COLOR_LIKE.test(value)) {
+          box.style.setProperty('--moekoe-panel-accent', value);
+          return;
+        }
+      }
+    } catch {
+      // 读宿主样式失败不是错误：面板用 panel.css 里的中性色照样可读。
+    }
+  };
+  inheritAccent();
+
   // 面板不在这里挂载：未登录时列表功能不启用，页面上不该出现列表（规格 7）。
   // 只有确认宿主已经登录，才把它挂上（见下面的 start 与 mount）。
   let mounted = false;

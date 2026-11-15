@@ -378,6 +378,63 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       // Worker 只校验扩展 ID，不靠 sender.url：file:// 下无需按 URL 放行。
       assert.equal(file.installed.guards['worker.js'].senderUrl, 0, JSON.stringify(file.installed.guards['worker.js']));
       assert.equal(result.blockedRequests, 0);
+      // ---- 面板浮层（#13）：真实 Chromium + 真实 1.7.2 dist 里的布局证据 ----
+      // 这里能测的原因：宿主 extensionManager.js 用 loadExtension() 装扩展，样式表由 Chromium
+      // 按 manifest 的 content_scripts[].css 注入，所以 getComputedStyle 拿到的是注入后的结果。
+      // 注意这仍然不是真实客户端：复制运行时 + app.asar 同形的 file 夹具。
+      const layout = file.layout;
+      const layoutDump = JSON.stringify(layout);
+      assert.ok(layout, '面板没有布局观测值：' + dump);
+      // 硬要求 7：样式表确实生效了，而且不是页面自己插的。
+      // 注意：不能拿 document.styleSheets 列举当证据 —— 内容脚本注入的样式表不在页面 CSSOM 里可见
+      // （探针里 sheets 实测是空数组，见 dump）。真正的证据是 getComputedStyle 读到了只有 panel.css
+      // 才写的那批声明（fixed / 12px 圆角 / grid 排布 / 2147483000 层），页面对 [data-moekoe-writable]
+      // 一条规则都没有（#10 §7.1 实测 []）。
+      assert.equal(layout.styles.position, 'fixed', layoutDump);
+      assert.equal(layout.styles.display, 'grid', 'panel.css 的 grid 排布没生效：' + layoutDump);
+      assert.ok(Number.parseFloat(layout.styles['z-index']) >= 1000, layoutDump);
+      assert.equal(layout.parent, 'BODY', '面板的 DOM 位置不该变：' + layoutDump);
+      assert.equal(layout.viewport.scrollY, 0, '页面被滚动了，可见性就不作数：' + layoutDump);
+      // 硬要求 1：脱离文档流。fixed 元素不贡献文档高度，所以隐藏它前后 scrollHeight 不变。
+      assert.equal(layout.scroll.withoutPanel, layout.scroll.withPanel, '面板参与了文档流：装上它把 body.scrollHeight 从 ' + layout.scroll.withPanel + ' 变成 ' + layout.scroll.withoutPanel);
+      assert.equal(layout.scroll.restored, layout.scroll.withPanel, '隐藏再恢复没有回到原状：' + layoutDump);
+      // 硬要求 2：第一屏可见。不做任何滚动，面板整个落在视口里，并且那一点上最上层的不是别人。
+      assert.ok(layout.rect.top >= 0, '面板顶边在视口上方：' + layoutDump);
+      assert.ok(layout.rect.bottom <= layout.viewport.innerHeight + 1, '面板底边超出视口：' + layoutDump);
+      assert.ok(layout.rect.width > 200, '面板宽度不像个面板：' + layoutDump);
+      assert.equal(layout.hit.inside, true, '面板中心点被别的元素盖住：' + layoutDump);
+      // 硬要求 6：避开底部播放控制条（底边留 96px）与顶栏（顶边在页面内容之下但仍在视口内）。
+      assert.ok(layout.viewport.innerHeight - layout.rect.bottom >= 88, '面板底边离视口底部太近，会压住播放控制条：' + layoutDump);
+      // 硬要求 4：真的画出来了，而且主色不是写死的粉色。
+      assert.notEqual(layout.styles.backgroundColor, 'rgba(0, 0, 0, 0)', '面板背景是透明的：' + layoutDump);
+      // 边框宽度是设备像素比折算后的值（夹具里 1px 量到 0.8px），所以只判有边框且是实线。
+      assert.equal(layout.styles['border-top-style'], 'solid', '面板没有边框：' + layoutDump);
+      assert.ok(Number.parseFloat(layout.styles['border-top-width']) > 0, '面板边框宽度是 0：' + layoutDump);
+      assert.ok(Number.parseFloat(layout.styles['border-radius']) >= 6, '面板没有圆角：' + layoutDump);
+      const fontSizePx = Number.parseFloat(layout.styles['font-size']);
+      assert.ok(fontSizePx > 0 && fontSizePx < 20, '字号不对：' + layoutDump);
+      assert.ok(Number.parseFloat(layout.styles['padding-left']) >= 6, '面板没有内边距：' + layoutDump);
+      assert.ok(layout.styles['box-shadow'] && layout.styles['box-shadow'] !== 'none', '面板没有阴影，浮不起来：' + layoutDump);
+      assert.ok(!/rgb\(255,\s*192,\s*203\)|pink/i.test(layoutDump), '面板用了硬编码的粉色：' + layoutDump);
+      // 硬要求 5：自身上限高度 + 歌曲区独立滚动。491 首塞进去，面板高度被 max-height 封住，不长成 12166px。
+      assert.equal(layout.songs.overflowY, 'auto', layoutDump);
+      assert.ok(layout.songs.maxHeightPx > 0 && layout.songs.maxHeightPx <= 640, '歌曲区没有高度上限：' + layoutDump);
+      assert.equal(layout.filler.count, 491, layoutDump);
+      assert.ok(layout.filler.songsScrollHeight > layout.filler.songsClientHeight, '491 首没有撑出滚动条：' + layoutDump);
+      assert.ok(layout.filler.songsScrollHeight > 491 * 20, '491 行没有真的排出来（scrollHeight 太小）：' + layoutDump);
+      const capPx = Number.parseFloat(layout.styles['max-height']);
+      assert.ok(capPx > 0 && capPx <= 640, '面板自己没有高度上限：' + layoutDump);
+      assert.ok(layout.filler.rectHeight <= capPx + 1, '491 首时面板超过了自身 max-height：' + layout.filler.rectHeight + ' > ' + capPx);
+      assert.ok(layout.filler.heightDelta <= capPx, '面板高度随条数线性增长：' + layoutDump);
+      // 硬要求 3：能收起（只剩把手），能再展开。
+      assert.equal(layout.collapse.before, 'false', layoutDump);
+      assert.equal(layout.collapse.after, 'true', '点「收起」没有切到 data-collapsed="true"：' + layoutDump);
+      assert.equal(layout.collapse.handleVisible, true, '收起后看不到入口把手：' + layoutDump);
+      assert.ok(layout.collapse.collapsedRectHeight < layout.rect.height, '收起后面板没变小：' + layoutDump);
+      assert.equal(layout.collapse.handleHit, true, '收起后的把手被别的元素盖住：' + layoutDump);
+      assert.deepEqual(layout.collapse.hiddenSiblings, [], '收起后还有别的东西露在外面：' + layoutDump);
+      assert.equal(layout.collapse.restored, 'false', '点把手没有展开回来：' + layoutDump);
+      assert.ok(Math.abs(layout.collapse.expandedRectHeight - layout.rect.height) <= 1, '展开后的高度和收起前不一致：' + layoutDump);
       return;
     }
     if (writable) {

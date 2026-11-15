@@ -221,6 +221,87 @@ app.whenReady().then(async () => {
       fingerprint.mismatch = await capability('snapshot', {});
     } finally { fs.writeFileSync(asset, original); }
     fingerprint.restored = await capability('snapshot', {});
+    // 面板浮层（#13）的布局观测。这一段跑在 MAIN 世界，但 DOM 是两个世界共享的，
+    // 而样式表是 Chromium 按 manifest 的 content_scripts[].css 注入的 —— 所以 getComputedStyle
+    // 拿到的是真正生效的样式，不是我们自己的断言。仍然不是真实客户端：复制运行时 + app.asar 同形的 file 夹具。
+    const layout = await run(`(() => {
+      const panel = ${badge};
+      const pick = (styles, names) => { const out = {}; for (const name of names) out[name] = styles.getPropertyValue(name); return out; };
+      const box = node => { if (!node) return null; const rect = node.getBoundingClientRect(); return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width), height: Math.round(rect.height) }; };
+      const styles = getComputedStyle(panel);
+      const result = {
+        styles: pick(styles, ['position', 'z-index', 'border-top-width', 'border-top-style', 'border-radius', 'background-color', 'color', 'font-size', 'padding-left', 'box-shadow', 'max-height', 'width', 'right', 'bottom', 'display', 'grid-template-areas']),
+        rect: box(panel),
+        parent: panel.parentElement ? panel.parentElement.tagName : null,
+        viewport: { innerWidth: window.innerWidth, innerHeight: window.innerHeight, scrollX: window.scrollX, scrollY: window.scrollY, bodyScrollHeight: document.body.scrollHeight, documentScrollHeight: document.documentElement.scrollHeight },
+        sheets: [],
+        hit: { inside: false, tag: null },
+        songs: {},
+        filler: { count: 0 },
+        collapse: {},
+        interactive: panel.querySelectorAll('button, input, select, [role="button"]').length
+      };
+      for (const sheet of Array.from(document.styleSheets)) {
+        let href = sheet.href;
+        let matched = 0;
+        try { for (const rule of Array.from(sheet.cssRules || [])) { if (rule.selectorText && rule.selectorText.indexOf('data-moekoe-writable') !== -1) matched += 1; } } catch (error) { matched = -1; }
+        if (matched !== 0) result.sheets.push({ href, matched });
+      }
+      const center = panel.getBoundingClientRect();
+      const top = document.elementFromPoint(Math.round(center.left + center.width / 2), Math.round(center.top + center.height / 2));
+      result.hit = { inside: Boolean(top && panel.contains(top)), tag: top ? top.tagName.toLowerCase() : null, text: top ? String(top.textContent || '').slice(0, 24) : null };
+      // 硬要求 1：fixed 不参与文档流 —— 隐藏它前后 body.scrollHeight 必须一样。
+      const previous = panel.style.display;
+      panel.style.display = 'none';
+      result.scroll = { withPanel: result.viewport.bodyScrollHeight, withoutPanel: document.body.scrollHeight };
+      panel.style.display = previous;
+      result.scroll.restored = document.body.scrollHeight;
+      const songs = panel.querySelector('.moekoe-panel__songs');
+      if (songs) {
+        const songsStyles = getComputedStyle(songs);
+        result.songs = { overflowY: songsStyles.getPropertyValue('overflow-y'), maxHeightPx: Number.parseFloat(songsStyles.getPropertyValue('max-height')) || 0, clientHeight: songs.clientHeight, scrollHeight: songs.scrollHeight, rect: box(songs) };
+        const rectBefore = box(panel);
+        // 直接往歌曲容器里塞 491 行，形状与 paint() 一致（每行一个 div），不是套一个大 div ——
+        // 套一层会被 flex 收缩掉，量出来的 scrollHeight 就不作数了。
+        const rows = [];
+        for (let index = 0; index < 491; index += 1) {
+          const row = document.createElement('div');
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = '• 压测歌曲 ' + index;
+          row.appendChild(button);
+          songs.appendChild(row);
+          rows.push(row);
+        }
+        const filled = box(panel);
+        result.filler = { count: rows.length, rectHeight: filled.height, heightDelta: filled.height - rectBefore.height, songsClientHeight: songs.clientHeight, songsScrollHeight: songs.scrollHeight };
+        for (const row of rows) songs.removeChild(row);
+      }
+      // 硬要求 3：收起后只剩把手，再点回来。
+      const collapseButton = panel.querySelector('.moekoe-panel__collapse');
+      const handle = panel.querySelector('.moekoe-panel__handle');
+      result.collapse = { before: panel.dataset.collapsed, hasCollapseButton: Boolean(collapseButton), hasHandle: Boolean(handle), interactive: result.interactive };
+      const handleBox = () => box(handle);
+      if (collapseButton && handle) {
+        collapseButton.click();
+        result.collapse.after = panel.dataset.collapsed;
+        const collapsedRect = box(panel);
+        result.collapse.collapsedRectHeight = collapsedRect ? collapsedRect.height : null;
+        const handleRect = handleBox();
+        result.collapse.handleVisible = Boolean(handleRect && handleRect.width > 0 && handleRect.height > 0 && getComputedStyle(handle).display !== 'none');
+        result.collapse.handleRect = handleRect;
+        if (handleRect) {
+          const onHandle = document.elementFromPoint(Math.round(handleRect.left + handleRect.width / 2), Math.round(handleRect.top + handleRect.height / 2));
+          result.collapse.handleHit = Boolean(onHandle && handle.contains(onHandle));
+        }
+        result.collapse.hiddenSiblings = Array.from(panel.children).filter(child => !child.classList.contains('moekoe-panel__handle') && getComputedStyle(child).display !== 'none').map(child => child.className || child.tagName);
+        handle.click();
+        result.collapse.restored = panel.dataset.collapsed;
+        const expanded = box(panel);
+        result.collapse.expandedRectHeight = expanded ? expanded.height : null;
+      }
+      return result;
+    })()`);
     // 从装好的目录读产品文件：匹配模式、守卫里是否还留着测试钩子、Worker 是否靠 sender.url。
     const installedRoot = path.join(profile, 'extensions');
     const installed = fs.readdirSync(installedRoot).map(name => path.join(installedRoot, name)).find(item => fs.existsSync(path.join(item, 'capability-main.js')));
@@ -232,6 +313,7 @@ app.whenReady().then(async () => {
     process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
       file: {
         ...base, view, probe, capability: capabilityTrace, fingerprint,
+        layout,
         time: { afterPlay: timeAfterPlay, later: timeLater, mediaStarted: mediaStarted.length },
         installed: { matches: manifest.content_scripts.map(entry => entry.matches), guards }
       },
