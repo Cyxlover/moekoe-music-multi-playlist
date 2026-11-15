@@ -35,7 +35,7 @@
 %APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\
 ```
 
-（Windows 即上面的路径；其他平台是 MoeKoe Music 的 userData 目录下 `extensions/`。）目录里必须**直接**是 `manifest.json` 和四个脚本，不要再套一层。
+（Windows 即上面的路径；其他平台是 MoeKoe Music 的 userData 目录下 `extensions/`。）目录里必须**直接**是 `manifest.json`、样式表 `panel.css` 和四个脚本，不要再套一层。
 
 **装完要刷新页面或重启客户端**，内容脚本才会重新注入；禁用/替换后同样。
 
@@ -105,8 +105,22 @@ npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-mul
 | `data-waiting` | 等待登录/等待账号数据时的中间状态 |
 | `data-probe` | Worker 存活探测结果 |
 | `data-menu` | 右键子菜单的注入状态 |
+| `data-collapsed` | `"false"` 是展开态（默认），`"true"` 是收起态（界面上只剩入口把手）。点面板右上角的「收起」变 `"true"`，点把手上的「播放列表」回到 `"false"` |
 
 查看方式：DevTools → Elements 选中这个 `aside` 看属性，或在 Console 里执行 `document.querySelector('[data-moekoe-writable]').dataset`。
+
+**样式与布局**：外观全部来自 `panel.css`，由 `manifest.json` 的 isolated content_script 以 `"css": ["panel.css"]` 声明注入（浏览器按扩展注入，不受宿主页面 CSP 的 `script-src 'self'` 限制）。所以面板自己不插 `<style>`，`isolated.js` 里唯一的内联样式是把宿主主色读成自定义属性 `--moekoe-panel-accent` 那一行；读不到就用 `panel.css` 里的中性色。
+
+`aside` 上的类名分两类，都只是样式的把手，不参与逻辑：面板本体是 `.moekoe-panel`，子节点是 `.moekoe-panel__title` / `__hint` / `__lists` / `__songs` / `__input` / `__rename` / `__refresh` / `__output` / `__collapse` / `__handle`。子节点顺序是契约（`mv3` 场景按 `[data-moekoe-writable] > div` 取列表行与歌曲行），收起按钮与把手排在最后。
+
+面板是 `position: fixed` 的右下角浮层（底边留 96px 让开播放控制条），自身 `max-height: min(70vh, 640px)`，歌曲区 `overflow-y: auto` 独立滚动，所以歌多歌少面板高度同量级。在 Console 里可以这样自查：
+
+```js
+const el = document.querySelector('[data-moekoe-writable]');
+({ position: getComputedStyle(el).position, rect: el.getBoundingClientRect(), scrollHeight: document.body.scrollHeight });
+```
+
+`position` 应当是 `fixed`，`rect.bottom` 应当小于 `innerHeight`，`scrollHeight` 应当等于原生页面（面板不参与文档流）。
 
 页面既不是 `127.0.0.1` 也不是那条 `file://` 主窗口路径时，插件直接返回，不做任何事——所以「没反应」先确认你装的是哪个客户端构建。
 
@@ -133,6 +147,9 @@ npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-mul
 - 宿主在途的云盘请求在切账号后**仍会开播**，插件无权取消它；插件只能保证不把旧账号的结果写进新账号、不顶掉新账号的记录。
 - 宿主原生「下一首播放」仍可能建立宿主内部的待播状态。这是宿主自己的队列，插件不接管、不清理，也不为它预设重载。
 - 本包没有在真实客户端安装验证过；仓库里也不提交 ZIP 二进制。
+- **面板在真实客户端里的位置、可见性与配色（未验证）**：#10 记录了不可见、无样式的现场，本版按浮层重做了结构与样式表，但「第一屏就能看到、不遮挡底栏、收起展开手感」只能由真实客户端证明。隔离测试只证明 DOM 结构、`panel.css` 的内容与打包，不证明渲染结果。
+- **宿主是否真的注入 `content_scripts[].css`（未验证，属源码确认 + 机制推断）**：宿主 `app.asar` 的 `electron/extensions/extensionManager.js` 第 49–50 行只调用 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`，自己不解析 `content_scripts`（`electron/extensions/utils.js` 的 `parsePermissions` 只读 `permissions`/`moekoe_permissions`）。因此 `panel.css` 的注入完全交给 Electron/Chromium 的扩展加载器，按 Chromium 对 MV3 声明式内容样式的既有行为应当与脚本一起注入——这是机制推断，没有在本机客户端里跑过一次 `getComputedStyle`。
+- 真机上若 `panel.css` 没有生效，现象会是「面板出现在右下角但没有边框/背景」（结构在、样式缺），排查顺序：插件目录里是否真的有 `panel.css`（少一个文件管理器也会照装不误）→ 装完是否刷新过页面 → DevTools 里 `document.styleSheets` 有没有来自 `chrome-extension://` 的那张表。
 
 ## 8. 测试
 
@@ -143,14 +160,15 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 
 | 命令 | 覆盖 | 实测 |
 | --- | --- | --- |
-| `npm test` | 12 个纯 Node 文件 | 188 项，188 pass / 0 fail / 0 skip |
-| `npm run test:all` | 14 个文件（含 `mv3-session`、`prepare-runtime`） | 251 项，238 pass / 0 fail / 13 skip，exit 0（约 173 s） |
+| `npm test` | 13 个纯 Node 文件 | 196 项，196 pass / 0 fail / 0 skip |
+| `npm run test:all` | 15 个文件（含 `mv3-session`、`prepare-runtime`） | 259 项，246 pass / 0 fail / 13 skip，exit 0（约 173 s） |
 | `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集，需要 Electron |
 
 - `test:all` 是**人工维护的显式文件名清单**（`package.json` 里逐个列出）。新增测试文件必须手工加进去，否则不会被跑到。
 - `test:all` 带 `--test-concurrency=1` 逐个文件串行跑：几个 Electron 场景共用同一份复制运行时，并行会互相干扰。
 - `mv3-session` 与 `prepare-runtime` 需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量会**明确失败并说明原因**，不会静默跳过。
-- 打包相关的测试在 `test/package.test.mjs`（34 项）：正常包通过、四种坏包各报错、两次构建字节一致、ZIP 内字节等于 git blob 的 LF 字节、生成物与源码重新生成一致。
+- 打包相关的测试在 `test/package.test.mjs`（35 项）：正常包通过、四种坏包各报错、两次构建字节一致、ZIP 内字节等于 git blob 的 LF 字节、生成物与源码重新生成一致、包内条目从五个变六个（`panel.css`）。
+- 面板样式与收起行为在 `test/panel-style.test.mjs`（7 项）：manifest 的 `css` 声明、`panel.css` 的定位与封顶、配色不写死粉色、类名与 `data-collapsed` 收放、491 首时的滚动容器、六条目打包与 git blob 字节、以及「面板自己不插 `<style>`」。
 - 13 项 skip 全部来自 `test/mv3-session.test.mjs` 的 `retiredPending` 场景（插件待播已取消，场景保留为历史记录），不是被跳过的失败。
 
 ## 9. 生成物与打包
@@ -162,13 +180,15 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 | `worker.js` | `node build-worker.mjs` ← `../list-store.mjs` + `worker-bridge.txt` |
 | `lists-bundle.js` | `node build-isolated.mjs` ← `../adapter.mjs`、`../list-store.mjs`、`../isolated-lists.mjs`、`../menu-lists.mjs` |
 | `capability-main.js` | `node build-main.mjs` ← `../adapter.mjs` + `capability-bridge.txt` |
-| `manifest.json`、`isolated.js` | 手写源文件，不是生成物 |
+| `manifest.json`、`isolated.js`、`panel.css` | 手写源文件，不是生成物 |
+
+`panel.css` 虽然不进任何 build，但它是**运行时文件**：由 `manifest.json` 的 isolated 条目用 `"css": ["panel.css"]` 声明注入，所以必须在包内，也必须跟 `isolated.js` 的类名同步改。
 
 改了对应源文件就要在 `mv3-writable/` 里重跑那条 build。**不变量：生成物必须逐字节等于用当前源码重新生成的结果。**
 
 判定生成物是否新鲜用 `git hash-object`，**不要用磁盘 SHA-256**：本仓库 `core.autocrlf=true`，工作树里的 CRLF 与 blob 里的 LF 字节不同，磁盘哈希会对不上。
 
-打包只放五个文件：`manifest.json`、`worker.js`、`lists-bundle.js`、`isolated.js`、`capability-main.js`，统一放在顶层目录 `moekoe-multi-playlist/` 下（恰好一层，`manifest.json` 直接在里面——宿主只认 `parts.length === 2` 且文件名是 `manifest.json`）。`build-*.mjs`、`*-bridge.txt`、`test/`、`docs/` 一律不进包。
+打包只放六个文件：`manifest.json`、`panel.css`、`worker.js`、`lists-bundle.js`、`isolated.js`、`capability-main.js`，统一放在顶层目录 `moekoe-multi-playlist/` 下（恰好一层，`manifest.json` 直接在里面——宿主只认 `parts.length === 2` 且文件名是 `manifest.json`）。`build-*.mjs`、`*-bridge.txt`、`test/`、`docs/` 一律不进包。条目清单在 `verify-package.mjs` 的 `PACKAGE_ENTRIES`，`build-package.mjs` 会拿它和 manifest 里声明的资源对账，少一个或多一个都会在构建前就报错。
 
 `build-package.mjs` 手写 ZIP 结构（固定时间戳、条目按名字排序、`deflateRawSync` level 9），并在读源文件时把 CRLF 归一化成 LF，所以 ZIP 内的字节就是 git blob 的字节，**每次构建的 SHA-256 相同**，证据可复核。写完盘前会先用 `verify-package.mjs` 自检。
 
