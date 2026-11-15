@@ -156,3 +156,21 @@ test('a list name is bounded and never blank', () => {
   assert.throws(() => renameList(lists, 9, 'x'), /编号/);
   assert.equal(lists[1].name, '通勤');
 });
+
+// LIMITS.items 是本实现自定的容量保护。钉死它的行为：满了就整份拒绝，
+// 绝不静默截断——截断会让用户以为歌存进去了，实际丢了。
+test('a list longer than the item limit is refused whole and never truncated', () => {
+  const items = [];
+  for (let index = 0; index < LIMITS.items; index += 1) addItem(items, item(`S${index}`));
+  assert.equal(items.length, LIMITS.items);
+  assert.equal(accountShape({ ...emptyAccount(), lists: [{ name: '满', items }, ...emptyLists().slice(1)] }).lists[0].items.length, LIMITS.items);
+
+  const overflow = addItem(items, item('ONE_TOO_MANY'));
+  assert.deepEqual(overflow, { length: LIMITS.items + 1, added: true }, '内存里照常追加，不做静默丢弃');
+  assert.equal(items.length, LIMITS.items + 1, '这里再确认一次：没有被截断');
+  assert.equal(
+    accountShape({ ...emptyAccount(), lists: [{ name: '满', items }, ...emptyLists().slice(1)] }),
+    null,
+    '超限必须整份拒绝，由 Worker 拒绝写入'
+  );
+});

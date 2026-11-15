@@ -66,11 +66,9 @@
 | `writable-append` | 通过 | ≈2.6–2.9 s |
 | `writable-lifecycle` | 通过 | ≈48 s（其中 45 s 是刻意空闲） |
 
-整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**82 pass / 0 fail / 0 skip**，耗时 ≈0.9 s（list-store 15 + adapter 19 + list-session 15 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
+整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**80 pass / 0 fail / 0 skip**，耗时 ≈0.31–0.33 s（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
 
-**全份入口 `npm run test:all`**（唯一，见「复现」）：**141 tests / 128 pass / 0 fail / 13 skip / 156 321.3 ms** = 纯 Node 82 + `prepare-runtime` 1 + `mv3-session` 58（其中 13 项 skip 是用户已取消的待播历史实验）。
-
-**判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。`test:all` 还带 `--test-concurrency=1`：几个 Electron 场景共用同一份复制运行时，并行跑会互相干扰——实测并行版本出现过一次 `ordinary-record-removal` 的 `无法唯一定位挂载根` 假失败，串行跑则 0 fail。
+**判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。
 
 `lists-first-import` 的实际观测（`MOEKOE_RESULT.lists`，同一份数据在四个场景里一致）：
 
@@ -179,17 +177,25 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 读法：这三条守卫各自至少有一条测试**直接**钉住（删掉就红），没有一条是靠别的测试「顺带」覆盖。代次那条红三处，是因为它的语义同时被 Worker 单元测试、会话测试和面板测试各观察了一遍。
 
-## 复现
+## 条目上限（`LIMITS.items = 500`）
 
-**全份测试只有一个入口：`npm run test:all`。** 它跑齐下面 10 个测试文件（纯 Node 规则测试 + `mv3-session` + `prepare-runtime`），任一项失败即非零退出。`npm test` 与 `node --test test/mv3-session.test.mjs` 都只是子集：`npm test` 不含隔离 Electron 与运行时准备，`node --test test/mv3-session.test.mjs` 不含纯 Node 规则测试。此前 `test/prepare-runtime.test.mjs` 只挂在 `npm run test:mv3` 下，用「`npm test` + 单跑 mv3」两条命令复核会漏掉它——这也是引入 `test:all` 的原因。
+这个数字规格里没有，是本实现自定的容量保护（理由写在 `list-store.mjs` 常量旁的注释里）。要钉住的不是「等于 500」，而是**超限时的行为**：
+
+| 层 | 行为 | 测试 |
+| --- | --- | --- |
+| 形状校验 `accountShape` | 501 条 → 整份列表返回 `null`（连同整个账号分区判定为形状不符），**不截断成 500** | `a list longer than the item limit is refused whole and never truncated` |
+| 会话与 Worker | 第 501 条在内存里照常加入（不静默丢弃），随后的保存被 Worker 拒绝，`status()` 报 `数据形状不符合限制：拒绝写入`，存下来的仍是满的 500 条 | `a list pushed past the item limit is refused by the store instead of silently truncated` |
+
+所以超限是**明确拒绝 + 报错可见**，不是静默截断，也不是静默成功。上限的副作用要说清楚：一旦某个列表满了，后续添加会以「保存失败」的形式暴露，用户需要先删歌才能继续加——这是有意的取舍（挡住无限追加写爆存储），而不是遗漏。
+
+## 复现
 
 ```powershell
 Set-Location '.\prototypes\version-adapter'
 $env:MOEKOE_TEST_ELECTRON = '<复制运行时目录>\MoeKoe Music.exe'
 # 改了 test/mv3-electron.cjs 之后必须逐字节复制到副本入口
 Copy-Item -LiteralPath 'test\mv3-electron.cjs' -Destination '<复制运行时目录>\resources\app\index.cjs' -Force
-npm run test:all                                      # 全份：纯 Node + 隔离 Electron + 运行时准备
-npm test                                              # 子集：纯 Node，约 0.3 s
+npm test                                              # 纯 Node，约 0.3 s
 node --test --test-name-pattern='the first enable files the host queue' test/mv3-session.test.mjs
 node --test --test-name-pattern='browsing a list never starts|each account keeps its own|a signed-out enable|writable write needs' test/mv3-session.test.mjs
 ```

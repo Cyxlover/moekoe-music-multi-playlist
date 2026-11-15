@@ -4,6 +4,12 @@
 // 共用这一份定义，所以格式版本号只有一处。
 export const SCHEMA_VERSION = 1;
 export const LIST_COUNT = 5;
+// items: 500 是本实现自定的容量保护，规格里没有这个数字。
+// 依据：宿主队列的实际规模是几十到几百首；上限取 500 后，五个列表满载 = 2500 条/账号，
+// 按单条最坏约 900 B（name 200 字符全为三字节字符 + id/hash 各 128 + 字段名）估算约 2 MB/账号，
+// 给多账号留出余量，同时挡住「无限追加把存储写爆」这一条失败路径。
+// 超限不是截断：listShape 对 items.length > LIMITS.items 直接返回 null，
+// 整份账号数据被判定为形状不符，Worker 拒绝写入并回报错误（见 test/list-store.test.mjs）。
 export const LIMITS = Object.freeze({ items: 500, name: 200, id: 128, hash: 128, account: 64 });
 export const SOURCES = Object.freeze(['online', 'local', 'cloud']);
 export const DEFAULT_NAMES = Object.freeze(['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
