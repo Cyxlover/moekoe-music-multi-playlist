@@ -7,7 +7,13 @@
 // Worker 才有存储权。
 (() => {
   'use strict';
-  if (location.hostname !== '127.0.0.1' || document.querySelector('[data-moekoe-writable]')) return;
+  if (location.hostname !== '127.0.0.1') return;
+  // 重复注入守卫：面板要等确认登录才进 DOM，所以「DOM 里查不到面板」在登录前根本不能证明没注入过。
+  // 只靠 DOM 查重时，同页第二份注入会造出第二个面板、第二份 message 监听和第二个 MutationObserver
+  // （验收 6）。这里在隔离世界自己的全局上打标记：注入一开始就占位，卸载时再让出来。
+  const PANEL_MARK = '__moekoeWritablePanelInjected';
+  if (globalThis[PANEL_MARK] === true || document.querySelector('[data-moekoe-writable]')) return;
+  globalThis[PANEL_MARK] = true;
   const api = globalThis.__moekoeLists;
   if (!api || typeof api.createLists !== 'function') return;
 
@@ -288,5 +294,7 @@
     pending.clear();
     try { await ui?.close(); } catch { /* 卸载清理失败不影响页面 */ }
     box.remove();
+    // 让出注入标记：同一页面若在 back/forward 缓存里被重新激活，新注入要能重新接管。
+    try { delete globalThis[PANEL_MARK]; } catch { globalThis[PANEL_MARK] = false; }
   }, { once: true });
 })();

@@ -380,3 +380,87 @@ test('signing out pauses playback once and never creates a visitor list set', as
   assert.equal(view(ui.box).error, '未登录');
   assert.deepEqual(ui.plays, []);
 });
+
+// ---- 本票（#6）：同一页面里的重复注入 ----
+
+// 同一隔离世界上下文里把 content script 跑两遍：模拟插件重载、宿主重复注入。
+// 这里只有真 Worker 与假 DOM，不拿普通网页当「真实扩展生命周期已通过」（见证据文档 §6）。
+async function injectTwice({ seed, signedOut = false } = {}) {
+  const key = 'moekoe-multi-playlist:lists';
+  const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
+  const workerListeners = [];
+  globalThis.chrome = {
+    runtime: {
+      id: 'moekoe-extension-id',
+      onMessage: { addListener: fn => workerListeners.push(fn) },
+      sendMessage: message => new Promise(resolve => { workerListeners[0](message, { id: 'moekoe-extension-id' }, resolve); })
+    },
+    storage: { local: {
+      get: async name => (name in store ? { [name]: structuredClone(store[name]) } : {}),
+      set: async value => { Object.assign(store, structuredClone(value)); }
+    } }
+  };
+  await import(`${WORKER}?v=${Math.random()}`);
+
+  const requests = [];
+  const messageListeners = [];
+  const body = { children: [], append(item) { body.children.push(item); } };
+  const document = {
+    querySelector: selector => (selector === '[data-moekoe-writable]'
+      ? body.children.find(item => 'moekoeWritable' in item.dataset) ?? null
+      : null),
+    querySelectorAll: () => [],
+    createElement: tag => node(tag),
+    body,
+    documentElement: node('html')
+  };
+  const window = {
+    addEventListener: (name, fn) => { if (name === 'message') messageListeners.push(fn); },
+    removeEventListener: (name, fn) => { const at = messageListeners.indexOf(fn); if (at >= 0) messageListeners.splice(at, 1); },
+    postMessage: message => requests.push(message)
+  };
+  let observers = 0;
+  let observing = 0;
+  class MutationObserver { constructor() { observers += 1; } observe() { observing += 1; } disconnect() {} }
+  const context = vm.createContext({
+    window, document, MutationObserver,
+    location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
+    chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
+    setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
+  });
+  const flush = async () => {
+    for (let i = 0; i < 12; i += 1) {
+      while (requests.length) {
+        const message = requests.shift();
+        const result = message.action === 'snapshot'
+          ? (signedOut
+            ? { ok: false, kind: 'signed-out', error: '未登录' }
+            : { ok: true, accountId: '900000001', queue: [{ hash: 'A', name: 'A' }], current: null, playing: false })
+          : { ok: true, accountId: '900000001', queue: [{ hash: 'A', name: 'A' }], current: null, playing: false };
+        for (const fn of [...messageListeners]) fn({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
+      }
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+  vm.runInContext(PANEL, context);
+  await flush();
+  vm.runInContext(PANEL, context);
+  await flush();
+  return { body, messageListeners, observers, observing, store };
+}
+
+test('injecting the content script twice into one page leaves exactly one panel, one message listener and one observer', async () => {
+  const page = await injectTwice();
+  assert.equal(page.body.children.length, 1, '同一页面只允许一个面板');
+  assert.equal(page.messageListeners.length, 1, '只允许一份 message 监听');
+  assert.equal(page.observers, 1, '只允许一个 MutationObserver');
+  assert.equal(page.observing, 1, '只允许 observe 一次');
+});
+
+test('a second injection that arrives while the first is still waiting for sign-in adds nothing', async () => {
+  const page = await injectTwice({ signedOut: true });
+  assert.equal(page.body.children.length, 0, '未登录时页面上不该出现面板');
+  assert.equal(page.messageListeners.length, 1, '等待登录期间也不许叠第二份监听');
+  assert.equal(page.observers, 1, '观察器只能由那一份注入创建一次');
+  assert.equal(page.observing, 0, '还没挂载就不该开始观察');
+});
