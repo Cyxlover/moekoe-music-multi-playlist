@@ -93,6 +93,16 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     const result = JSON.parse(line.slice('MOEKOE_RESULT '.length));
     // MOEKOE_DUMP_RESULT=1 prints the raw observation JSON, for evidence documents.
     if (process.env.MOEKOE_DUMP_RESULT) console.error(`[${scenario}] ${JSON.stringify(result)}`);
+    if (scenario === 'host-origin') {
+      // The host main window is loaded from http://localhost:8080 (isDev/devnet),
+      // https://app.testnet.music.moekoe.cn (testnet) or file:// inside app.asar (mainnet), so the
+      // prototype's http://127.0.0.1/* pattern is checked against a localhost origin here.
+      assert.equal(result.hostOrigin.pattern, 'http://127.0.0.1/*');
+      assert.equal(result.hostOrigin.injectedOnLocalhost, false);
+      assert.equal(result.hostOrigin.injectedOnLoopback, true);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
     if (scenario === 'file-original') {
       assert.equal(result.file.productionRoot, true);
       assert.equal(result.file.originalManifestInjected, false);
@@ -613,6 +623,7 @@ test('a narrowed file match reaches the isolated production-shaped page', { time
 test('the narrowed diagnostic reaches the unmodified asar file page with a synthetic preload', { timeout: 60000 }, () => sessionTest('asar-file'));
 test('the unmodified asar file diagnostic rejects a wrong expected fingerprint', { timeout: 60000 }, () => sessionTest('asar-mismatch'));
 test('removing and reloading the diagnostic extension cleans the refreshed ASAR page', { timeout: 60000 }, () => sessionTest('asar-extension-lifecycle'));
+test('the prototype match pattern is origin-string specific and does not cover the host localhost origin', { timeout: 90000 }, () => sessionTest('host-origin'));
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));

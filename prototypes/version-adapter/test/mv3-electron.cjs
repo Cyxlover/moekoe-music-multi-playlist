@@ -29,7 +29,7 @@ app.whenReady().then(async () => {
   fixture.webRequest.onBeforeRequest((details, callback) => {
     const url = new URL(details.url);
     const allowedFilePrefix = fileFixture ? pathToFileURL(path.resolve(fileFixture) + path.sep).href : '';
-    const allowed = url.protocol === 'chrome-extension:' || url.protocol === 'devtools:' || (allowedFilePrefix && details.url.startsWith(allowedFilePrefix)) || (url.protocol === 'blob:' && details.url.startsWith(`blob:http://127.0.0.1:${port}/`)) || (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === port);
+    const allowed = url.protocol === 'chrome-extension:' || url.protocol === 'devtools:' || (allowedFilePrefix && details.url.startsWith(allowedFilePrefix)) || (url.protocol === 'blob:' && details.url.startsWith(`blob:http://127.0.0.1:${port}/`)) || (url.protocol === 'http:' && url.port === port && (url.hostname === '127.0.0.1' || url.hostname === 'localhost'));
     if (!allowed) blockedRequests++;
     callback({ cancel: !allowed });
   });
@@ -75,6 +75,26 @@ app.whenReady().then(async () => {
   const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}` : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
+  if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
+    // The host loads its main window from http://localhost:8080 in dev/devnet, from
+    // https://app.testnet.music.moekoe.cn in testnet, and from file:// inside app.asar otherwise
+    // (electron/appServices.js:101-111). The prototype matches http://127.0.0.1/* only, so this
+    // asks the real extension host whether that pattern is origin-string specific.
+    await win.loadURL(`http://localhost:${port}/fixture/`);
+    await waitFor(() => run("Boolean(document.querySelector('#app')?.__vue_app__ && window.__prototypeSandbox?.synthetic)"));
+    await delay(900);
+    const injectedOnLocalhost = await run("Boolean(document.querySelector('[data-moekoe-mv3-diagnostic]'))");
+    await win.loadURL(`http://127.0.0.1:${port}/fixture/`);
+    await waitFor(() => run("Boolean(document.querySelector('#app')?.__vue_app__)"));
+    await delay(900);
+    const injectedOnLoopback = await run("Boolean(document.querySelector('[data-moekoe-mv3-diagnostic]'))");
+    process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+      hostOrigin: { injectedOnLocalhost, injectedOnLoopback, pattern: 'http://127.0.0.1/*', loadedName: loaded.name },
+      blockedRequests,
+      runtime: { electron: process.versions.electron, appPath: app.getAppPath() }
+    }) + '\n');
+    win.destroy(); app.quit(); return;
+  }
   if ((process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-')) {
     const call = (action, payload) => `new Promise(resolve => {
       const id = crypto.randomUUID();
