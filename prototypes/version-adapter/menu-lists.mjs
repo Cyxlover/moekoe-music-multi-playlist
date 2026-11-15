@@ -1,0 +1,201 @@
+// 在线歌曲右键菜单里的「添加到播放列表」子菜单。只做 DOM：拿宿主已经渲染出来的 .context-menu，
+// 在它的 <ul> 末尾加一项，右侧展开 5 个列表名。
+//
+// 为什么是 DOM 而不是改组件：宿主唯一的在线右键入口是 ContextMenu 组件 exposed 的 openContextMenu
+// （源码核对见 docs/validation/ticket-4-online-menu-and-lists.md），组件模板里没有插槽，
+// 而隔离世界与页面共享同一份 DOM。往真实菜单节点里加子节点，既不动宿主组件状态，也不必重写样式。
+// 子项从宿主自己的「添加到歌单」项克隆结构，所以图标、间距、明暗主题都跟宿主一致。
+export const ITEM_ATTR = 'data-moekoe-online-menu';
+export const ENTRY_ATTR = 'data-moekoe-list';
+export const HINT_ATTR = 'data-moekoe-menu-hint';
+export const CONFLICT_ATTR = 'data-moekoe-menu-conflict';
+export const ITEM_LABEL = '添加到播放列表';
+
+// 宿主自己那两项的文案（i18n `tian-jia-ge-dan` / `qing-xian-deng-lu`）：只用来挑一个可克隆的模板，
+// 不参与任何身份判断。找不到就退回菜单里的第一项。
+const HOST_LABELS = /添加到歌单|请先登录/;
+const SCOPE_PREFIX = 'data-v-';
+
+function scopeAttributes(node) {
+  if (!node || typeof node.attributes !== 'object') return [];
+  return [...node.attributes].filter(attr => attr.name.startsWith(SCOPE_PREFIX)).map(attr => [attr.name, attr.value]);
+}
+
+function copyScope(target, source) {
+  for (const [name, value] of scopeAttributes(source)) target.setAttribute(name, value);
+  return target;
+}
+
+function stripText(node) {
+  for (const child of [...node.childNodes]) if (child.nodeType === 3) child.remove();
+}
+
+// 克隆宿主项、换掉文案、去掉可能带上来的子菜单：保留图标与箭头，视觉一致由宿主样式表负责。
+export function buildItem(document, root, lists) {
+  const candidates = [...root.querySelectorAll('ul > li')];
+  const template = candidates.find(item => HOST_LABELS.test(item.textContent || '')) ?? candidates[0] ?? null;
+  const item = template ? template.cloneNode(true) : document.createElement('li');
+  syncAttributes(document, item, root, candidates);
+  for (const nested of [...item.querySelectorAll('ul')]) nested.remove();
+  // 文案要放回原来文字所在的位置（图标之后、箭头之前），所以先记下「文字后面那个节点」当参照，
+  // 再清掉文字节点。不能在清完之后拿被清掉的那个节点当参照——它已不是子节点，真实 DOM 会抛
+  // NotFoundError（先在 Electron 场景里踩到，随后把假 DOM 也改成照抛，避免同类错误再溜过去）。
+  const at = [...item.childNodes].findIndex(child => child.nodeType === 3);
+  const anchor = at >= 0 ? item.childNodes[at + 1] ?? null : null;
+  stripText(item);
+  const label = document.createTextNode(ITEM_LABEL);
+  if (anchor) item.insertBefore(label, anchor); else item.append(label);
+  item.setAttribute(ITEM_ATTR, '');
+  item.setAttribute('tabindex', '0');
+  return item;
+}
+
+// 注入节点必须带宿主的 scoped 属性：`.context-menu li[data-v-…]` 的悬停与内边距规则靠它命中，
+// 暗色规则 `html.dark .context-menu ul` 也只在菜单内部生效。属性从真实节点上原样抄，不写死作用域名。
+function syncAttributes(document, item, root, candidates) {
+  const source = candidates.find(node => scopeAttributes(node).length > 0) ?? root;
+  copyScope(item, source);
+  return item;
+}
+
+export function createOnlineMenu({ document, onPick, onDecide }) {
+  let current = null; // { root, item, submenu, hint, lists, state }
+
+  function removeNodes() {
+    if (!current) return;
+    current.item.remove();
+    current.hint?.remove();
+    current = null;
+  }
+
+  function setHint(text) {
+    if (!current) return;
+    if (!current.hint) {
+      const li = document.createElement('li');
+      li.setAttribute(HINT_ATTR, '');
+      copyScope(li, current.item);
+      li.textContent = text;
+      current.hint = li;
+      current.submenu.append(li);
+    }
+    current.hint.textContent = text;
+  }
+
+  function clearConflict() {
+    if (!current) return;
+    for (const node of [...current.submenu.querySelectorAll('[' + CONFLICT_ATTR + ']')]) node.remove();
+  }
+
+  // 跨来源同 hash：不静默删也不静默换，把三种选择摆出来让用户点（规格 10）。
+  function askConflict(index, name) {
+    const li = document.createElement('li');
+    li.setAttribute(CONFLICT_ATTR, '');
+    copyScope(li, current.item);
+    const question = document.createTextNode('「' + name + '」已用其他来源存在：');
+    li.append(question);
+    const choices = [['keep', '保留原来源'], ['replace', '改用新来源'], ['cancel', '取消']];
+    for (const [choice, label] of choices) {
+      const button = document.createElement('button');
+      button.setAttribute(CONFLICT_ATTR + '-choice', choice);
+      button.textContent = label;
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        void decide(index, choice);
+      });
+      li.append(button);
+    }
+    current.submenu.append(li);
+  }
+
+  async function decide(index, choice) {
+    setHint('正在处理…');
+    let outcome;
+    try { outcome = await onDecide(index, choice); } catch (error) { outcome = { ok: false, error: String(error?.message ?? error) }; }
+    if (outcome && outcome.ok === false) { setHint('保存失败：' + outcome.error); return; }
+    clearConflict();
+    const status = outcome?.outcome?.status ?? 'unknown';
+    setHint(status === 'replaced' ? '已改用新来源' : status === 'kept' ? '保留原来源，未改动' : status === 'cancelled' ? '已取消，未改动' : '未改动');
+  }
+
+  async function pick(index, name) {
+    clearConflict();
+    setHint('正在添加…');
+    let outcome;
+    try { outcome = await onPick(index); } catch (error) { outcome = { ok: false, error: String(error?.message ?? error) }; }
+    if (outcome && outcome.ok === false) { setHint('添加失败：' + outcome.error); return; }
+    const status = outcome?.outcome?.status ?? 'unknown';
+    if (status === 'appended') { setHint('已添加到「' + name + '」'); return; }
+    if (status === 'duplicate') { setHint('已在「' + name + '」中，未重复添加'); return; }
+    if (status === 'conflict') { askConflict(index, name); return; }
+    setHint('未添加');
+  }
+
+  function toggleSubmenu(show) {
+    if (!current) return;
+    current.submenu.style.display = show ? 'block' : 'none';
+  }
+
+  // 菜单方向键不能落到播放器快捷键上：PlayerControl 在 document 上挂了冒泡阶段的 keydown
+  // （Space=播放/暂停、ArrowLeft/Right=上一首/下一首，源码见证据文档）。这里在目标节点上
+  // 拦截并阻止冒泡，事件就不会到 document。
+  function onKeydown(event) {
+    const code = event.code || event.key;
+    if (code === 'ArrowRight') { event.preventDefault(); event.stopPropagation(); toggleSubmenu(true); return; }
+    if (code === 'ArrowLeft' || code === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleSubmenu(false); return; }
+    if (code === 'ArrowDown' || code === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); return; }
+    if (code === 'Enter' || code === 'Space') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (current?.entries?.length) current.entries[0].focus?.();
+      else toggleSubmenu(true);
+    }
+  }
+
+  function build(root, lists) {
+    const item = buildItem(document, root, lists);
+    const submenu = document.createElement('ul');
+    submenu.className = 'submenu';
+    submenu.style.display = 'none';
+    copyScope(submenu, item);
+    const entries = lists.map(list => {
+      const entry = document.createElement('li');
+      entry.setAttribute(ENTRY_ATTR, String(list.index));
+      copyScope(entry, item);
+      entry.textContent = list.name;
+      entry.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        void pick(list.index, list.name);
+      });
+      submenu.append(entry);
+      return entry;
+    });
+    item.append(submenu);
+    item.addEventListener('mouseenter', () => { item.focus?.(); toggleSubmenu(true); });
+    item.addEventListener('mouseleave', () => toggleSubmenu(false));
+    item.addEventListener('keydown', onKeydown);
+    return { item, submenu, entries };
+  }
+
+  return {
+    // 注入。同一个菜单节点上重复调用不会加第二项（每次宿主重渲染会换掉节点，那时才重新加）。
+    show(root, lists, context) {
+      const ul = root.querySelector(':scope > ul') ?? root.querySelector('ul');
+      if (!ul) return false;
+      if (current && current.root === root && current.item.isConnected) {
+        current.context = context;
+        return true;
+      }
+      removeNodes();
+      const { item, submenu, entries } = build(root, lists);
+      ul.append(item);
+      current = { root, item, submenu, entries, hint: null, context, lists };
+      return true;
+    },
+    hide() { removeNodes(); },
+    active() { return Boolean(current && current.item.isConnected); },
+    context() { return current?.context ?? null; },
+    names() { return (current?.lists ?? []).map(list => list.name); }
+  };
+}

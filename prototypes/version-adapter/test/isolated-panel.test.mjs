@@ -32,6 +32,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
   const plays = [];
+  const pauses = [];
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
   globalThis.chrome = {
@@ -66,21 +67,25 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
   });
 
-  // MAIN 能力层只回答 snapshot/play，并把真实播放记录下来。
+  // MAIN 能力层只回答 snapshot/play/pause，并把真实播放记录下来。
+  // `current` 与真实能力层一样是 describeSong 出的来源描述（source/id/hash/name），不是宿主原对象。
+  const described = song => song ? { source: 'online', id: song.hash, hash: song.hash, name: song.name } : null;
   const answer = () => {
     while (requests.length) {
       const { message } = requests.shift();
       const result = message.action === 'snapshot'
-        ? { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: now, playing: Boolean(now) }
+        ? { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: Boolean(now) }
         : message.action === 'play'
-          ? (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: now, playing: true })
-          : { ok: false, error: 'unsupported action' };
+          ? (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: true })
+          : message.action === 'pause'
+            ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: null, playing: false })
+            : { ok: false, error: 'unsupported action' };
       panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
     }
   };
   const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
   await flush();
-  return { box, plays, flush, requests, doc: () => store[key], refuseSave };
+  return { box, plays, pauses, flush, requests, doc: () => store[key], refuseSave };
 }
 
 const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
@@ -138,4 +143,94 @@ test('a save the worker refuses is shown on the panel', async () => {
   await rename.click(); await ui.flush();
   assert.equal(named(ui.box, '保存失败：代次已过期：拒绝写入').length > 0, true, '保存失败必须显示');
   assert.equal(view(ui.box).save, '代次已过期：拒绝写入');
+});
+
+// 列表行、歌曲行都靠位置取：box.append(label, hint, rows, songs, …) 的顺序就是面板结构。
+const listRows = box => box.children[2].children;
+const songRows = box => box.children[3].children;
+const exact = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && item.textContent === text);
+
+test('dragging a song in the panel saves the new order and never touches playback', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('X'), online('Y'), online('Z'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const [second] = named(ui.box, '列表 2');
+  await second.click(); await ui.flush();
+  const rows = songRows(ui.box);
+  assert.equal(rows.length, 3);
+  // 拖动第 1 首到第 3 首的位置：dragstart 记来源，drop 交给会话（不碰播放）。
+  rows[0].children[0].ondragstart({});
+  rows[2].children[0].ondrop({ preventDefault() {} });
+  await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[1].items.map(item => item.id), ['Y', 'Z', 'X']);
+  assert.deepEqual(songRows(ui.box).map(row => row.children[0].textContent), ['• Y', '• Z', '• X']);
+  assert.deepEqual(ui.plays, [], '拖动排序不能开播');
+  assert.deepEqual(ui.pauses, [], '拖动排序不能暂停');
+});
+
+test('the playing entry has no per-song delete, and removing another entry keeps the music playing', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const rows = songRows(ui.box);
+  assert.equal(rows.length, 2);
+  // 正在播放的那一条：只有标记，没有单曲删除按钮（规格 17）。
+  assert.equal(named(rows[0], '（正在播放）').length, 1);
+  assert.equal(exact(rows[0], '移除', 'button').length, 0, '当前播放条目不能有删除按钮');
+  assert.equal(named(rows[0], '正在播放', 'span').length, 1);
+  assert.equal(exact(rows[1], '移除', 'button').length, 1);
+  await exact(rows[1], '移除', 'button')[0].click();
+  await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['A']);
+  assert.deepEqual(ui.pauses, [], '移除其他条目不能打断当前播放');
+  assert.deepEqual(ui.plays, [], '移除条目不播放任何东西');
+  assert.equal(view(ui.box).playing, true, '当前曲还在放');
+});
+
+test('clearing the current list takes two clicks, stops playback and leaves the mode alone', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'));
+  account.records[0] = online('A');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const mode = '3';
+  const [clear] = exact(listRows(ui.box)[0], '清空', 'button');
+  await clear.click(); await ui.flush();
+  // 第一下只是把按钮变成确认，数据一点没动，音乐也没停。
+  assert.equal(exact(listRows(ui.box)[0], '确认清空', 'button').length, 1);
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['A', 'B']);
+  assert.deepEqual(ui.pauses, []);
+  await exact(listRows(ui.box)[0], '确认清空', 'button')[0].click();
+  await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items, []);
+  assert.equal(ui.doc().accounts['900000001'].records[0], null);
+  assert.deepEqual(ui.pauses, [true], '清空当前列表必须先让宿主停下');
+  assert.equal(ui.doc().mode, undefined, '清空不得往存档里塞播放模式');
+  assert.equal(mode, '3');
+});
+
+test('clearing another list leaves the current music untouched', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'));
+  account.records[0] = online('A');
+  account.lists[2].items.push(online('C'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  await exact(listRows(ui.box)[2], '清空', 'button')[0].click(); await ui.flush();
+  await exact(listRows(ui.box)[2], '确认清空', 'button')[0].click(); await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[2].items, []);
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['A']);
+  assert.equal(ui.doc().accounts['900000001'].records[0].id, 'A');
+  assert.deepEqual(ui.pauses, [], '清空其他列表不影响当前音乐');
+  assert.equal(view(ui.box).playing, true);
 });

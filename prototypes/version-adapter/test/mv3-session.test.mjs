@@ -174,6 +174,60 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.blockedRequests, 0);
       return;
     }
+    if (scenario === 'lists-online-menu') {
+      const observed = result.lists;
+      const { steps, before } = observed;
+      assert.equal(observed.ready.accountId, '900000001');
+      // 打开真实的在线原菜单（Home 行的 contextmenu → 宿主 ContextMenu.exposed.openContextMenu）。
+      assert.equal(steps.openFromRow.ok, true, JSON.stringify(steps.openFromRow));
+      assert.ok(steps.openFromRow.rows >= 2, JSON.stringify(steps.openFromRow));
+      const state = steps.openFromRow.state;
+      // 宿主原有的项一个不少。
+      assert.deepEqual(state.hostItems, ['添加到歌单', '分享', '添加到下一首'], JSON.stringify(state));
+      // 我们只加了一项，位置在真实菜单的末尾，文案是插件自己的。
+      assert.equal(state.ours, 1);
+      assert.match(state.label, /添加到播放列表/);
+      // 作用域属性抄自真实节点：明暗主题与宿主逐条一致（CSS 规则见证据文档）。
+      assert.equal(state.scope, '');
+      assert.equal(state.submenuClass, 'submenu');
+      // 子菜单里是五个**实际**列表名称，不是占位符。
+      assert.deepEqual(state.names.map(entry => entry.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
+      assert.deepEqual(state.names.map(entry => entry.index), [0, 1, 2, 3, 4]);
+      // 悬停展开；指针移进子菜单时父项仍在（不是靠父项消失换来的）。
+      assert.equal(steps.hoverOpensSubmenu.ok, true, JSON.stringify(steps.hoverOpensSubmenu));
+      assert.equal(steps.hoverOpensSubmenu.openedDisplay, 'block');
+      assert.deepEqual(steps.hoverOpensSubmenu.inside, { itemConnected: true, entryInside: true, stillOpen: true });
+      // 方向键被菜单吃掉：宿主把 ArrowLeft/ArrowRight 当上一首/下一首，这里一次都没触发。
+      assert.equal(steps.arrowKeysStayInMenu.ok, true, JSON.stringify(steps.arrowKeysStayInMenu));
+      assert.equal(steps.arrowKeysStayInMenu.startedDuring, 0, JSON.stringify(steps.arrowKeysStayInMenu));
+      assert.equal(steps.arrowKeysStayInMenu.current, before.current);
+      assert.equal(steps.arrowKeysStayInMenu.menuStillOpen, true);
+      // 追加到非当前列表：末尾一条，播放完全不动。
+      assert.equal(steps.appendToNonCurrentList.ok, true, JSON.stringify(steps.appendToNonCurrentList));
+      const appended = steps.appendToNonCurrentList;
+      assert.deepEqual(appended.counts, [before.counts[0], 1, 0, 0, 0], JSON.stringify(appended));
+      assert.equal(appended.record0, before.record, '目标列表不是当前列表，当前列表的记录不能被改');
+      assert.equal(appended.current, before.currentList, '添加不切换当前列表');
+      assert.equal(appended.browsing, before.browsing);
+      assert.equal(appended.startedDuring, 0, '添加不能开播，也不能重播当前曲');
+      assert.equal(appended.hostCurrent, before.current);
+      assert.equal(appended.hostPlaying, before.playing, '添加不能打断正在播放的音乐');
+      assert.equal(appended.queueSame, true, '添加不碰宿主队列');
+      assert.equal(appended.hint, '已添加到「列表 2」');
+      // 同一首再加一次：只提示，不移动、不写。
+      assert.equal(steps.sameSongTwice.ok, true, JSON.stringify(steps.sameSongTwice));
+      assert.match(steps.sameSongTwice.hint, /已在「列表 2」中，未重复添加/);
+      assert.deepEqual(steps.sameSongTwice.counts, [before.counts[0], 1, 0, 0, 0]);
+      assert.equal(steps.sameSongTwice.startedDuring, 0);
+      // 菜单开着的过程中账号换了：这一次点选必须被拒，且不能写进新账号。
+      assert.equal(steps.staleMenuAfterAccountSwitch.ok, true, JSON.stringify(steps.staleMenuAfterAccountSwitch));
+      assert.match(steps.staleMenuAfterAccountSwitch.hint, /添加失败：.*过期操作/, JSON.stringify(steps.staleMenuAfterAccountSwitch));
+      assert.deepEqual(steps.staleMenuAfterAccountSwitch.counts, [0, 0, 0, 0, 0], JSON.stringify(steps.staleMenuAfterAccountSwitch));
+      // 新账号是五个空列表，老账号那一首没有漏进去。
+      assert.deepEqual(steps.newAccountLists.counts, [0, 0, 0, 0, 0], JSON.stringify(steps.newAccountLists));
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
     if (writable) {
       const observed = result.lists;
       assert.equal(observed.ready.accountId, '900000001');
@@ -720,4 +774,5 @@ test('the first enable files the host queue into list one and a reload never imp
 test('browsing a list never starts a song while clicking a song really starts it', { timeout: 120000 }, () => sessionTest('lists-choose'));
 test('each account keeps its own five lists across an account switch and a reload', { timeout: 120000 }, () => sessionTest('lists-account'));
 test('a signed-out enable shows no lists and leaves the host playing, then the first sign-in files the queue once', { timeout: 120000 }, () => sessionTest('lists-signed-out'));
+test('the hosting online menu gets one appended item, five real list names and never leaks a key to the player', { timeout: 150000 }, () => sessionTest('lists-online-menu'));
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));

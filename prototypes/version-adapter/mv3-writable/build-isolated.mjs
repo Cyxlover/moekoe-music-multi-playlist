@@ -7,11 +7,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 const source = await readFile(new URL('../adapter.mjs', import.meta.url), 'utf8');
 const store = await readFile(new URL('../list-store.mjs', import.meta.url), 'utf8');
 const panel = await readFile(new URL('../isolated-lists.mjs', import.meta.url), 'utf8');
+const menu = await readFile(new URL('../menu-lists.mjs', import.meta.url), 'utf8');
 const hostShapes = source.slice(source.indexOf('// 把持久化的来源描述还原成宿主能认的歌对象'), source.indexOf('export function describeSong'));
 // describeSong 之后是宿主读取之外的部分，这里只取 describeSong 本身（下一个 export 之前）。
 const describe = source.slice(source.indexOf('export function describeSong')).split('\nexport ')[0];
 const session = source.slice(source.indexOf('// In-memory prototype state only.'), source.indexOf('export function hostSong')).split('// 把持久化的来源描述还原成宿主能认的歌对象')[0];
-const body = [store, hostShapes, describe, session, panel].join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
-const banner = '// 由 build-isolated.mjs 生成，请勿手改；改 adapter.mjs / list-store.mjs / isolated-lists.mjs 后重新生成。';
-const output = `${banner}\n(() => {\n'use strict';\n${body}\n// 只暴露一个工厂；面板自己决定怎么渲染、什么时候调用宿主能力。\nglobalThis.__moekoeLists = { createLists };\n})();\n`;
+const body = [store, hostShapes, describe, session, panel, menu].join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
+const banner = '// 由 build-isolated.mjs 生成，请勿手改；改 adapter.mjs / list-store.mjs / isolated-lists.mjs / menu-lists.mjs 后重新生成。';
+const output = `${banner}\n(() => {\n'use strict';\n${body}\n// 只暴露两个工厂：列表会话与在线菜单。面板决定怎么渲染、什么时候调用宿主能力。\nglobalThis.__moekoeLists = { createLists, createOnlineMenu };\n})();\n`;
 await writeFile(new URL('lists-bundle.js', import.meta.url), output);

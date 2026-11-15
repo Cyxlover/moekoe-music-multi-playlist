@@ -3,7 +3,8 @@
 // used as an instruction. A write only happens for a click on this extension's own node.
 //
 // 会话与持久化在 lists-bundle.js（build-isolated.mjs 从 adapter.mjs / list-store.mjs /
-// isolated-lists.mjs 生成）：MAIN 世界只有能力层（snapshot/play/pause），Worker 才有存储权。
+// isolated-lists.mjs / menu-lists.mjs 生成）：MAIN 世界只有能力层（snapshot/context/play/pause），
+// Worker 才有存储权。
 (() => {
   'use strict';
   if (location.hostname !== '127.0.0.1' || document.querySelector('[data-moekoe-writable]')) return;
@@ -31,7 +32,8 @@
     document.body.append(box);
   };
 
-  let pending = null;
+  // 多个请求同时在途是正常的（菜单点选与面板刷新可能重叠），所以按 id 记，而不是只留一个槽位。
+  const pending = new Map();
   let ui = null;
   let view = null;
   let closed = false;
@@ -40,19 +42,27 @@
 
   const capability = (action, payload) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
-    const timer = setTimeout(() => { if (pending?.id === id) pending = null; reject(new Error('bridge timeout')); }, 5000);
-    pending = { id, timer, resolve, reject };
+    const timeout = setTimeout(() => { pending.delete(id); reject(new Error('bridge timeout')); }, 5000);
+    pending.set(id, { action, resolve, reject, timeout });
     window.postMessage({ channel: 'moekoe-capability-request', id, action, payload }, location.origin);
   });
 
-  const validResponse = value => value && typeof value === 'object' && value.channel === 'moekoe-capability-response'
-    && typeof value.id === 'string' && value.result && typeof value.result === 'object'
-    && (value.result.ok === false ? typeof value.result.error === 'string' : value.result.ok === true && typeof value.result.accountId === 'string' && Array.isArray(value.result.queue));
+  // 应答按动作校验：快照必须有账号与队列，播放/暂停只要一个 ok，菜单上下文要么是 null 要么是两条字符串。
+  const validResponse = (action, result) => {
+    if (!result || typeof result !== 'object' || typeof result.ok !== 'boolean') return false;
+    if (result.ok === false) return typeof result.error === 'string';
+    if (action === 'snapshot') return typeof result.accountId === 'string' && Array.isArray(result.queue);
+    if (action === 'context') return result.context === null || (result.context && typeof result.context.hash === 'string' && typeof result.context.name === 'string');
+    return true;
+  };
 
   const receive = event => {
     const m = event.data;
-    if (event.source !== window || event.origin !== location.origin || !pending || !validResponse(m) || m.id !== pending.id) return;
-    const { timer, resolve } = pending; clearTimeout(timer); pending = null; resolve(m.result);
+    if (event.source !== window || event.origin !== location.origin) return;
+    if (!m || typeof m !== 'object' || m.channel !== 'moekoe-capability-response' || typeof m.id !== 'string') return;
+    const entry = pending.get(m.id);
+    if (!entry || !validResponse(entry.action, m.result)) return;
+    pending.delete(m.id); clearTimeout(entry.timeout); entry.resolve(m.result);
   };
   window.addEventListener('message', receive);
 
@@ -68,8 +78,15 @@
     return played.ok === true ? { kind: 'play', hash: item.hash } : { kind: 'failed', error: played.error };
   };
 
+  // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。
+  const identityOf = item => item ? item.source + ':' + item.id : null;
+  const playingIdentity = () => identityOf(view?.currentSong);
+  let armedClear = null;
+  let dragSource = null;
+
   const paint = () => {
     if (!view || view.ok !== true) return;
+    const playing = playingIdentity();
     rows.replaceChildren(...view.lists.map(list => {
       const row = document.createElement('div');
       const name = document.createElement('button');
@@ -79,15 +96,52 @@
       const resume = document.createElement('button');
       resume.textContent = '从上次歌曲播放';
       resume.addEventListener('click', () => { void command(() => ui.resume(list.index)); });
-      row.append(name, resume);
+      // 清空要两步：先申请令牌（这一步不动数据），按钮变成「确认清空」后再点才真的清（规格 17）。
+      const clear = document.createElement('button');
+      clear.textContent = armedClear === list.index ? '确认清空' : '清空';
+      clear.addEventListener('click', () => {
+        if (armedClear !== list.index) { armedClear = list.index; paint(); return; }
+        armedClear = null;
+        void command(async () => {
+          const request = await ui.requestClear(list.index);
+          if (request.ok !== true) return request;
+          return ui.confirmClear(request.request.token, list.index);
+        });
+      });
+      row.append(name, resume, clear);
       return row;
     }));
-    songs.replaceChildren(...view.items.map(item => {
+    songs.replaceChildren(...view.items.map((item, position) => {
+      const row = document.createElement('div');
       const button = document.createElement('button');
-      button.textContent = '• ' + (item.name || item.id);
+      const isPlaying = playing !== null && identityOf(item) === playing;
+      button.textContent = '• ' + (item.name || item.id) + (isPlaying ? '（正在播放）' : '');
       // 点某首歌才把该列表设为当前列表，并从这首开始播放。
       button.addEventListener('click', () => { void command(() => ui.choose(view.browsing, item)); });
-      return button;
+      // 拖动排序：只改列表顺序，不断音（规格 17）。
+      button.draggable = true;
+      button.addEventListener('dragstart', () => { dragSource = { index: view.browsing, item }; });
+      button.addEventListener('dragover', event => event.preventDefault());
+      button.addEventListener('drop', event => {
+        event.preventDefault();
+        if (!dragSource) return;
+        const from = dragSource;
+        dragSource = null;
+        void command(() => ui.reorder(from.index, from.item, position));
+      });
+      row.append(button);
+      if (isPlaying) {
+        const badge = document.createElement('span');
+        badge.textContent = '正在播放';
+        row.append(badge);
+      } else {
+        const remove = document.createElement('button');
+        remove.textContent = '移除';
+        // 普通移除：只改列表条目，不删任何文件、不打断当前播放（规格 17）。
+        remove.addEventListener('click', () => { void command(() => ui.removeSong(view.browsing, item)); });
+        row.append(remove);
+      }
+      return row;
     }));
     // 保存失败必须让用户看见，而不是静默丢掉一次写入。
     hint.textContent = view.save ? '保存失败：' + view.save : (view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首' : '');
@@ -97,21 +151,26 @@
   // 这里不能用「忙就丢掉这次点击」——用户点了列表名却毫无反应，等于把操作吞了。
   let queue = Promise.resolve();
   const command = next => {
-    queue = queue.then(async () => {
+    const run = queue.then(async () => {
       try {
         const result = await next();
-        if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return; }
+        if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
         view = { ...result, effect: await perform(result.effect) };
         paint();
         box.dataset.view = JSON.stringify({
           accountId: view.accountId, current: view.current, browsing: view.browsing,
-          lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent
+          lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent,
+          playing: view.playing, currentSong: view.currentSong
         });
+        return view;
       } catch (error) {
-        box.dataset.view = JSON.stringify({ ok: false, error: String(error && error.message || error) });
+        const failure = { ok: false, error: String(error && error.message || error) };
+        box.dataset.view = JSON.stringify(failure);
+        return failure;
       }
     });
-    return queue;
+    queue = run.then(() => undefined, () => undefined);
+    return run;
   };
 
   renameButton.addEventListener('click', () => {
@@ -134,6 +193,51 @@
     try { return await worker({ action: 'alive', accountId: view.accountId }); } catch { return { ok: false }; }
   };
 
+  // ---- 在线右键菜单：文档里出现宿主的 .context-menu 时，往里加一项「添加到播放列表」----
+  // 载荷（hash/name）只在 MAIN 读得到，本层经能力层的 context 动作取回；列表名来自本层自己的会话，
+  // 所以 MAIN 拿不到列表名，也替面板写不了列表。租约在注入那一刻抓，点击时过期就拒绝（规格 9）。
+  const menu = typeof api.createOnlineMenu === 'function' ? api.createOnlineMenu({
+    document,
+    onPick: index => command(() => ui.addTo(index, menuSong(), menuLease, undefined)),
+    onDecide: (index, choice) => command(() => ui.addTo(index, menuSong(), menuLease, choice))
+  }) : null;
+  let menuSong = () => null;
+  let menuLease = null;
+  let menuRoot = null;
+
+  const reportMenu = () => {
+    if (!menu) return;
+    const entries = [...document.querySelectorAll('[data-moekoe-list]')].map(node => ({ index: Number(node.getAttribute('data-moekoe-list')), name: node.textContent }));
+    box.dataset.menu = JSON.stringify({
+      active: menu.active(), root: Boolean(menuRoot && menuRoot.isConnected),
+      names: entries.map(entry => entry.name), entries, context: menu.context()
+    });  };
+
+  const menuTick = async () => {
+    try {
+      if (!menu || closed || !view || view.ok !== true) return;
+      const root = document.querySelector('.context-menu');
+      if (!root) { if (menu.active()) { menu.hide(); menuRoot = null; reportMenu(); } return; }
+      if (menu.active() && menuRoot === root) return;
+      const answer = await capability('context');
+      // 宿主菜单不是从歌曲行开出来的（或尚未捕获到上下文）时什么都不加：宁可不出现，也不猜身份。
+      if (answer.ok !== true || !answer.context || !answer.context.hash) return;
+      menuRoot = root;
+      menuSong = () => ({ hash: answer.context.hash, name: answer.context.name });
+      menuLease = ui.lease();
+      menu.show(root, view.lists, { hash: answer.context.hash, name: answer.context.name });
+      reportMenu();
+    } catch (error) {
+      // 真实错误不该静默：写进面板输出，测试与用户都看得到，而不是让菜单悄悄少一项。
+      output.textContent = JSON.stringify({ menu: String((error && error.message) || error) });
+    }
+  };
+
+  // 没有 MutationObserver 的环境（Node 里的假 DOM）照样能跑面板，只是没有在线菜单这一项。
+  const observer = typeof MutationObserver === 'function'
+    ? new MutationObserver(() => { void menuTick().catch(() => {}); })
+    : { observe() {}, disconnect() {} };
+
   // 未登录就启用插件时，列表功能不启用：不建列表、不显示面板、不接管任何播放入口。
   // 登录是宿主自己的事，隔离世界订阅不到页面 Store，只能轮询只读快照来发现「已经登录了」。
   // 真实客户端登录后多半会重载页面（新页面会重新注入），轮询只是兜底路径；这一点标注为待验证。
@@ -155,6 +259,7 @@
     const answer = await probe();
     mount();
     paint();
+    observer.observe(document.body, { childList: true, subtree: true });
     box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance: answer?.instance ?? null, lists: opened.lists, imported: opened.imported });
   };
 
@@ -164,8 +269,10 @@
     closed = true;
     if (timer) clearTimeout(timer);
     window.removeEventListener('message', receive);
-    if (pending) clearTimeout(pending.timer);
-    pending = null;
+    observer.disconnect();
+    menu?.hide();
+    for (const entry of pending.values()) clearTimeout(entry.timeout);
+    pending.clear();
     try { await ui?.close(); } catch { /* 卸载清理失败不影响页面 */ }
     box.remove();
   }, { once: true });

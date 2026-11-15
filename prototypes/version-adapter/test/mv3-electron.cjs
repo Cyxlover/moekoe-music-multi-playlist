@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -71,12 +71,14 @@ app.whenReady().then(async () => {
     win.webContents.on('console-message', event => { if (event?.message) process.stderr.write('RENDERER ' + event.message + '\n'); });
     win.webContents.on('preload-error', (_event, preloadPath, error) => process.stderr.write('PRELOAD ' + preloadPath + ' ' + (error?.stack || error) + '\n'));
   }
+  const consoleLog = [];
+  win.webContents.on('console-message', event => { if (event?.message && consoleLog.length < 40) consoleLog.push(String(event.message).slice(0, 300)); });
   const scenario0 = process.env.MOEKOE_TEST_SCENARIO;
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario0);
-  const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}` : '';
+  const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
-  const run = code => win.webContents.executeJavaScript(code);
+  const run = code => win.webContents.executeJavaScript(code).catch(error => { process.stderr.write('RUNFAIL ' + JSON.stringify(String(code).slice(0, 300)) + ' :: ' + String((error && error.message) || error) + '\n'); throw error; });
   if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
     // The host loads its main window from http://localhost:8080 in dev/devnet, from
     // https://app.testnet.music.moekoe.cn in testnet, and from file:// inside app.asar otherwise
@@ -127,10 +129,11 @@ app.whenReady().then(async () => {
       if (!node) throw new Error('row ${index} has no ' + ${JSON.stringify(text)});
       node.click(); return true;
     })()`);
-    const panelSongs = () => run("[...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].map(function (node) { return node.textContent; })");
+    // 歌曲行里除了「• 歌名」还有「移除」按钮，只把带项目符号的算作歌曲。
+    const panelSongs = () => run("[...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].map(function (node) { return node.textContent; }).filter(function (text) { return text.indexOf('• ') === 0; })");
     const clickSong = name => run(`(() => {
       const node = [...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].find(item => item.textContent === ${JSON.stringify('• ' + name)});
-      if (!node) throw new Error('browsed list has no song ' + ${JSON.stringify(name)});
+      if (!node) throw new Error('browsed list has no song ' + ${JSON.stringify(name)} + ' view ' + document.querySelector('[data-moekoe-writable]').dataset.view);
       node.click(); return true;
     })()`);
     // 页面世界自己的读法：与 #2 的 current()/playing() 同一读法（adapter 的 player 字段是 ref，要 unref）。
@@ -155,6 +158,200 @@ app.whenReady().then(async () => {
     win.webContents.on('media-started-playing', () => { started.push(run('window.__listsProbe ? window.__listsProbe.current() : null')); });
     const startedHashes = () => Promise.all(started);
     await run("window.__clickLog = []; document.addEventListener('click', function (event) { window.__clickLog.push(String(event.target.textContent).slice(0, 40)); }, true); true");
+    if (scenarioName.startsWith('lists-online')) {
+      // 在线右键菜单：菜单是从**真实 Home 行**的 contextmenu 打开的，走的是宿主自己的
+      // ContextMenu 组件（exposed.openContextMenu），扩展只在它能观察到的地方加一项。
+      // 这里记录的都是可观察结果：真实菜单 DOM、真实列表名、真实媒体启动、真实持久化。
+      const steps = {};
+      const step = async (name, fn) => {
+        // 每一步自己给出 ok；没给就算「跑完了」——但没跑完（抛错）一律 ok:false，绝不当成通过。
+        try { const value = await fn(); steps[name] = { ok: value?.ok ?? true, ...value }; } catch (error) { steps[name] = { ok: false, error: String((error && error.message) || error) }; }
+      };
+      const menuState = () => run(`(() => {
+        const root = document.querySelector('.context-menu');
+        if (!root) return { open: false };
+        const list = root.querySelector('ul');
+        const top = list ? [...list.children].filter(node => node.tagName === 'LI') : [];
+        const ours = top.filter(node => node.hasAttribute('data-moekoe-online-menu'));
+        const mine = ours[0] || null;
+        const submenu = mine ? mine.querySelector('ul') : null;
+        const hint = mine ? mine.querySelector('[data-moekoe-menu-hint]') : null;
+        const conflict = root.querySelector('[data-moekoe-menu-conflict]');
+        return {
+          open: true,
+          hostItems: top.filter(node => !node.hasAttribute('data-moekoe-online-menu')).map(node => node.textContent.trim()),
+          ours: ours.length,
+          label: mine ? mine.textContent.trim() : null,
+          scope: mine ? mine.getAttribute('data-v-272840cd') : null,
+          submenuClass: submenu ? submenu.getAttribute('class') : null,
+          submenuDisplay: submenu ? submenu.style.display : null,
+          names: [...root.querySelectorAll('[data-moekoe-list]')].map(node => ({ index: Number(node.getAttribute('data-moekoe-list')), name: node.textContent.trim() })),
+          hint: hint ? hint.textContent.trim() : null,
+          conflict: conflict ? conflict.textContent.trim() : null
+        };
+      })()`);
+      const openFromRow = index => run(`(() => {
+        const row = document.querySelectorAll('.song-item')[${index}];
+        if (!row) throw new Error('fixture has no song row ${index}');
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 420, clientY: 140 }));
+        return true;
+      })()`);
+      const closeMenu = () => run("document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })); true");
+      const clickEntry = index => run(`(() => {
+        const node = document.querySelector('[data-moekoe-list="${index}"]');
+        if (!node) throw new Error('menu has no list entry ${index}');
+        node.click(); return true;
+      })()`);
+      const hover = selector => run(`(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node) throw new Error('no node ' + ${JSON.stringify(selector)});
+        node.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+        return true;
+      })()`);
+      const key = (selector, code) => run(`(() => {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        if (!node) throw new Error('no node ' + ${JSON.stringify(selector)});
+        node.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(code)}, bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      const waitMenu = () => waitFor(async () => { const state = await menuState(); return state.open && state.ours > 0 ? state : null; });
+
+      await waitFor(panelReady);
+      // 面板刚打开时还没有视图（视图是每次命令的回执），先点一下「刷新」拿到一份。
+      await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+      const opened = await viewWhen(value => value.accountId === '900000001', 25000);
+      const startedBeforeMenu = started.length;
+      const before = {
+        current: await run('window.__listsProbe.current()'),
+        playing: await run('window.__listsProbe.playing()'),
+        queue: await run('window.__listsProbe.queue()'),
+        counts: opened.lists.map(list => list.count),
+        record: opened.lists[0].record,
+        currentList: opened.current,
+        browsing: opened.browsing
+      };
+
+      await step('openFromRow', async () => {
+        const rows = await run("document.querySelectorAll('.song-item').length");
+        const diag = await run(`(async () => {
+          const out = { requests: (window.__prototypeSandbox?.requests || []).slice(-10), url: location.pathname + location.search, texts: [...document.querySelectorAll('.song-item')].slice(0, 2).map(node => node.textContent.trim()) };
+          try {
+            const m = await import('/adapter.mjs');
+            const bytes = url => new Promise((resolve, reject) => { const request = new XMLHttpRequest(); request.open('GET', url); request.responseType = 'arraybuffer'; request.onload = () => (request.status === 200 ? resolve(request.response) : reject(new Error('script'))); request.onerror = reject; request.send(); });
+            const host = m.connectHost(document, await m.verifyBuild(document, bytes));
+            const components = host.components();
+            out.components = components.map(component => component.type && component.type.__name).filter(Boolean);
+            const owner = components.find(component => component.type && component.type.__name === 'ContextMenu');
+            out.hasContextMenu = Boolean(owner);
+            out.hasOpen = Boolean(owner && owner.exposed && typeof owner.exposed.openContextMenu === 'function');
+            if (out.hasOpen) {
+              owner.exposed.openContextMenu(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 420, clientY: 140 }), { FileHash: 'DIAG_HASH', OriSongName: '诊断歌曲', timeLength: 60 });
+              await new Promise(resolve => setTimeout(resolve, 300));
+              out.menuAfterAdapterCall = document.querySelectorAll('.context-menu').length;
+              out.ourItemAfterAdapterCall = document.querySelectorAll('[data-moekoe-online-menu]').length;
+            }
+          } catch (error) { out.adapterError = String(error && error.message || error); }
+          return out;
+        })()`);
+        // 先把上一次诊断开的菜单关掉，再从真实行上开一次菜单（这才是本场景要走的路）。
+        await closeMenu();
+        await delay(300);
+        await openFromRow(0);
+        let state = null, error = null;
+        try { state = await waitMenu(); } catch (failure) { error = String((failure && failure.message) || failure); }
+        return { ok: error === null, rows, diag, state, error };
+      });
+      await step('hoverOpensSubmenu', async () => {
+        await hover('[data-moekoe-online-menu]');
+        const opened = await menuState();
+        // 移到子菜单里：父项必须还在，子菜单仍是它的后代（不是靠父项消失换来的）。
+        await hover('[data-moekoe-list="0"]');
+        const inside = await run(`(() => {
+          const item = document.querySelector('[data-moekoe-online-menu]');
+          const entry = document.querySelector('[data-moekoe-list="0"]');
+          return { itemConnected: Boolean(item && item.isConnected), entryInside: Boolean(item && entry && item.contains(entry)), stillOpen: Boolean(document.querySelector('.context-menu')) };
+        })()`);
+        return { openedDisplay: opened.submenuDisplay, inside };
+      });
+      await step('arrowKeysStayInMenu', async () => {
+        const startedThen = started.length;
+        await key('[data-moekoe-online-menu]', 'ArrowRight');
+        await key('[data-moekoe-online-menu]', 'ArrowLeft');
+        await key('[data-moekoe-online-menu]', 'ArrowDown');
+        // 宿主把 ArrowLeft/ArrowRight 当成上一首/下一首（document 冒泡监听）。给足时间让媒体真的起来。
+        await delay(1500);
+        return {
+          startedDuring: started.length - startedThen,
+          current: await run('window.__listsProbe.current()'),
+          playing: await run('window.__listsProbe.playing()'),
+          menuStillOpen: await run("Boolean(document.querySelector('[data-moekoe-online-menu]'))")
+        };
+      });
+      await step('appendToNonCurrentList', async () => {
+        await clickEntry(1);
+        const view = await viewWhen(value => value.lists[1].count === 1, 20000);
+        await delay(1200);
+        return {
+          counts: view.lists.map(list => list.count),
+          record0: view.lists[0].record,
+          current: view.current,
+          browsing: view.browsing,
+          hint: (await menuState()).hint,
+          startedDuring: started.length - startedBeforeMenu,
+          hostCurrent: await run('window.__listsProbe.current()'),
+          hostPlaying: await run('window.__listsProbe.playing()'),
+          queueSame: JSON.stringify(await run('window.__listsProbe.queue()')) === JSON.stringify(before.queue)
+        };
+      });
+      await step('sameSongTwice', async () => {
+        const startedThen = started.length;
+        await clickEntry(1);
+        await waitFor(async () => { const state = await menuState(); return state.hint && state.hint.includes('已在') ? state : null; });
+        const state = await menuState();
+        await delay(600);
+        return { hint: state.hint, counts: (await panelView()).lists.map(list => list.count), startedDuring: started.length - startedThen };
+      });
+      await step('staleMenuAfterAccountSwitch', async () => {
+        // 菜单还开着，账号在它下面换了：这一次点选必须被拒，也不能写进新账号。
+        await run('window.__listsProbe.switchAccount(900000002)');
+        await delay(600);
+        const survived = await menuState();
+        let clickError = null;
+        try { await clickEntry(1); } catch (error) { clickError = String((error && error.message) || error); }
+        // 「正在添加…」只是过程提示，要等到真正的结果（成功/重复/失败）才算数。
+        let hint = null;
+        try {
+          const seen = await waitFor(async () => {
+            const state = await menuState();
+            return state.hint && state.hint !== '正在添加…' ? state : null;
+          }, 20000);
+          hint = seen.hint;
+        } catch { hint = (await menuState()).hint ?? null; }
+        const stuck = await run(`(() => {
+          const box = document.querySelector('[data-moekoe-writable]');
+          return { view: box && box.dataset.view || null,
+            output: box && box.querySelector('output') ? box.querySelector('output').textContent : null,
+            menu: box && box.dataset.menu || null };
+        })()`);
+        await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+        const after = await viewWhen(value => value.accountId === '900000002', 25000);
+        return {
+          survived: survived.open === true, hadEntry: survived.names.length,
+          clickError, hint, stuck, counts: after.lists.map(list => list.count)
+        };
+      });
+      await step('newAccountLists', async () => {
+        await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+        const view = await viewWhen(value => value.accountId === '900000002' && Array.isArray(value.lists), 25000);
+        return { counts: view.lists.map(list => list.count) };
+      });
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+        lists: { scenario: scenarioName, ready: await panelReady(), before, steps, consoleLog },
+        blockedRequests,
+        runtime: { electron: process.versions.electron, appPath: app.getAppPath(), loadedName: loaded.name }
+      }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
     if (scenarioName === 'lists-signed-out') {
       // 未登录就启用插件：列表功能不启用——不显示面板、不写存储、不接管播放入口。
       await delay(1500);

@@ -72,6 +72,15 @@
         }
         return { status: 200, body: { status: 1, url: [`${location.origin}/fixture-tone.wav?track=${hash}${toneSuffix}`], timeLength: 1200 }, cookie: [], headers: {} };
       }
+      // 首页推荐的 song_list：只有 ?menu=1 的夹具才给，好让真实的 Home 组件渲染出真实歌曲行，
+      // 供在线右键菜单场景从「行元素」上开菜单（不是凭空构造菜单，也不是按显示文本猜身份）。
+      if (location.search.includes('menu=1') && String(route).split('?')[0] === '/everyday/recommend') {
+        const song = (hash, name) => ({
+          hash, filename: name, ori_audio_name: name, author_name: '原型歌手',
+          sizable_cover: '/assets/images/ico.png', time_length: 60
+        });
+        return { status: 200, body: { status: 1, error_code: 0, data: { song_list: [song('MENU_A', '原型菜单歌曲一'), song('MENU_B', '原型菜单歌曲二')] } }, cookie: [], headers: {} };
+      }
       const data = { info: [], list: [], songs: [], total: 0, userid: user.userid, nickname: user.nickname, lists: [], banner: [], rank: [], special: [], songlist: [] };
       return { status: 200, body: { status: 1, error_code: 0, data }, cookie: [], headers: {} };
     },
