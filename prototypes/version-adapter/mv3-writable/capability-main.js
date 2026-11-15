@@ -80,7 +80,7 @@ window.__moekoeCapabilityBridge = true;
 
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'append', 'play', 'pause']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause']);
 const LIMITS = { name: 200, hash: 64, id: 128 };
 
 function bytes(url) {
@@ -134,6 +134,9 @@ async function perform(action, payload) {
       return { ok: true, ...summary(host) };
     }
     if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
+    // 菜单上下文：只回报最近一次宿主右键里的歌曲身份，不回报任何宿主对象。
+    // 页面重建后再挂载的 ContextMenu 在这里补装（安装是幂等的）。
+    if (action === 'context') { installMenuCapture(host); return { ok: true, context: lastContext }; }
     if (action === 'append') {
       const target = song(payload);
       if (!target) return { ok: false, error: 'unsupported payload' };
@@ -157,6 +160,60 @@ async function perform(action, payload) {
   } finally { host.dispose(); }
 }
 
+// ---- 在线右键菜单载荷捕获 ----
+// 宿主唯一的在线右键入口是 ContextMenu 组件 exposed 的 openContextMenu(event, song, listId)
+// （源码核对见 docs/validation/ticket-4-online-menu-and-lists.md：Home / DiscoverNewSongContent /
+// PlaylistDetail / Search 四个入口都调它，第二参就是该行的源对象）。这里只包装这一个方法：
+// 记下宿主自己交进来的歌曲上下文，然后照常调用原方法——原菜单的每一项都照旧。
+// 不挂同名 IPC 监听（宿主 PlayerControl 卸载时会 removeAllListeners），不碰组件内部状态，不改原型。
+const captured = new WeakMap();
+let menuHost = null;
+let lastContext = null;
+
+function installMenuCapture(host) {
+  let owner;
+  try {
+    owner = host.components().find(component => component.type && component.type.__name === 'ContextMenu' && component.exposed && typeof component.exposed.openContextMenu === 'function');
+  } catch { return false; }
+  if (!owner) return false;
+  const record = captured.get(owner);
+  if (record) {
+    // 宿主自己把方法换回去了（组件重建/热更新）：重新装上，否则菜单会悄悄失去捕获能力。
+    if (owner.exposed.openContextMenu !== record.wrapper) owner.exposed.openContextMenu = record.wrapper;
+    return true;
+  }
+  const original = owner.exposed.openContextMenu;
+  const wrapper = function (event, song) {
+    try {
+      const hash = song && (song.hash || song.FileHash);
+      const name = song && (song.OriSongName || song.name);
+      if (typeof hash === 'string' && hash.length > 0 && hash.length <= LIMITS.hash) {
+        lastContext = { hash, name: typeof name === 'string' ? name.slice(0, LIMITS.name) : '' };
+      }
+    } catch { /* 载荷读不到就不记：宁可没有上下文，也不猜身份 */ }
+    return Reflect.apply(original, this, arguments);
+  };
+  captured.set(owner, { original, wrapper });
+  owner.exposed.openContextMenu = wrapper;
+  return true;
+}
+
+// 组件是异步挂载的，安装要重试：构建指纹只验一次，之后每次只做 vnode 遍历（廉价），装上就停表。
+// 页面重建后再挂载的情况由 context 动作按需补装。
+let menuTimer = null;
+let menuProof = null;
+let menuAttempts = 0;
+async function menuTick() {
+  menuAttempts += 1;
+  if (menuHost && installMenuCapture(menuHost)) { if (menuTimer) { clearInterval(menuTimer); menuTimer = null; } return; }
+  if (menuHost) return;
+  try { menuProof = menuProof || await verifyBuild(document, bytes); } catch { return; }
+  try { menuHost = connectHost(document, menuProof); } catch { menuHost = null; return; }
+  if (installMenuCapture(menuHost) && menuTimer) { clearInterval(menuTimer); menuTimer = null; }
+}
+menuTimer = setInterval(() => { if (menuAttempts > 240) { clearInterval(menuTimer); menuTimer = null; return; } void menuTick(); }, 500);
+void menuTick();
+
 const receive = async event => {
   const m = event.data;
   if (event.source !== window || event.origin !== location.origin) return;
@@ -168,6 +225,6 @@ const receive = async event => {
 };
 
 window.addEventListener('message', receive);
-window.addEventListener('pagehide', () => { window.removeEventListener('message', receive); delete window.__moekoeCapabilityBridge; }, { once: true });
+window.addEventListener('pagehide', () => { window.removeEventListener('message', receive); if (menuTimer) clearInterval(menuTimer); delete window.__moekoeCapabilityBridge; }, { once: true });
 
 })();
