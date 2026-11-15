@@ -122,7 +122,12 @@ test('clicking a song makes its list current and hands back the song to start', 
   assert.deepEqual(chosen.lists.map(list => list.count), [0, 1, 0, 0, 0]);
   assert.equal(chosen.current, 1);
   assert.equal(chosen.browsing, 2, '点歌不覆盖浏览列表');
-  assert.deepEqual(chosen.effect, { kind: 'play', item: online('Z') });
+  assert.deepEqual({ ...chosen.effect, token: undefined }, { kind: 'play', item: online('Z'), token: undefined });
+  // 记录不在这里写：先拿令牌，等宿主真的开播再提交（验收 3/5/7）。
+  assert.equal(chosen.lists[1].record, null, '还没开播就落记录等于把没播的歌写进记录');
+  const committed = await lists.commitPlayEffect(chosen.effect.token);
+  assert.equal(committed.ok, true);
+  assert.equal(committed.lists[1].record, 'Z');
   assert.equal(host.plays.length, 0, '播放由调用方执行，本层不直接开播');
   await lists.close();
 });
@@ -133,9 +138,11 @@ test('resume starts from the recorded song, else the first song, and only hints 
   const lists = createLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const first = await lists.resume(0);
-  assert.deepEqual(first.effect, { kind: 'play', item: online('A') });
+  assert.deepEqual({ ...first.effect, token: undefined }, { kind: 'play', item: online('A'), token: undefined });
+  // 记录在宿主真的开播之后才提交，之后再次从上次歌曲播放拿到的仍是同一首。
+  await lists.commitPlayEffect(first.effect.token);
   const second = await lists.resume(0);
-  assert.deepEqual(second.effect, { kind: 'play', item: online('A') });
+  assert.deepEqual({ ...second.effect, token: undefined }, { kind: 'play', item: online('A'), token: undefined });
   const empty = await lists.resume(4);
   assert.deepEqual(empty.effect, { kind: 'hint', hint: '列表为空' });
   await lists.close();

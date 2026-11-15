@@ -544,13 +544,22 @@ function accountLists(adapter, options = {}) {
     },
     // 播放意图：插件先取令牌，真正调用宿主前再提交。确认清空或账号切换后令牌作废，
     // 迟到的结果在碰到宿主之前就被拒（规格 17；宿主的 clearQueue 不会撤回已解析的请求）。
-    beginPlay(index, lease) {
-      const { account } = selected();
+    // 带 song 时把这首歌的身份一起记下：只有宿主真的开始播放之后，调用方才用 commitPlay 落记录。
+    // 记录跟身份不跟索引，也不保存秒数（规格 10/12）；播放失败或账号换了，记录就停在原处不动。
+    beginPlay(index, lease, song) {
+      const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
+      let item = null;
+      if (song !== undefined && song !== null) {
+        const wanted = describeSong(song);
+        const at = indexOfItem(doc.lists[index].items, wanted);
+        if (at < 0) throw new Error('记录歌曲不在列表中');
+        item = { ...doc.lists[index].items[at] };
+      }
       const token = `play-${++playToken}`;
-      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index] });
-      return { token, index };
+      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
+      return { token, index, item };
     },
     commitPlay(token, lease) {
       const { account } = selected();
@@ -558,6 +567,10 @@ function accountLists(adapter, options = {}) {
       const intent = intents.get(token);
       if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
       intents.delete(token);
+      if (intent.item) {
+        selected().doc.records[intent.index] = { ...intent.item };
+        persist(account.id);
+      }
       return true;
     },
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；
@@ -716,13 +729,14 @@ function createLists({ capability, worker }) {
     },
     // 点某首歌：该列表成为当前列表，并把这首歌交回调用方去从头播放。
     // 本层不调用宿主播放方法，所以“返回了歌曲对象”与“真的开播”不会混为一谈（规格 16）。
+    // 记录不在这里写：先取播放令牌，等宿主真的开播后由 commitPlayEffect 落记录（规格 5/7/12）。
     async choose(index, item) {
       try {
         const snapshot = await sync();
         const chosen = session.selectSong(index, item, session.lease());
-        session.note(index, chosen.item, session.lease());
+        const started = session.beginPlay(index, session.lease(), chosen.item);
         await session.settled();
-        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item, token: started.token } };
       } catch (error) { return failed(error); }
     },
     // 从上次歌曲播放：记录曲 → 第一首 → 空列表只提示。
@@ -732,9 +746,17 @@ function createLists({ capability, worker }) {
         const plan = session.restore(index);
         if (plan.kind === 'empty') return { ...view(snapshot), effect: { kind: 'hint', hint: plan.hint } };
         session.activate(index, session.lease());
-        session.note(index, plan.item, session.lease());
+        const started = session.beginPlay(index, session.lease(), plan.item);
         await session.settled();
-        return { ...view(snapshot), effect: { kind: 'play', item: plan.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: plan.item, token: started.token } };
+      } catch (error) { return failed(error); }
+    },
+    // 宿主真的开播之后才落记录；令牌过期（账号换了、列表被清空）就一个字段都不写。
+    async commitPlayEffect(token) {
+      try {
+        session.commitPlay(token, session.lease());
+        await session.settled();
+        return { ok: true, lists: view(await attach()).lists };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {

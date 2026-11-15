@@ -416,13 +416,22 @@ export function accountLists(adapter, options = {}) {
     },
     // 播放意图：插件先取令牌，真正调用宿主前再提交。确认清空或账号切换后令牌作废，
     // 迟到的结果在碰到宿主之前就被拒（规格 17；宿主的 clearQueue 不会撤回已解析的请求）。
-    beginPlay(index, lease) {
-      const { account } = selected();
+    // 带 song 时把这首歌的身份一起记下：只有宿主真的开始播放之后，调用方才用 commitPlay 落记录。
+    // 记录跟身份不跟索引，也不保存秒数（规格 10/12）；播放失败或账号换了，记录就停在原处不动。
+    beginPlay(index, lease, song) {
+      const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
+      let item = null;
+      if (song !== undefined && song !== null) {
+        const wanted = describeSong(song);
+        const at = indexOfItem(doc.lists[index].items, wanted);
+        if (at < 0) throw new Error('记录歌曲不在列表中');
+        item = { ...doc.lists[index].items[at] };
+      }
       const token = `play-${++playToken}`;
-      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index] });
-      return { token, index };
+      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
+      return { token, index, item };
     },
     commitPlay(token, lease) {
       const { account } = selected();
@@ -430,6 +439,10 @@ export function accountLists(adapter, options = {}) {
       const intent = intents.get(token);
       if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
       intents.delete(token);
+      if (intent.item) {
+        selected().doc.records[intent.index] = { ...intent.item };
+        persist(account.id);
+      }
       return true;
     },
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；

@@ -163,6 +163,12 @@
         const result = await next();
         if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
         view = { ...result, effect: await perform(result.effect) };
+        // 记录只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）都不改记录，
+        // 这样“旧账号迟到的云盘结果”既不会写进新账号，也不会顶掉用户原本的记录（验收 3/5/7）。
+        if (view.effect && view.effect.kind === 'play' && result.effect && typeof result.effect.token === 'string') {
+          const committed = await ui.commitPlayEffect(result.effect.token);
+          if (committed && committed.ok === true && Array.isArray(committed.lists)) view = { ...view, lists: committed.lists };
+        }
         paint();
         box.dataset.view = JSON.stringify({
           accountId: view.accountId, current: view.current, browsing: view.browsing,
