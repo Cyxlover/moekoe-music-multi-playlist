@@ -40,7 +40,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     runtime: {
       id,
       onMessage: { addListener: fn => listeners.push(fn) },
-      sendMessage: message => new Promise(resolve => { listeners[0](message, { id }, resolve); })
+      // refuseSave 让真 Worker 的写入被存储层拒绝（配额/权限这类真实失败），用来观察面板怎么报。
+      sendMessage: message => new Promise(resolve => { listeners[0](message, { id }, answer => { resolve(refuseSave && message.action === 'save' && answer?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : answer); }); })
     },
     storage: { local: {
       get: async name => (name in store ? { [name]: structuredClone(store[name]) } : {}),
@@ -89,7 +90,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   };
   const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
   await flush();
-  return { box, plays, pauses, flush, requests, doc: () => store[key], refuseSave };
+  return { box, plays, pauses, flush, requests, doc: () => store[key], refuseSave, host };
 }
 
 const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
@@ -307,4 +308,19 @@ test('a local entry whose file is gone keeps its place and the panel says why it
   assert.equal(ui.doc().accounts['900000001'].records[1].id, 'B', '原记录仍在');
   assert.equal(view(ui.box).playing, true, '当前音乐没有被这次失败打断（桩里没收到 pause）');
   assert.deepEqual(ui.pauses, []);
+});
+
+// ---- 本票（#6）：账号代次与失败归属 ----
+
+test('a save failure of the old account is not reported on the new account', async () => {
+  // 存储层拒绝写入（配额/权限这类真实失败）：旧账号的失败消息不能跟着账号一起搬到新账号上。
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001' }, refuseSave: true });
+  const [third] = named(ui.box, '列表 3', 'button');
+  await third.click(); await ui.flush();
+  assert.equal(view(ui.box).save, '配额已满：拒绝写入', '保存失败必须显式显示（验收 11）');
+  ui.host.accountId = '900000002';
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.equal(painted.accountId, '900000002');
+  assert.equal(painted.save, null, '旧账号的保存失败不得显示在新账号上（验收 5）');
 });
