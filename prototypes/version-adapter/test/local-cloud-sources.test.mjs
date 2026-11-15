@@ -108,7 +108,7 @@ test('a cloud result is only valid for the account generation that asked for it'
 // ---- 用假的宿主存储跑真实的读取代码：形状、权限、以及「不要替宿主建库」 ----
 
 function fakeIndexedDB({ databases = [], rows = {} } = {}) {
-  const calls = { names: 0, open: 0, gets: [] };
+  const calls = { names: 0, open: 0, gets: [], writes: [] };
   const api = {
     databases: async () => { calls.names += 1; return databases.map(name => ({ name })); },
     open: name => {
@@ -119,7 +119,10 @@ function fakeIndexedDB({ databases = [], rows = {} } = {}) {
         close() {},
         transaction: (store, mode) => {
           calls.lastStore = { store, mode };
-          return { objectStore: () => ({ get: key => { calls.gets.push(key); const get = { result: rows[key], onsuccess: null, onerror: null }; queueMicrotask(() => get.onsuccess?.()); return get; } }) };
+          // 写入口也接上：任何一个 put/delete/clear/add 都会被记下来，
+          // 这样「插件不动源文件、也不动宿主的句柄记录」是可观察的，而不是靠读代码相信。
+          const write = kind => (...args) => { calls.writes.push({ kind, store, mode, args }); return { onsuccess: null, onerror: null }; };
+          return { objectStore: () => ({ get: key => { calls.gets.push(key); const get = { result: rows[key], onsuccess: null, onerror: null }; queueMicrotask(() => get.onsuccess?.()); return get; }, put: write('put'), delete: write('delete'), clear: write('clear'), add: write('add') }) };
         }
       };
       queueMicrotask(() => request.onsuccess?.());
@@ -198,4 +201,25 @@ test('a handle implementation without a permission query is treated as readable'
   assert.equal(fact.permission, 'granted');
   // 没有 getFile 的东西根本不算句柄。
   assert.equal(await withIndexedDB(fakeIndexedDB({ databases: [LOCAL_DB], rows: { [LOCAL_KEY + 'LOCAL_A']: { handle: { name: 'x' } } } }), () => localSourceFact('LOCAL_A', [])).then(fact => fact.state), 'none');
+});
+
+// 验收 5 的「不删除、不复制源文件」：整个判定路径（含查记录、权限、回退读记录）只能读，
+// 不能写宿主的句柄记录，更不能碰源文件。写入口全部接在这份假存储上，所以能直接观察。
+test('resolving a local source never writes to the host database and never touches the source file', async () => {
+  const readable = { getFile: async () => new Blob(['x']), queryPermission: async () => 'granted' };
+  const denied = { getFile: async () => new Blob(['x']), queryPermission: async () => 'denied' };
+  const fake = fakeIndexedDB({ databases: [LOCAL_DB], rows: { [LOCAL_KEY + 'LOCAL_A']: { handle: readable }, [LOCAL_KEY + 'LOCAL_B']: { handle: denied } } });
+  const granted = await withIndexedDB(fake, () => localSourceFact('LOCAL_A', []));
+  const rejected = await withIndexedDB(fake, () => localSourceFact('LOCAL_B', []));
+  const absent = await withIndexedDB(fake, () => localSourceFact('LOCAL_MISSING', []));
+  assert.equal(localPlayGuard(granted).play, true);
+  assert.equal(localPlayGuard(granted).kind, 'handle');
+  // 权限失效也要先读到记录再判定，但判定本身只是读。
+  assert.equal(rejected.state, 'handle');
+  assert.equal(localPlayGuard(rejected).play, false);
+  assert.equal(localPlayGuard(rejected).kind, 'no-permission');
+  assert.equal(absent.state, 'none');
+  assert.equal(localPlayGuard(absent).kind, 'no-record');
+  assert.deepEqual(fake.calls.writes, [], '读取判定不许写宿主的句柄记录');
+  assert.deepEqual(fake.calls.lastStore, { store: LOCAL_STORE, mode: 'readonly' });
 });
