@@ -70,6 +70,13 @@ export function createLists({ capability, worker }) {
 
   const failed = error => ({ ok: false, error: String(error?.message ?? error) });
 
+  // 菜单上下文里的租约：capture 时记下账号代次，点击时用实时代次比对（规格 9）。
+  // 过期就拒绝提交——不能把「A 账号菜单里选的歌」写进 B 账号的列表。
+  function currentLease() { return accountId === null ? null : { id: accountId, generation }; }
+  function assertCurrent(lease) {
+    if (!lease || lease.id !== accountId || lease.generation !== generation) throw new Error('账号已切换：拒绝过期操作');
+  }
+
   // 任何一次面板操作都先同步一次宿主状态：账号若已切换，attach 会推进代次、旧上下文立即失效（规格 6），
   // 并把宿主此刻播的歌记进当前列表（规格 12）。先 settled 再记录，才不会把记录写进旧账号的分区。
   async function sync() {
@@ -136,6 +143,64 @@ export function createLists({ capability, worker }) {
         const saved = session.rename(index, name, session.lease());
         await session.settled();
         return { ...view(snapshot), name: saved };
+      } catch (error) { return failed(error); }
+    },
+    // 菜单打开的瞬间取租约（不 await：菜单项要同步出现），点击时再拿它来对账（规格 9）。
+    lease() { return currentLease(); },
+    // 菜单点选：往目标列表末尾追加。三态回报——加好了 / 已经有了 / 需要选来源。
+    // 任何一次写都在租约校验之后，过期上下文一个字段都写不进去（验收 6）。
+    async addTo(index, song, lease, choice) {
+      try {
+        assertCurrent(lease);
+        await session.settled();
+        const snapshot = await attach();
+        // 快照可能刚刚发现账号变了：attach 已推进代次，这里必须再校验一次。
+        assertCurrent(lease);
+        const outcome = choice
+          ? session.resolve(index, song, session.lease(), choice)
+          : session.append(index, song, session.lease());
+        await session.settled();
+        return { ...view(snapshot), outcome };
+      } catch (error) { return failed(error); }
+    },
+    // 拖动排序：只动列表顺序，不碰播放（规格 17）。
+    async reorder(index, item, to) {
+      try {
+        const snapshot = await sync();
+        session.move(index, item, to, session.lease());
+        await session.settled();
+        return view(snapshot);
+      } catch (error) { return failed(error); }
+    },
+    // 普通移除：不打断当前播放、不删任何文件（规格 17）。
+    async removeSong(index, item) {
+      try {
+        const snapshot = await sync();
+        const outcome = session.remove(index, item, session.lease());
+        await session.settled();
+        return { ...view(snapshot), removed: outcome };
+      } catch (error) { return failed(error); }
+    },
+    // 清空第一步：只申请令牌，不动任何数据（规格 17：未确认前不清）。
+    async requestClear(index) {
+      try {
+        const snapshot = await sync();
+        const request = session.requestClear(index, session.lease());
+        await session.settled();
+        return { ...view(snapshot), request };
+      } catch (error) { return failed(error); }
+    },
+    // 清空第二步：确认后清条目与记录。清的是**当前**列表时先让宿主停下，
+    // 否则歌还在放、列表却空了；清其他列表不碰播放（验收 11）。
+    async confirmClear(token, index) {
+      try {
+        const snapshot = await sync();
+        const stopping = index === session.current();
+        if (stopping) await capability('pause');
+        const cleared = session.confirmClear(token, session.lease());
+        await session.settled();
+        const after = await attach();
+        return { ...view(after), cleared, stopped: stopping };
       } catch (error) { return failed(error); }
     },
     async close() { await session.close(); }

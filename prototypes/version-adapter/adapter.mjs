@@ -1,5 +1,5 @@
 // PROTOTYPE. These are private build-specific entry points, not official APIs.
-import { LIST_COUNT, emptyAccount, accountShape, importQueue, addItem, moveItem, removeItem, restorePlan, renameList, indexOfItem } from './list-store.mjs';
+import { LIST_COUNT, emptyAccount, accountShape, importQueue, addItem, moveItem, removeItem, restorePlan, renameList, identify, indexOfItem, planAdd, resolveConflict } from './list-store.mjs';
 
 export const BUILD = Object.freeze({ version: '1.7.2', script: 'index-8oha73DT.js', sha256: '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee' });
 export const unref = value => value && value.__v_isRef === true ? value.value : value;
@@ -252,6 +252,37 @@ export function accountLists(adapter, options = {}) {
       const outcome = addItem(doc.lists[index].items, item);
       if (outcome.added) persist(account.id);
       return outcome;
+    },
+    // 菜单点选统一走这里：往目标列表末尾追加，不切列表、不改记录、不碰播放（规格 13）。
+    // 返回三态而不是抛错，菜单才能区分「加好了」「已经有了」「要我选来源」三种提示。
+    append(index, song, lease) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
+      const item = describeSong(song);
+      if (typeof item.hash !== 'string' || !item.hash.trim()) throw new Error('缺少宿主 hash：拒绝添加');
+      const plan = planAdd(doc.lists[index].items, item);
+      if (plan.kind === 'conflict') return { status: 'conflict', ...plan };
+      if (plan.kind === 'duplicate') return { status: 'duplicate', hint: '已存在', length: doc.lists[index].items.length };
+      doc.lists[index].items.push({ source: item.source, id: item.id, hash: item.hash, name: item.name });
+      persist(account.id);
+      return { status: 'appended', length: doc.lists[index].items.length };
+    },
+    // 冲突三选落地。只有 replace 动数据；记录原本指向被替换的那一首时，跟着换成新身份（还是同一首歌）。
+    resolve(index, song, lease, choice) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
+      const item = describeSong(song);
+      const outcome = resolveConflict(doc.lists[index].items, item, choice);
+      if (outcome.status === 'replaced') {
+        const record = doc.records[index];
+        if (record && identify(record) === identify(outcome.previous)) {
+          doc.records[index] = { source: item.source, id: item.id, hash: item.hash, name: item.name };
+        }
+        persist(account.id);
+      }
+      return { status: outcome.status, at: outcome.at, previous: outcome.previous };
     },
     // 记录只保存歌曲身份；不保存歌曲内秒数（规格 10/12）。
     note(index, song, lease) {
