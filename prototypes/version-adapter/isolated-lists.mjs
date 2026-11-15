@@ -23,13 +23,42 @@ export function createLists({ capability, worker }) {
     }
   });
 
+  // 退出登录或切换账号：先让旧账号在保存链上的写入落地（此刻它还是活动账号），再暂停宿主播放。
+  // 暂停走能力层已有的 pause 动作，不新造宿主调用；宿主拒绝暂停也不能连累账号切换本身。
+  async function stopPlayback() {
+    await session.settled();
+    try { await capability('pause'); } catch { /* 宿主拒绝暂停不影响账号切换 */ }
+  }
+
+  // 退出登录：不建访客列表集（规格 7），并让旧账号的播放停下来（验收 1）。
+  // 只要已经不在登录态，重复的「未登录」快照不会再暂停一次，也不会再写存储。
+  async function signOut() {
+    if (accountId === null) return;
+    await stopPlayback();
+    accountId = null;
+    generation += 1;
+    queue = [];
+    for (const fn of accountListeners) fn({ id: null, generation });
+  }
+
   // 取一次宿主快照。账号变了就推进代次：切走前拿到的租约、菜单上下文、在途结果全部作废（规格 6）。
   async function attach() {
     const snapshot = await capability('snapshot');
-    if (!snapshot || snapshot.ok !== true) throw new Error(snapshot?.error ?? '宿主快照不可用');
-    if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') throw new Error('未登录');
+    if (!snapshot || snapshot.ok !== true) {
+      if (snapshot?.kind === 'signed-out') await signOut();
+      throw new Error(snapshot?.error ?? '宿主快照不可用');
+    }
+    if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') {
+      await signOut();
+      throw new Error('未登录');
+    }
     queue = Array.isArray(snapshot.queue) ? snapshot.queue : [];
     if (snapshot.accountId !== accountId) {
+      // 切换账号：旧账号数据先落地，再暂停宿主，最后才推进代次。
+      // 顺序不能反：保存必须算在旧账号名下，暂停必须在旧账号还活着的时候发。
+      // 首次登录不算切换：没有「上一个账号」在放歌，不该替用户停掉宿主当前的播放。
+      const previous = accountId;
+      if (previous !== null) await stopPlayback();
       accountId = snapshot.accountId;
       generation += 1;
       for (const fn of accountListeners) fn({ id: accountId, generation });

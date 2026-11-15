@@ -77,7 +77,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     while (requests.length) {
       const { message } = requests.shift();
       const result = message.action === 'snapshot'
-        ? { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: Boolean(now) }
+        // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
+        ? (host?.signedOut
+          ? { ok: false, kind: 'signed-out', error: '未登录' }
+          : { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: Boolean(now) })
         : message.action === 'play'
           ? (failPlay
             ? { ok: false, ...failPlay }
@@ -323,4 +326,57 @@ test('a save failure of the old account is not reported on the new account', asy
   const painted = view(ui.box);
   assert.equal(painted.accountId, '900000002');
   assert.equal(painted.save, null, '旧账号的保存失败不得显示在新账号上（验收 5）');
+});
+
+const seeded = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A', 'A'));
+  account.lists[1].items.push(online('B', 'B'), online('C', 'C'));
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+
+test('switching accounts saves the old account, pauses the host and gives the new account five empty lists', async () => {
+  const ui = await panel({ seed: seeded(), host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001', current: { hash: 'A', name: 'A' } } });
+  // 切走之前改一次：浏览列表 3。这次改动必须先落进旧账号，不能随代次一起丢掉。
+  const [third] = named(ui.box, '列表 3', 'button');
+  await third.click(); await ui.flush();
+  ui.host.accountId = '900000002';
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // ① 旧账号最后一次改动已持久化
+  assert.equal(ui.doc().accounts['900000001'].browsing, 2, '切走前的浏览位置要留在旧账号里');
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[1].items.map(item => item.id), ['B', 'C'], '旧账号的条目一首都不许丢');
+  // ② 宿主收到暂停（且只在这一刻收到）
+  assert.deepEqual(ui.pauses, [true], '切换账号要暂停宿主播放');
+  // ③ 新账号拿到的是空的五列表
+  assert.equal(painted.accountId, '900000002');
+  assert.deepEqual(painted.lists.map(list => list.count), [0, 0, 0, 0, 0], '新账号不继承旧账号的列表');
+  assert.deepEqual(painted.lists.map(list => list.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
+  // ④ 登录/切换本身不产生播放
+  assert.deepEqual(ui.plays, [], '切换账号后插件不得自动开始播放');
+});
+
+test('a refresh without an account change never pauses playback', async () => {
+  const ui = await panel({ seed: seeded(), host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001', current: { hash: 'A', name: 'A' } } });
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  await named(ui.box, '列表 2', 'button')[0].click(); await ui.flush();
+  assert.deepEqual(ui.pauses, [], '账号没变就不许暂停');
+  assert.deepEqual(ui.plays, []);
+});
+
+test('signing out pauses playback once and never creates a visitor list set', async () => {
+  const ui = await panel({ seed: seeded(), host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001', current: { hash: 'A', name: 'A' } } });
+  const stored = JSON.stringify(ui.doc());
+  ui.host.signedOut = true;
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  assert.deepEqual(ui.pauses, [true], '退出登录要暂停宿主播放');
+  assert.equal(JSON.stringify(ui.doc()), stored, '未登录不得写存储、不得建访客列表集');
+  assert.deepEqual(Object.keys(ui.doc().accounts), ['900000001'], '只保留真正登录过的账号');
+  assert.equal(view(ui.box).ok, false);
+  assert.equal(view(ui.box).error, '未登录');
+  assert.deepEqual(ui.plays, []);
 });
