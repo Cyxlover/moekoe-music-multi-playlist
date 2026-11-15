@@ -126,7 +126,13 @@ async function perform(action, payload) {
   try { proof = await verifyBuild(document, bytes); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
   const host = connectHost(document, proof);
   try {
-    if (action === 'snapshot') return { ok: true, ...summary(host) };
+    // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
+    // 这时如实报告「未登录」，而不是交回一个没有账号的快照：上层据此不启用列表功能（规格 7）。
+    if (action === 'snapshot') {
+      const accountId = host.account().id;
+      if (typeof accountId !== 'string' || accountId === '') return { ok: false, kind: 'signed-out', error: '未登录' };
+      return { ok: true, ...summary(host) };
+    }
     if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
     if (action === 'append') {
       const target = song(payload);

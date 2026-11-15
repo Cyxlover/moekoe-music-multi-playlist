@@ -10,8 +10,11 @@
   if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
   window.addEventListener('error', e => state.errors.push(String(e.message).slice(0, 250)));
   window.addEventListener('unhandledrejection', e => state.errors.push(String(e.reason?.message || e.reason).slice(0, 250)));
+  // `signedout=1` 让宿主以「未登录」启动：MoeData 里没有 UserInfo，等价于用户还没登录就打开了客户端。
+  // 只用于测试替身，登录仍由测试脚本调用宿主自己的 MoeData Store 完成（见 test/mv3-electron.cjs 的 switchAccount）。
+  const signedOut = new URLSearchParams(location.search).get('signedout') === '1';
   const user = { userid: 900000001, nickname: '原型测试账号 A', pic: '', vip_type: 0 };
-  if (!(resumed && accountReload)) localStorage.setItem('MoeData', JSON.stringify({ UserInfo: user, Device: {}, Config: {} }));
+  if (!(resumed && accountReload)) localStorage.setItem('MoeData', JSON.stringify({ UserInfo: signedOut ? null : user, Device: {}, Config: {} }));
   if (!resumed) localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
     { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
     { id: 2, hash: 'D', name: 'D', author: 'fixture', timeLength: 1200 }

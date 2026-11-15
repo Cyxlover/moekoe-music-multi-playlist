@@ -153,8 +153,12 @@ export function indexOfItem(items, item) {
   return items.findIndex(kept => identify(kept) === key);
 }
 
-// 首次导入：只有第一次在已登录状态启用时把宿主的原有队列整体归入列表 1。
-// 标记写进持久化文档，重载、重启、换账号都不会重复导入。
+// 首次导入的触发时机（规格 7，明确规则）：**插件首次进入「已登录且列表功能可用」状态的那一刻**触发，
+// 全局只触发一次。具体分两种入口：
+//   1. 启用时宿主已登录 —— 启用那一刻导入它当时的宿主队列；
+//   2. 启用时宿主未登录 —— 不导入也不建列表（列表功能不启用），等第一个账号登录时导入那个账号当时的宿主队列。
+// 无论哪种入口，`imported.done` 一旦写入就永久消耗：之后出现的任何新账号都只拿到 5 个空列表。
+// 因此导入的是「宿主当时的队列原样」，不等待、不延迟、不重试——宿主此刻有什么就导入什么。
 export function importQueue(root, accountId, entries) {
   assertAccountId(accountId);
   if (root.imported.done) return { imported: false, count: 0 };

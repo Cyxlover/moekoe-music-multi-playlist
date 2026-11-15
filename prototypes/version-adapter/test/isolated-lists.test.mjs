@@ -38,6 +38,8 @@ function hostStub({ queue = [], accountId = '900000001', current = null } = {}) 
     get queue() { return songs.map(song => ({ ...song })); },
     get current() { return now; },
     async capability(action, payload) {
+      // 未登录时宿主没有账号：能力层如实报告「未登录」（与 capability-bridge.txt 的 snapshot 分支一致）。
+      if (accountId === null) return { ok: false, kind: 'signed-out', error: '未登录' };
       if (action === 'snapshot') return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing: Boolean(now) };
       if (action === 'play') { plays.push({ ...payload }); now = { ...payload }; return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing: true }; }
       return { ok: false, error: 'unsupported action' };
@@ -195,4 +197,18 @@ test('the panel only ever sends actions the worker defines', async () => {
   await lists.open(); await lists.browse(1); await lists.choose(1, online('Q')); await lists.resume(1); await lists.rename(1, 'x');
   await lists.close();
   assert.deepEqual([...seen].sort(), ['open', 'save']);
+});
+
+test('a signed-out host enables no lists and writes nothing', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A'), accountId: null });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const opened = await lists.open();
+  // 未登录：列表功能不启用，面板拿不到列表，也不会去开账号分区。
+  assert.equal(opened.ok, false);
+  assert.match(opened.error, /未登录/);
+  assert.deepEqual(store.writes, []);
+  // 这一层没有被要求播任何东西，所以宿主播放动作一个都没发生。
+  assert.deepEqual(host.plays, []);
+  await lists.close();
 });

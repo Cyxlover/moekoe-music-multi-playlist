@@ -22,11 +22,21 @@
   const refreshButton = document.createElement('button'); refreshButton.textContent = '刷新';
   const output = document.createElement('output');
   box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output);
-  document.body.append(box);
+  // 面板不在这里挂载：未登录时列表功能不启用，页面上不该出现列表（规格 7）。
+  // 只有确认宿主已经登录，才把它挂上（见下面的 start 与 mount）。
+  let mounted = false;
+  const mount = () => {
+    if (mounted) return;
+    mounted = true;
+    document.body.append(box);
+  };
 
   let pending = null;
   let ui = null;
   let view = null;
+  let closed = false;
+  let timer = null;
+  const delay = ms => new Promise(resolve => { timer = setTimeout(resolve, ms); });
 
   const capability = (action, payload) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
@@ -120,26 +130,39 @@
     });
   });
 
+  const probe = async () => {
+    try { return await worker({ action: 'alive', accountId: view.accountId }); } catch { return { ok: false }; }
+  };
+
+  // 未登录就启用插件时，列表功能不启用：不建列表、不显示面板、不接管任何播放入口。
+  // 登录是宿主自己的事，隔离世界订阅不到页面 Store，只能轮询只读快照来发现「已经登录了」。
+  // 真实客户端登录后多半会重载页面（新页面会重新注入），轮询只是兜底路径；这一点标注为待验证。
+  const POLL_MS = 1000;
   const start = async () => {
     ui = api.createLists({ capability, worker });
-    const opened = await ui.open();
+    let opened = await ui.open();
+    while (opened.ok !== true && !closed) {
+      box.dataset.waiting = JSON.stringify(opened);
+      await delay(POLL_MS);
+      if (closed) return;
+      opened = await ui.open();
+    }
+    if (closed) return;
+    delete box.dataset.waiting;
     view = opened;
     // Worker 的实例令牌只在内存里：故意放出来，好让隔离场景看得出「Worker 被回收过、列表照样还在」。
     // Worker 对每个动作都要求合法账号标识，所以探活也要带上当前账号。
-    let instance = null;
-    try { instance = (await worker({ action: 'alive', accountId: view.accountId }))?.instance ?? null; } catch { instance = null; }
-    if (opened.ok === true) {
-      paint();
-      box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance, lists: opened.lists, imported: opened.imported });
-    } else {
-      box.dataset.ready = JSON.stringify(opened);
-      output.textContent = JSON.stringify(opened);
-    }
+    const answer = await probe();
+    mount();
+    paint();
+    box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance: answer?.instance ?? null, lists: opened.lists, imported: opened.imported });
   };
 
   void start().catch(error => { box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) }); });
 
   window.addEventListener('pagehide', async () => {
+    closed = true;
+    if (timer) clearTimeout(timer);
     window.removeEventListener('message', receive);
     if (pending) clearTimeout(pending.timer);
     pending = null;
