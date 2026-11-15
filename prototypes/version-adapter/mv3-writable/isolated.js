@@ -19,8 +19,9 @@
   const nameInput = document.createElement('input');
   nameInput.placeholder = '新名称';
   const renameButton = document.createElement('button'); renameButton.textContent = '重命名当前浏览的列表';
+  const refreshButton = document.createElement('button'); refreshButton.textContent = '刷新';
   const output = document.createElement('output');
-  box.append(label, hint, rows, songs, nameInput, renameButton, output);
+  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output);
   document.body.append(box);
 
   let pending = null;
@@ -103,6 +104,11 @@
     const next = nameInput.value;
     nameInput.value = '';
     void command(() => ui.rename(view.browsing, next));
+  });
+  // 刷新：重取宿主快照并记录宿主自己播到哪首；不改当前列表，也不改浏览列表。
+  refreshButton.addEventListener('click', () => {
+    if (!ui) return;
+    void command(() => ui.refresh());
   });
 
   const start = async () => {

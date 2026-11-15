@@ -83,6 +83,8 @@ export function accountLists(adapter, options = {}) {
   const intents = new Map();
   const epochs = Array.from({ length: LIST_COUNT }, () => 0);
   const errorListeners = new Set();
+  // 本会话里每个账号「首次导入」的结果（内存，不持久化）。
+  const firstImports = new Map();
   let imported = { done: false, accountId: null };
   let readyState = { ok: true, mode: store ? 'persistent' : 'memory' };
   let confirmToken = 0;
@@ -154,7 +156,10 @@ export function accountLists(adapter, options = {}) {
     const outcome = importQueue(root, accountId, backlog.entries);
     imported = root.imported;
     const state = { ok: true, mode: 'persistent', generation: opened.generation, imported: { ...imported } };
-    return { state, firstImport: outcome.imported ? { ...outcome, skipped: backlog.skipped } : null };
+    // 首次导入只发生一次，但「这次启用刚导入了几首」要能被任何一次打开回报：记在会话内存里，
+    // 否则先由账号监听触发导入、再调 ready() 时，面板就看不到那句一次性说明了。
+    if (outcome.imported) firstImports.set(accountId, { ...outcome, skipped: backlog.skipped });
+    return { state, firstImport: firstImports.get(accountId) ?? null };
   }
   if (typeof adapter.onAccount === 'function') {
     detached = adapter.onAccount(({ id }) => {

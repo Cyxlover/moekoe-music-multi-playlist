@@ -251,6 +251,8 @@ function accountLists(adapter, options = {}) {
   const intents = new Map();
   const epochs = Array.from({ length: LIST_COUNT }, () => 0);
   const errorListeners = new Set();
+  // 本会话里每个账号「首次导入」的结果（内存，不持久化）。
+  const firstImports = new Map();
   let imported = { done: false, accountId: null };
   let readyState = { ok: true, mode: store ? 'persistent' : 'memory' };
   let confirmToken = 0;
@@ -322,7 +324,10 @@ function accountLists(adapter, options = {}) {
     const outcome = importQueue(root, accountId, backlog.entries);
     imported = root.imported;
     const state = { ok: true, mode: 'persistent', generation: opened.generation, imported: { ...imported } };
-    return { state, firstImport: outcome.imported ? { ...outcome, skipped: backlog.skipped } : null };
+    // 首次导入只发生一次，但「这次启用刚导入了几首」要能被任何一次打开回报：记在会话内存里，
+    // 否则先由账号监听触发导入、再调 ready() 时，面板就看不到那句一次性说明了。
+    if (outcome.imported) firstImports.set(accountId, { ...outcome, skipped: backlog.skipped });
+    return { state, firstImport: firstImports.get(accountId) ?? null };
   }
   if (typeof adapter.onAccount === 'function') {
     detached = adapter.onAccount(({ id }) => {
@@ -579,14 +584,22 @@ function createLists({ capability, worker }) {
 
   const failed = error => ({ ok: false, error: String(error?.message ?? error) });
 
+  // 任何一次面板操作都先同步一次宿主状态：账号若已切换，attach 会推进代次、旧上下文立即失效（规格 6），
+  // 并把宿主此刻播的歌记进当前列表（规格 12）。先 settled 再记录，才不会把记录写进旧账号的分区。
+  async function sync() {
+    const snapshot = await attach();
+    await session.settled();
+    recordNative(snapshot);
+    return snapshot;
+  }
+
   return {
     accountId() { return accountId; },
     // 面板加载：取快照、按需首次导入、把结果和保存状态交回给调用方。
     async open() {
       try {
-        const snapshot = await attach();
+        const snapshot = await sync();
         await session.ready();
-        recordNative(snapshot);
         await session.settled();
         return view(snapshot);
       } catch (error) { return failed(error); }
@@ -594,8 +607,7 @@ function createLists({ capability, worker }) {
     // 刷新：重取快照并记录宿主自己播到哪首。不改变当前列表与浏览列表。
     async refresh() {
       try {
-        const snapshot = await attach();
-        recordNative(snapshot);
+        const snapshot = await sync();
         await session.settled();
         return view(snapshot);
       } catch (error) { return failed(error); }
@@ -603,41 +615,41 @@ function createLists({ capability, worker }) {
     // 点列表名称：只浏览。不切歌、不改当前列表、不产生播放效果（规格 12）。
     async browse(index) {
       try {
-        await attach();
+        const snapshot = await sync();
         session.browse(index, session.lease());
         await session.settled();
-        return view(null);
+        return view(snapshot);
       } catch (error) { return failed(error); }
     },
     // 点某首歌：该列表成为当前列表，并把这首歌交回调用方去从头播放。
     // 本层不调用宿主播放方法，所以“返回了歌曲对象”与“真的开播”不会混为一谈（规格 16）。
     async choose(index, item) {
       try {
-        await attach();
+        const snapshot = await sync();
         const chosen = session.selectSong(index, item, session.lease());
         session.note(index, chosen.item, session.lease());
         await session.settled();
-        return { ...view(null), effect: { kind: 'play', item: chosen.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item } };
       } catch (error) { return failed(error); }
     },
     // 从上次歌曲播放：记录曲 → 第一首 → 空列表只提示。
     async resume(index) {
       try {
-        await attach();
+        const snapshot = await sync();
         const plan = session.restore(index);
-        if (plan.kind === 'empty') return { ...view(null), effect: { kind: 'hint', hint: plan.hint } };
+        if (plan.kind === 'empty') return { ...view(snapshot), effect: { kind: 'hint', hint: plan.hint } };
         session.activate(index, session.lease());
         session.note(index, plan.item, session.lease());
         await session.settled();
-        return { ...view(null), effect: { kind: 'play', item: plan.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: plan.item } };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {
       try {
-        await attach();
+        const snapshot = await sync();
         const saved = session.rename(index, name, session.lease());
         await session.settled();
-        return { ...view(null), name: saved };
+        return { ...view(snapshot), name: saved };
       } catch (error) { return failed(error); }
     },
     async close() { await session.close(); }
