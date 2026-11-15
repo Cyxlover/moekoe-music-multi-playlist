@@ -121,7 +121,7 @@ test('clicking a song in the browsed list makes it current and actually starts t
   const painted = view(ui.box);
   assert.equal(painted.current, 1, '点歌才把该列表设为当前列表');
   assert.equal(painted.browsing, 1);
-  assert.deepEqual(ui.plays, [{ hash: 'Z', name: 'Z' }], '点歌要真的开播这一首');
+  assert.deepEqual(ui.plays, [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z' }], '点歌要真的开播这一首');
   assert.deepEqual(painted.effect, { kind: 'play', hash: 'Z' });
   assert.equal(ui.doc().accounts['900000001'].current, 1);
 });

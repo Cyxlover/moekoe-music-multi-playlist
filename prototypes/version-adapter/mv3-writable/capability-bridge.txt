@@ -4,7 +4,7 @@ window.__moekoeCapabilityBridge = true;
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
 const ACTIONS = new Set(['snapshot', 'append', 'play', 'pause']);
-const LIMITS = { name: 200, hash: 64 };
+const LIMITS = { name: 200, hash: 64, id: 128 };
 
 function bytes(url) {
   return new Promise((resolve, reject) => {
@@ -20,6 +20,15 @@ const song = value => {
   if (Object.keys(value).sort().join(',') !== 'hash,name') return null;
   if (!text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
   return { hash: value.hash, name: value.name };
+};
+// 点歌/恢复带的是持久化的来源描述（source,id,hash,name）：来源决定用哪个宿主入口，
+// 不能靠歌名或显示文本去猜（规格 11）。字段集合必须精确相等，多一个就整条拒绝。
+const SOURCES = new Set(['online', 'local', 'cloud']);
+const entry = value => {
+  if (!value || typeof value !== 'object') return null;
+  if (Object.keys(value).sort().join(',') !== 'hash,id,name,source') return null;
+  if (!SOURCES.has(value.source) || !text(value.id, LIMITS.id) || !text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
+  return { source: value.source, id: value.id, hash: value.hash, name: value.name };
 };
 // `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
 // currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
@@ -42,10 +51,23 @@ async function perform(action, payload) {
   try {
     if (action === 'snapshot') return { ok: true, ...summary(host) };
     if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
-    const target = song(payload);
-    if (!target) return { ok: false, error: 'unsupported payload' };
-    if (action === 'append') await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
-    if (action === 'play') await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
+    if (action === 'append') {
+      const target = song(payload);
+      if (!target) return { ok: false, error: 'unsupported payload' };
+      await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
+      return { ok: true, ...summary(host) };
+    }
+    // `play` 的宿主入口与 #2 已实测的点播一致：`addSongToQueue(hash, name, album, author)` 会真的开始播放
+    // 这一首（test/mv3-electron.cjs 的 selectD/start/playRestored 都走它，证据见
+    // docs/validation/ordinary-queue-file-fixture.md 的 ordinary-select-start / ordinary-restore）。
+    // 云盘用 `addCloudMusicToQueue(hash, name, author, timelen, album)`，见同文件的 startCloud。
+    const chosen = entry(payload);
+    if (!chosen) return { ok: false, error: 'unsupported payload' };
+    if (chosen.source === 'online') await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture');
+    else if (chosen.source === 'cloud') await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, 'fixture', 0, '');
+    // 本地歌靠 File 播放（addLocalMusicToQueue 需要 File 对象），而插件只存可重建的描述、不存文件，
+    // 所以这里明确拒绝，而不是假装开始播放（规格 11 与 16）。
+    else return { ok: false, error: '本地歌曲需要文件，插件不持有文件：无法从这里开始播放' };
     return { ok: true, ...summary(host) };
   } catch (error) {
     return { ok: false, error: String(error && error.message || error) };

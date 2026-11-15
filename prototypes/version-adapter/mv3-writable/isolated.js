@@ -48,11 +48,13 @@
   const worker = message => chrome.runtime.sendMessage(message);
 
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
+  // 交出去的是持久化描述本身（不猜来源、不带 File），能力层按 source 决定走哪个宿主入口。
   const perform = async effect => {
     if (!effect) return null;
     if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
-    const played = await capability('play', { hash: effect.item.hash, name: effect.item.name });
-    return played.ok === true ? { kind: 'play', hash: effect.item.hash } : { kind: 'failed', error: played.error };
+    const item = effect.item;
+    const played = await capability('play', { source: item.source, id: item.id, hash: item.hash, name: item.name });
+    return played.ok === true ? { kind: 'play', hash: item.hash } : { kind: 'failed', error: played.error };
   };
 
   const paint = () => {
@@ -107,8 +109,16 @@
     ui = api.createLists({ capability, worker });
     const opened = await ui.open();
     view = opened;
-    if (opened.ok === true) { paint(); box.dataset.ready = JSON.stringify({ accountId: opened.accountId, lists: opened.lists, imported: opened.imported }); }
-    else { box.dataset.ready = JSON.stringify(opened); output.textContent = JSON.stringify(opened); }
+    // Worker 的实例令牌只在内存里：故意放出来，好让隔离场景看得出「Worker 被回收过、列表照样还在」。
+    let instance = null;
+    try { instance = (await worker({ action: 'alive' }))?.instance ?? null; } catch { instance = null; }
+    if (opened.ok === true) {
+      paint();
+      box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance, lists: opened.lists, imported: opened.imported });
+    } else {
+      box.dataset.ready = JSON.stringify(opened);
+      output.textContent = JSON.stringify(opened);
+    }
   };
 
   void start().catch(error => { box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) }); });
