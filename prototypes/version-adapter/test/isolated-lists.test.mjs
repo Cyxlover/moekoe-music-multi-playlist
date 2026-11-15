@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLists } from '../isolated-lists.mjs';
+import { describeSong } from '../adapter.mjs';
 import { accountFor, emptyRoot } from '../list-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -35,6 +36,9 @@ function hostStub({ queue = [], accountId = '900000001', current = null } = {}) 
   let songs = queue.map(song => ({ ...song }));
   let now = current;
   let playing = Boolean(current);
+  // 与真能力层一致：快照里的队列是**来源描述**（capability-bridge 的 summary 对每首歌跑了 describeSong），
+  // 不是宿主原始对象。假宿主必须照这个契约给数据，否则测出来的就是假的来源识别。
+  const described = () => songs.map(song => describeSong(song));
   return {
     plays,
     pauses,
@@ -44,8 +48,8 @@ function hostStub({ queue = [], accountId = '900000001', current = null } = {}) 
     async capability(action, payload) {
       // 未登录时宿主没有账号：能力层如实报告「未登录」（与 capability-bridge.txt 的 snapshot 分支一致）。
       if (accountId === null) return { ok: false, kind: 'signed-out', error: '未登录' };
-      if (action === 'snapshot') return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing };
-      if (action === 'play') { plays.push({ ...payload }); now = { ...payload }; playing = true; return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing: true }; }
+      if (action === 'snapshot') return { ok: true, accountId, queue: described(), current: now, playing };
+      if (action === 'play') { plays.push({ ...payload }); now = { ...payload }; playing = true; return { ok: true, accountId, queue: described(), current: now, playing: true }; }
       // pause：宿主 pause 之后 currentSong 仍留着上一首，只有 playing 变假（与 #2 观察一致）。
       if (action === 'pause') { pauses.push(true); playing = false; return { ok: true, playing: false }; }
       return { ok: false, error: 'unsupported action' };
@@ -351,5 +355,131 @@ test('a clear that was never confirmed changes nothing', async () => {
   assert.deepEqual(after.lists.map(list => list.count), [2, 0, 0, 0, 0]);
   assert.deepEqual(host.pauses, []);
   assert.equal(host.playing, true);
+  await lists.close();
+});
+
+// 第三种来源：本地（isLocal）与云盘（isCloud）。夹具里的 file 与临时地址都是**合成载荷**，
+// 只用来验证「按来源识别、只存身份」这一层；真实文件系统授权与真实云盘鉴权不在本层能力内。
+const localSong = (hash, name = hash) => ({ hash, name, isLocal: true, file: { size: 1 } });
+const cloudSong = (hash, name = hash) => ({ hash, name, isCloud: true, url: 'blob:http://127.0.0.1/temporary' });
+
+test('a mixed host queue keeps each song own source and stores nothing but its identity', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const opened = await lists.open();
+  assert.deepEqual(opened.imported, { count: 3, skipped: 0 });
+  const items = store.doc().accounts['900000001'].lists[0].items;
+  assert.deepEqual(items, [
+    { source: 'online', id: 'A', hash: 'A', name: 'A' },
+    { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' },
+    { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' }
+  ]);
+  // 键集合恰好是 hash/id/name/source：File、句柄、临时地址没有一条混进持久化（验收 4）。
+  for (const item of items) assert.deepEqual(Object.keys(item).sort(), ['hash', 'id', 'name', 'source']);
+  const stored = JSON.stringify(store.doc());
+  assert.equal(stored.includes('blob:'), false, stored);
+  assert.equal(/"(file|handle|url|blob)"\s*:/.test(stored), false, stored);
+  await lists.close();
+});
+
+test('the record is a local identity, so the same local song resumes after a reload', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
+  const first = createLists({ capability: host.capability, worker: store.worker });
+  await first.open();
+  const picked = await first.choose(0, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
+  assert.equal(picked.effect.item.source, 'local');
+  // 宿主还没开播：记录必须是空的，不能把没播的歌写进记录。
+  assert.equal(picked.lists[0].record, null);
+  const committed = await first.commitPlayEffect(picked.effect.token);
+  assert.equal(committed.ok, true);
+  assert.equal(committed.lists[0].record, 'local_FIXTURE');
+  await first.close();
+
+  // 重载：新的面板实例读同一份存储，恢复用的是身份而不是下标。
+  const second = createLists({ capability: host.capability, worker: store.worker });
+  await second.open();
+  const resumed = await second.resume(0);
+  assert.deepEqual(resumed.effect.item, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
+  assert.equal(resumed.effect.item.hash, 'local_FIXTURE', '恢复的必须还是那条本地条目');
+  await second.close();
+});
+
+test('the record is a cloud identity and a cloud entry resumes as the cloud entry', async () => {
+  const store = await workerStore();
+  // 同 hash 的在线 A 与云盘 A 同时在队列里：记录只能落在用户点的那一个来源上。
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, cloudSong('A', '云盘 A'), cloudSong('CLOUD_X', '云盘 X')] });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const picked = await lists.choose(0, { source: 'cloud', id: 'A', hash: 'A', name: '云盘 A' });
+  assert.equal(picked.effect.item.source, 'cloud');
+  const committed = await lists.commitPlayEffect(picked.effect.token);
+  assert.equal(committed.lists[0].record, 'A');
+  assert.equal(store.doc().accounts['900000001'].records[0].source, 'cloud', '记录必须带来源，否则重启后没法区分同 hash 的在线版本');
+  const resumed = await lists.resume(0);
+  assert.deepEqual(resumed.effect.item, { source: 'cloud', id: 'A', hash: 'A', name: '云盘 A' });
+  await lists.close();
+});
+
+test('a failed play leaves the previous record in place instead of writing a song that never started', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目')] });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  // 先真的播一首在线歌并提交记录。
+  const first = await lists.choose(0, online('A'));
+  await lists.commitPlayEffect(first.effect.token);
+  assert.equal(store.doc().accounts['900000001'].records[0].id, 'A');
+  // 再点本地条目：宿主侧失败（这里用「不 commit」代表播放没成功）。
+  const second = await lists.choose(0, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
+  assert.equal(second.lists[0].record, 'A', '点下去还没播成之前，记录仍停在上一首');
+  // 条目没有被删：两首都在。
+  assert.deepEqual(second.lists[0].count, 2);
+  assert.deepEqual(store.doc().accounts['900000001'].lists[0].items.map(item => item.source), ['online', 'local']);
+  await lists.close();
+});
+
+test('adding an online song while a local song is current appends at the end and leaves the record alone', async () => {
+  const store = await workerStore();
+  const current = localSong('local_FIXTURE', '本地条目');
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, current], current: { hash: 'local_FIXTURE', name: '本地条目', isLocal: true } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  // 先让「当前曲是这一条本地歌」成为记录（宿主真的开播之后才提交）。
+  const playing = await lists.choose(0, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
+  await lists.commitPlayEffect(playing.effect.token);
+  assert.equal(store.doc().accounts['900000001'].records[0].id, 'local_FIXTURE');
+  const lease = lists.lease();
+  const appended = await lists.addTo(0, online('X'), lease);
+  assert.equal(appended.outcome.status, 'appended');
+  // 只加末尾：不立刻开播、不切列表、不动记录、不动宿主队列（规格 8/13）。
+  assert.deepEqual(host.plays, []);
+  assert.equal(host.current.hash, 'local_FIXTURE');
+  assert.equal(host.queue.length, 2);
+  assert.equal(appended.lists[0].count, 3);
+  assert.equal(appended.current, 0);
+  assert.equal(appended.lists[0].record, 'local_FIXTURE');
+  assert.deepEqual(store.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['A', 'local_FIXTURE', 'X']);
+  await lists.close();
+});
+
+test('reordering a mixed list keeps every source and the record', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const cloud = { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' };
+  const picked = await lists.choose(0, cloud);
+  const committed = await lists.commitPlayEffect(picked.effect.token);
+  assert.equal(committed.lists[0].record, 'CLOUD_X');
+  // 把云盘条目拖到第一位：条目身份、来源、记录都不许变。
+  const moved = await lists.reorder(0, cloud, 0);
+  assert.equal(moved.ok, true);
+  const items = store.doc().accounts['900000001'].lists[0].items;
+  assert.deepEqual(items.map(item => [item.source, item.id]), [['cloud', 'CLOUD_X'], ['online', 'A'], ['local', 'local_FIXTURE']]);
+  assert.equal(store.doc().accounts['900000001'].records[0].id, 'CLOUD_X');
+  assert.equal(store.doc().accounts['900000001'].records[0].source, 'cloud');
+  assert.deepEqual(host.plays.length, 0, '排序不许碰播放');
   await lists.close();
 });

@@ -164,7 +164,9 @@ app.whenReady().then(async () => {
           ]);
           return host.rawQueue().length;
         },
-        identity: () => { const song = m.unref(host.player.currentSong); return song ? { hash: song.hash || '', source: song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online' } : null; }
+        identity: () => { const song = m.unref(host.player.currentSong); return song ? { hash: song.hash || '', source: song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online' } : null; },
+        // 真实媒体元素的播放位置：用来观察「从这一首的开头开始」，而不是拿包装函数返回值当成功。
+        timeProbe: () => (window.__prototypeSandbox.mediaElements || []).map(element => ({ time: Math.round(element.currentTime * 100) / 100, duration: Math.round((element.duration || 0) * 10) / 10, paused: element.paused }))
       };
       return true;
     })()`);
@@ -432,6 +434,7 @@ app.whenReady().then(async () => {
       await waitFor(() => started.length > startedBeforeLocal);
       const startedLocal = (await startedHashes()).slice(startedBeforeLocal);
       const currentAfterLocal = await run('window.__listsProbe.identity()');
+      const probeLocal = await run('window.__listsProbe.timeProbe()');
       // 3) 云盘条目与在线条目同 hash：宿主的云盘入口按 hash 解析，当前曲必须是云盘来源。
       const startedBeforeSameHash = started.length;
       const sameHash = await run(call('play', { source: 'cloud', id: 'A', hash: 'A', name: '云盘 A' }));
@@ -452,7 +455,7 @@ app.whenReady().then(async () => {
           sources: {
             seeded,
             missing: { result: missing, startedBefore: startedBeforeMissing, startedAfter: startedAfterMissing, currentBefore: currentBeforeMissing, currentAfter: currentAfterMissing, playingBefore: playingBeforeMissing, playingAfter: playingAfterMissing, queueBefore: queueBeforeMissing, queueAfter: queueAfterMissing },
-            local: { result: local, started: startedLocal, currentAfter: currentAfterLocal },
+            local: { result: local, started: startedLocal, currentAfter: currentAfterLocal, probe: probeLocal },
             sameHash: { result: sameHash, started: startedSameHash, currentAfter: currentAfterSameHash },
             cloud: { result: cloud, started: startedCloud, currentAfter: currentAfterCloud },
             queueAfterAll

@@ -248,6 +248,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(observed.local.result.ok, true, queues);
       assert.deepEqual(observed.local.currentAfter, { hash: 'local_FIXTURE', source: 'local' }, queues);
       assert.equal(observed.local.started.length, 1, queues);
+      // 从这一首的开头开始：真实媒体元素的位置在开头附近（宿主 addLocalMusicToQueue 会把
+      // player_progress 写 0，见源码核对），而不是接着上一首的位置。
+      assert.ok(observed.local.probe.length >= 1, queues);
+      assert.ok(observed.local.probe[0].time < 0.6, 'local playback did not start from the beginning: ' + queues);
+      assert.equal(observed.local.probe[0].duration, 1.2, queues);
       // 云盘条目与在线条目同 hash：走云盘解析路径，当前曲来源必须是 cloud（不误播在线版本）。
       assert.equal(observed.sameHash.result.ok, true, queues);
       assert.deepEqual(observed.sameHash.currentAfter, { hash: 'A', source: 'cloud' }, queues);
