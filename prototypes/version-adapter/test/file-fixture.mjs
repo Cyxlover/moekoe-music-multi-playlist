@@ -15,6 +15,25 @@ export async function createAsarFixture(archiveBytes, profile, sandboxPath) {
   return { root: path.join(archive, 'dist'), preload, sandboxPath };
 }
 
+// Read one pinned archive entry without modifying the archive, so a session can load the real
+// host preload instead of a synthetic stand-in.
+export async function writeAsarEntry(archiveBytes, parts, destination) {
+  const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
+  const base = 8 + archiveBytes.readUInt32LE(4);
+  let node = header;
+  for (const part of parts) {
+    const next = node.files?.[part];
+    if (!next) throw new Error(`Archive entry missing: ${parts.join('/')}`);
+    node = next;
+  }
+  if (node.files || node.unpacked || node.link || !Number.isSafeInteger(node.size)) throw new Error('Unsupported archive entry');
+  const start = base + Number(node.offset), end = start + node.size;
+  if (!Number.isSafeInteger(start) || start < base || end > archiveBytes.length) throw new Error('Invalid archive range');
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  await fs.writeFile(destination, archiveBytes.subarray(start, end));
+  return { path: destination, sha256: crypto.createHash('sha256').update(archiveBytes.subarray(start, end)).digest('hex'), bytes: node.size };
+}
+
 export async function createFileFixture(archiveBytes, profile, sandboxPath, productionShape = false) {
   const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
   const root = productionShape ? path.join(profile, 'renderer', 'target', 'resources', 'app.asar', 'dist') : path.join(profile, 'renderer', 'moekoe-fixture');

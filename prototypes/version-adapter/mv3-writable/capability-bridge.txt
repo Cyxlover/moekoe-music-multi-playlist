@@ -1,0 +1,57 @@
+if (location.hostname !== '127.0.0.1' || !window.__prototypeSandbox?.synthetic || window.__moekoeCapabilityBridge) return;
+window.__moekoeCapabilityBridge = true;
+
+// Capability layer: atomic host actions only. It decides no policy, keeps no state,
+// accepts no storage key, and returns only plain copies (never host objects).
+const ACTIONS = new Set(['snapshot', 'append', 'play', 'pause']);
+const LIMITS = { name: 200, hash: 64 };
+
+function bytes(url) {
+  return new Promise((resolve, reject) => {
+    const req = new XMLHttpRequest(); req.open('GET', url); req.responseType = 'arraybuffer';
+    req.onload = () => req.status === 200 ? resolve(req.response) : reject(new Error('script unavailable'));
+    req.onerror = () => reject(new Error('script unavailable')); req.send();
+  });
+}
+
+const text = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
+const song = value => {
+  if (!value || typeof value !== 'object') return null;
+  if (Object.keys(value).sort().join(',') !== 'hash,name') return null;
+  if (!text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
+  return { hash: value.hash, name: value.name };
+};
+const summary = host => ({
+  accountId: host.account().id,
+  queue: host.rawQueue().map(entry => describeSong(entry))
+});
+
+async function perform(action, payload) {
+  let proof;
+  try { proof = await verifyBuild(document, bytes); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
+  const host = connectHost(document, proof);
+  try {
+    if (action === 'snapshot') return { ok: true, ...summary(host) };
+    if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
+    const target = song(payload);
+    if (!target) return { ok: false, error: 'unsupported payload' };
+    if (action === 'append') await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
+    if (action === 'play') await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
+    return { ok: true, ...summary(host) };
+  } catch (error) {
+    return { ok: false, error: String(error && error.message || error) };
+  } finally { host.dispose(); }
+}
+
+const receive = async event => {
+  const m = event.data;
+  if (event.source !== window || event.origin !== location.origin) return;
+  if (!m || typeof m !== 'object' || Object.keys(m).sort().join(',') !== 'action,channel,id,payload') return;
+  if (m.channel !== 'moekoe-capability-request' || !ACTIONS.has(m.action)) return;
+  if (typeof m.id !== 'string' || !/^[0-9a-f-]{36}$/.test(m.id)) return;
+  const result = await perform(m.action, m.payload);
+  window.postMessage({ channel: 'moekoe-capability-response', id: m.id, result }, location.origin);
+};
+
+window.addEventListener('message', receive);
+window.addEventListener('pagehide', () => { window.removeEventListener('message', receive); delete window.__moekoeCapabilityBridge; }, { once: true });

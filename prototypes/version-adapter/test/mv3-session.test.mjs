@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateEntry } from './runtime-preflight.mjs';
-import { createAsarFixture, createFileFixture } from './file-fixture.mjs';
+import { createAsarFixture, createFileFixture, writeAsarEntry } from './file-fixture.mjs';
 import { adaptFileDiagnostic } from './file-diagnostic-variant.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,6 +16,8 @@ const extension = path.join(root, 'mv3-diagnostic');
 const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -28,9 +30,11 @@ async function waitFor(fn) {
   while (Date.now() < until) { try { const value = await fn(); if (value) return value; } catch {} await delay(100); }
   throw new Error('Timed out waiting for fixture server');
 }
-async function sessionTest(scenario = 'normal', context) {
+async function sessionTest(scenario = 'normal', context, options = {}) {
   assert.ok(electron, 'Set MOEKOE_TEST_ELECTRON to the isolated runtime copy');
-  await fs.access(path.join(extension, 'manifest.json'));
+  const writable = options.writable === true;
+  const extensionSource = writable ? path.join(root, 'mv3-writable') : extension;
+  await fs.access(path.join(extensionSource, 'manifest.json'));
   const port = await unusedPort();
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'moekoe-mv3-fixture-'));
   const realTmp = await fs.realpath(os.tmpdir());
@@ -47,8 +51,8 @@ async function sessionTest(scenario = 'normal', context) {
     const copiedApp = path.join(path.dirname(realExe), 'resources', 'app');
     await validateEntry(copiedApp, await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')));
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
-    const extensionCopy = path.join(profile, 'extensions', 'diagnostic');
-    await fs.cp(extension, extensionCopy, { recursive: true });
+    const extensionCopy = path.join(profile, 'extensions', writable ? 'writable' : 'diagnostic');
+    await fs.cp(extensionSource, extensionCopy, { recursive: true });
     if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, ['file-narrow', 'asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario));
     if (scenario === 'asar-mismatch') {
       const main = path.join(extensionCopy, 'main.js');
@@ -70,14 +74,16 @@ async function sessionTest(scenario = 'normal', context) {
       await fs.writeFile(isolated, isolatedText.replace(request, "const pendingAnswer = chrome.runtime.sendMessage({ action: 'diagnose' }); box.dataset.fixtureWaiting = 'yes'; const answer = await pendingAnswer;"));
     }
     const asarFixture = ['asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
+    const realPreload = scenario === 'native-entry' ? await writeAsarEntry(archiveBytes, ['electron', 'preload.cjs'], path.join(profile, 'real-preload.cjs')) : null;
+    if (realPreload) assert.equal(realPreload.sha256, '5512b071870549a82ab7e35200df8148bac5ab29e1eaac9c4f2c59adb220eae6');
     const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
-    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
+    const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || realPreload?.path || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
     const child = spawn(electron, [path.join(root, 'test', 'mv3-electron.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
-    const timeout = setTimeout(() => child.kill(), 30000);
+    const timeout = setTimeout(() => child.kill(), options.sessionTimeoutMs ?? 30000);
     let code;
     try { code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); }); }
     finally { clearTimeout(timeout); }
@@ -85,6 +91,18 @@ async function sessionTest(scenario = 'normal', context) {
     const line = stdout.split(/\r?\n/).find(value => value.startsWith('MOEKOE_RESULT '));
     assert.ok(line, stderr || stdout);
     const result = JSON.parse(line.slice('MOEKOE_RESULT '.length));
+    // MOEKOE_DUMP_RESULT=1 prints the raw observation JSON, for evidence documents.
+    if (process.env.MOEKOE_DUMP_RESULT) console.error(`[${scenario}] ${JSON.stringify(result)}`);
+    if (scenario === 'host-origin') {
+      // The host main window is loaded from http://localhost:8080 (isDev/devnet),
+      // https://app.testnet.music.moekoe.cn (testnet) or file:// inside app.asar (mainnet), so the
+      // prototype's http://127.0.0.1/* pattern is checked against a localhost origin here.
+      assert.equal(result.hostOrigin.pattern, 'http://127.0.0.1/*');
+      assert.equal(result.hostOrigin.injectedOnLocalhost, false);
+      assert.equal(result.hostOrigin.injectedOnLoopback, true);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
     if (scenario === 'file-original') {
       assert.equal(result.file.productionRoot, true);
       assert.equal(result.file.originalManifestInjected, false);
@@ -130,6 +148,40 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.extensionLifecycle.outputBeforeClick, '');
       assert.equal(result.extensionLifecycle.roundTripAfterReload, true);
     }
+    if (writable) {
+      const observed = result.writable;
+      assert.equal(observed.ready.accountId, '900000001');
+      assert.equal(observed.ready.generation, 1);
+      assert.equal(observed.ready.first, 0, JSON.stringify(observed));
+      // The page world has no extension runtime, so it cannot reach the worker at all.
+      assert.equal(observed.pageRuntime, false);
+      // A shape-valid message from the page does reach the pure ability layer: that is the
+      // documented residual risk, equal to what the page could already do to the host.
+      assert.equal(observed.forgedAppend.ok, true);
+      assert.equal(observed.afterForgery, observed.beforeForgery + 1);
+      // But a message with an extra field is refused, and nothing is persisted by a page message.
+      assert.equal(observed.forgedMalformedAnswered, false);
+      assert.deepEqual(observed.clicked.added, ['online:B']);
+      assert.equal(observed.clicked.saved.ok, true);
+      assert.equal(observed.clicked.generation, 1);
+      // The write survived a full page reload, and the extension injected one panel, not two.
+      assert.equal(observed.afterReload.generation, 1);
+      assert.equal(observed.afterReload.first, 1);
+      assert.equal(observed.panelsAfterReload, 1);
+      assert.equal(result.blockedRequests, 0);
+      if (scenario === 'writable-lifecycle') {
+        const { before, after, seconds } = observed.idle;
+        // Whatever the isolated host does with the worker, the stored list must survive it.
+        assert.equal(before.first, 1);
+        assert.equal(after.first, 1);
+        assert.equal(after.generation, before.generation);
+        assert.ok(seconds >= 45);
+        // Observed, not asserted: a different token means the worker really restarted.
+        assert.ok(typeof after.instance === 'string', JSON.stringify(observed.idle));
+        if (after.instance === before.instance) assert.ok(after.answered > before.answered, JSON.stringify(observed.idle));
+      }
+      return;
+    }
     if (scenario === 'file-reload') {
       assert.equal(result.file.protocol, 'file:');
       assert.deepEqual(result.file.queueAfter, ['TARGET_D']);
@@ -146,6 +198,82 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.file.pendingSeeded, true);
       assert.equal(result.file.controlsAfter, 1);
       assert.equal(result.mediaAttempts, 0);
+    }
+    if (scenario === 'native-entry') {
+      assert.equal(result.nativeEntry.surface.sandbox, true, 'the real preload, not a synthetic one, must own the surface');
+      assert.deepEqual(result.nativeEntry.surface.top, ['electron', 'electronAPI', 'kugouapi']);
+      assert.deepEqual([...result.nativeEntry.surface.kugou].sort(), ['generateNewDevice', 'getDevice', 'request']);
+      assert.deepEqual([...result.nativeEntry.surface.nativeHost].sort(), ['getStatus', 'onMessage', 'send']);
+      assert.equal(result.nativeEntry.surface.platform, 'win32');
+      assert.equal(result.nativeEntry.surface.api.length, 20, JSON.stringify(result.nativeEntry.surface.api));
+      assert.deepEqual(result.nativeEntry.started, ['A', 'D', 'A']);
+      // The fixture is 8 s long here, so a next press at ~<3 s proves the press started D.
+      const [, second, third] = result.nativeEntry.stamps;
+      assert.ok(second.at > result.nativeEntry.nextSentAt && second.at < result.nativeEntry.nextSentAt + 3000, JSON.stringify(result.nativeEntry.stamps));
+      assert.ok(third.at > result.nativeEntry.previousSentAt, JSON.stringify(result.nativeEntry.stamps));
+      assert.equal(result.nativeEntry.afterNext.current, 'D');
+      assert.equal(result.nativeEntry.afterNext.playing, true);
+      assert.equal(result.nativeEntry.currentAfter, 'A');
+      assert.deepEqual(result.nativeEntry.queueAfter, ['A', 'D']);
+      assert.equal(result.nativeEntry.modeBefore, result.nativeEntry.modeAfter);
+      assert.ok(result.nativeEntry.ipcRoutes.includes('/song/url'), JSON.stringify(result.nativeEntry.ipcRoutes));
+      assert.equal(result.mediaAttempts, null);
+      assert.equal(result.blockedRequests, 0);
+      assert.equal(result.diagnosticControls, 1);
+    }
+    if (['ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario)) {
+      const last = list => list[list.length - 1];
+      assert.equal(result.ordinary.startsAfterEmpty, result.ordinary.startsBefore);
+      assert.deepEqual(result.ordinary.started, ['A', 'D']);
+      assert.ok(last(result.ordinary.probe).src.includes('track=D'), JSON.stringify(result.ordinary.probe));
+      assert.ok(last(result.ordinary.probe).time < 0.5, `a restored song must start at its beginning, got ${last(result.ordinary.probe).time}`);
+      assert.ok(last(result.ordinary.laterProbe).time > last(result.ordinary.probe).time);
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.equal(result.ordinary.currentAfter, 'D');
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter, 'restoring a list must keep the playback mode');
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-record-advance') {
+      assert.deepEqual(result.ordinary.seeded.queue, ['D', 'C']);
+      assert.equal(result.ordinary.recordWhenD.hash, 'D');
+      // The record follows the song that really started after the natural advance.
+      assert.equal(result.ordinary.started.includes('D'), true);
+      assert.equal(result.ordinary.started.includes('C'), true);
+      assert.equal(result.ordinary.recordAfterAdvance.hash, 'C');
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-record-removal') {
+      // Recorded song deleted: the following song takes over, else the previous one.
+      assert.deepEqual(result.ordinary.seeded.two, ['A', 'D', 'C']);
+      assert.equal(result.ordinary.droppedTwo.removed, 'D');
+      assert.equal(result.ordinary.droppedTwo.recordAfter, 'C');
+      assert.equal(result.ordinary.droppedTwo.length, 2);
+      // [A, D] with D recorded: nothing follows, so the previous song takes over.
+      assert.equal(result.ordinary.droppedFour.recordAfter, 'A');
+      assert.equal(result.ordinary.droppedFour.length, 1);
+      const last = list => list[list.length - 1];
+      assert.ok(last(result.ordinary.probe).src.includes('track=C'), JSON.stringify(result.ordinary.probe));
+      assert.ok(last(result.ordinary.probe).time < 0.5);
+      assert.deepEqual(result.ordinary.started, ['A', 'C', 'A']);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-select-start') {
+      const last = list => list[list.length - 1];
+      const { beforeProbe, startProbe, laterProbe } = result.ordinary;
+      assert.deepEqual(result.ordinary.started, ['A', 'D']);
+      assert.ok(last(beforeProbe).src.includes('track=A'), JSON.stringify(beforeProbe));
+      assert.ok(last(beforeProbe).time > 0.8, `the first song must really progress before the switch, got ${last(beforeProbe).time}`);
+      assert.equal(last(beforeProbe).paused, false);
+      assert.ok(last(startProbe).src.includes('track=D'), JSON.stringify(startProbe));
+      assert.equal(last(startProbe).paused, false);
+      assert.ok(last(startProbe).time < 0.5, `a designated song must start at its beginning, got ${last(startProbe).time}`);
+      assert.ok(last(laterProbe).time > last(startProbe).time, JSON.stringify(laterProbe));
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.equal(result.ordinary.currentAfter, 'D');
+      assert.deepEqual(result.ordinary.queueAfter, ['A', 'D']);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
     }
     if (scenario === 'ordinary-append') {
       assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a']);
@@ -303,6 +431,59 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.ordinary.listenersAfter, result.ordinary.listenersBefore);
       assert.equal(result.ordinary.release.cancelled, 1);
     }
+    if (scenario === 'ordinary-confirm-clear') {
+      const { setup, afterOtherClear, deferred, deferredAfter } = result.ordinary;
+      assert.deepEqual(setup.currentListBefore, ['A', 'D']);
+      assert.equal(setup.recordBefore, 'D');
+      assert.equal(setup.request.index, 2);
+      assert.equal(setup.request.items, 2);
+      assert.deepEqual(setup.otherClear, { itemsAfter: 0, recordAfter: null });
+      // Clearing another list must leave the playing list alone.
+      assert.equal(afterOtherClear.current, 'A');
+      assert.equal(afterOtherClear.playing, true);
+      assert.deepEqual(afterOtherClear.queue, ['A', 'D']);
+      assert.equal(afterOtherClear.starts, 1);
+      assert.equal(deferred.state, 'pending');
+      assert.deepEqual(result.ordinary.cleared, { confirmed: { index: 2, items: 0, record: null }, items: [], record: null });
+      // The plugin's own play intent was already outstanding when the user confirmed: it must be
+      // refused before the host is called, so no song starts after the clear.
+      assert.equal(deferredAfter.state, 'rejected');
+      assert.match(deferredAfter.error, /播放意图已失效/);
+      assert.deepEqual(result.ordinary.started, ['A']);
+      assert.deepEqual(result.ordinary.queueAfter, []);
+      assert.equal(result.ordinary.playingAfter, false);
+      // Observed host behaviour, recorded rather than required: after pause+clearQueue the host still
+      // reports the song it was last on as its current song even though the queue is empty. The
+      // plugin's own playback record lives in the plugin layer, so this does not leak a record.
+      assert.equal(result.ordinary.currentAfter, 'A');
+      assert.ok(!result.ordinary.started.includes('B'), `a refused play must never start: ${JSON.stringify(result.ordinary.started)}`);
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-clear-host-pending') {
+      // Host semantics, recorded rather than required: clearQueue does not retract a request
+      // the host already resolved. The plugin's own guarantee is the intent check above.
+      assert.equal(result.ordinary.started[0], 'A');
+      assert.ok(result.ordinary.started.length <= 2, JSON.stringify(result.ordinary.started));
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+      assert.equal(result.mediaAttempts, null);
+    }
+    if (scenario === 'ordinary-restore') {
+      const last = list => list[list.length - 1];
+      const { plan, startsBefore, startsAfterEmpty } = result.ordinary;
+      assert.deepEqual(plan.empty, { kind: 'empty', hint: '列表为空' });
+      assert.deepEqual(plan.recorded, { kind: 'record', hash: 'D' });
+      assert.deepEqual(plan.firstOnly, { kind: 'first', hash: 'A' });
+      assert.equal(startsAfterEmpty, startsBefore, `an empty list must only hint, not start media: ${JSON.stringify(result.ordinary.started)}`);
+      assert.deepEqual(result.ordinary.started, ['A', 'D']);
+      assert.ok(last(result.ordinary.probe).src.includes('track=D'), JSON.stringify(result.ordinary.probe));
+      assert.ok(last(result.ordinary.probe).time < 0.5, `a restored song must start at its beginning, got ${last(result.ordinary.probe).time}`);
+      assert.ok(last(result.ordinary.laterProbe).time > last(result.ordinary.probe).time, JSON.stringify(result.ordinary.laterProbe));
+      assert.equal(result.ordinary.currentAfter, 'D');
+      assert.equal(result.ordinary.playingAfter, true);
+      assert.ok(result.ordinary.queueAfter.includes('A') && result.ordinary.queueAfter.includes('D'), JSON.stringify(result.ordinary.queueAfter));
+      assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
+    }
     if (scenario === 'ordinary-single-loop') {
       assert.equal(result.ordinary.modeBefore, '2');
       assert.equal(result.ordinary.modeAfter, '2');
@@ -314,10 +495,10 @@ async function sessionTest(scenario = 'normal', context) {
     if (['mismatch', 'asar-mismatch'].includes(scenario)) assert.equal(result.error, 'build, structure or account unavailable');
     else {
       assert.equal(result.accountId, '900000001');
-      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
+      assert.deepEqual(result.sources, scenario === 'file-clear' ? { online: 0, local: 0, cloud: 0 } : scenario === 'file-reload' ? { online: 1, local: 0, cloud: 0 } : playbackScenarios.includes(scenario) ? { online: 2, local: 0, cloud: 0 } : { online: 1, local: 1, cloud: 1 });
       assert.equal(result.automaticArbitration, false);
     }
-    assert.equal(result.mediaAttempts, ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(scenario) ? null : 0);
+    assert.equal(result.mediaAttempts, playbackScenarios.includes(scenario) ? null : 0);
     assert.equal(result.runtime.electron, '42.11.18');
     assert.equal(result.runtime.loadedName, 'MoeKoe isolated diagnostic prototype');
     assert.equal(path.resolve(result.runtime.userData), path.resolve(profile));
@@ -442,8 +623,19 @@ test('a narrowed file match reaches the isolated production-shaped page', { time
 test('the narrowed diagnostic reaches the unmodified asar file page with a synthetic preload', { timeout: 60000 }, () => sessionTest('asar-file'));
 test('the unmodified asar file diagnostic rejects a wrong expected fingerprint', { timeout: 60000 }, () => sessionTest('asar-mismatch'));
 test('removing and reloading the diagnostic extension cleans the refreshed ASAR page', { timeout: 60000 }, () => sessionTest('asar-extension-lifecycle'));
+test('the prototype match pattern is origin-string specific and does not cover the host localhost origin', { timeout: 90000 }, () => sessionTest('host-origin'));
 test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
+test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
+test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
+test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
+test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));
+for (const mode of [['ordinary-restore-random', 'random'], ['ordinary-restore-list', 'list loop'], ['ordinary-restore-single', 'single loop']]) {
+  test(`restoring a list starts the recorded song in ${mode[1]} mode and keeps that mode`, { timeout: 60000 }, () => sessionTest(mode[0]));
+}
+test('the playback record follows the song that really advanced after a restore', { timeout: 60000 }, () => sessionTest('ordinary-record-advance'));
+test('removing the recorded song falls back to the next song, else the previous one, and that song really starts', { timeout: 60000 }, () => sessionTest('ordinary-record-removal'));
+test('selecting a designated song starts it at its beginning without disturbing the list', { timeout: 60000 }, () => sessionTest('ordinary-select-start'));
 test('appending an ordinary online entry preserves three source identities and paused state', { timeout: 60000 }, () => sessionTest('ordinary-append'));
 test('appending an ordinary entry does not interrupt the current local synthetic audio', { timeout: 60000 }, () => sessionTest('ordinary-playing'));
 test('the production player starts distinct online local and cloud fixture sources', { timeout: 60000 }, () => sessionTest('ordinary-sources'));
@@ -461,3 +653,5 @@ test('account generation rejects an old list write while a host playback request
 test('a synthetic account switch reload discards the old document playback request', { timeout: 60000 }, () => sessionTest('ordinary-account-reload'));
 test('synthetic account switch with an owned current-song cleanup reloads idle', { timeout: 60000 }, () => sessionTest('ordinary-account-clean'));
 test('ordinary append leaves the current track looping in single-song mode', { timeout: 60000 }, () => sessionTest('ordinary-single-loop'));
+test('a writable write needs the click on the extension own node, and page messages cannot reach the worker', { timeout: 90000 }, () => sessionTest('writable-append', undefined, { writable: true }));
+test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));

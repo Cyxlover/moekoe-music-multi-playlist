@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -29,20 +29,134 @@ app.whenReady().then(async () => {
   fixture.webRequest.onBeforeRequest((details, callback) => {
     const url = new URL(details.url);
     const allowedFilePrefix = fileFixture ? pathToFileURL(path.resolve(fileFixture) + path.sep).href : '';
-    const allowed = url.protocol === 'chrome-extension:' || url.protocol === 'devtools:' || (allowedFilePrefix && details.url.startsWith(allowedFilePrefix)) || (url.protocol === 'blob:' && details.url.startsWith(`blob:http://127.0.0.1:${port}/`)) || (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port === port);
+    const allowed = url.protocol === 'chrome-extension:' || url.protocol === 'devtools:' || (allowedFilePrefix && details.url.startsWith(allowedFilePrefix)) || (url.protocol === 'blob:' && details.url.startsWith(`blob:http://127.0.0.1:${port}/`)) || (url.protocol === 'http:' && url.port === port && (url.hostname === '127.0.0.1' || url.hostname === 'localhost'));
     if (!allowed) blockedRequests++;
     callback({ cancel: !allowed });
   });
+  // A test-owned stand-in for the host's kugouApiService, so the *real* extracted preload can be
+  // exercised: the renderer reaches it only through the genuine ipcMain handlers.
+  const fixtureIpcCalls = [];
+  if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
+    const { ipcMain } = require('electron');
+    const tone = track => `http://127.0.0.1:${port}/fixture-tone.wav?track=${track}&tone=long`;
+    ipcMain.handle('kugouapi:request', async (_event, route, payload) => {
+      const name = String(route).split('?')[0];
+      fixtureIpcCalls.push(name);
+      if (name === '/user/cloud/url' && ['CLOUD_X', 'A'].includes(payload?.params?.hash)) return { status: 200, body: { status: 1, data: { url: tone(payload.params.hash) } }, cookie: [], headers: {} };
+      if (name === '/song/url') {
+        const hash = payload?.params?.hash;
+        if (!['A', 'B', 'C', 'D'].includes(hash)) throw new Error('Unexpected fixture track');
+        return { status: 200, body: { status: 1, url: [tone(hash)], timeLength: 1200 }, cookie: [], headers: {} };
+      }
+      const data = { info: [], list: [], songs: [], total: 0, userid: 900000001, nickname: 'fixture', lists: [], banner: [], rank: [], special: [], songlist: [] };
+      return { status: 200, body: { status: 1, error_code: 0, data }, cookie: [], headers: {} };
+    });
+    ipcMain.handle('kugouapi:get-device', () => ({}));
+    ipcMain.handle('kugouapi:generate-new-device', () => ({}));
+    ipcMain.handle('get-extensions', () => ({ success: true, extensions: [] }));
+    ipcMain.handle('get-extensions-detailed', () => ({ success: true, extensions: [] }));
+    ipcMain.handle('get-api-service-endpoint', () => null);
+  }
   const manager = await import(pathToFileURL(path.join(archive, 'electron', 'extensions', 'extensionManager.js')).href);
+
   if (path.resolve(manager.getExtensionsDirectory()) !== path.resolve(profile, 'extensions')) throw new Error('Manager directory escaped isolated profile');
   await manager.loadChromeExtensions();
-  const loaded = manager.getLoadedExtensions().find(item => item.name === 'MoeKoe isolated diagnostic prototype');
-  if (!loaded) throw new Error('Manager did not load diagnostic extension');
+  const loaded = manager.getLoadedExtensions().find(item => item.name === (process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-') ? 'MoeKoe writable bridge prototype' : 'MoeKoe isolated diagnostic prototype');
+  if (!loaded) throw new Error('Manager did not load the prototype extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
-  const search = nativePlayback ? (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-projection-loop' ? '?playback=1&mode=1' : ['ordinary-random-reorder', 'ordinary-random-reset'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&mode=0' : process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop' ? '?playback=1&mode=2' : ['ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO) ? '?playback=1&account_reload=1' : '?playback=1') : '';
+  if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
+    win.webContents.on('console-message', event => { if (event?.message) process.stderr.write('RENDERER ' + event.message + '\n'); });
+    win.webContents.on('preload-error', (_event, preloadPath, error) => process.stderr.write('PRELOAD ' + preloadPath + ' ' + (error?.stack || error) + '\n'));
+  }
+  const scenario0 = process.env.MOEKOE_TEST_SCENARIO;
+  const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
+  const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario0);
+  const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}` : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
+  if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
+    // The host loads its main window from http://localhost:8080 in dev/devnet, from
+    // https://app.testnet.music.moekoe.cn in testnet, and from file:// inside app.asar otherwise
+    // (electron/appServices.js:101-111). The prototype matches http://127.0.0.1/* only, so this
+    // asks the real extension host whether that pattern is origin-string specific.
+    await win.loadURL(`http://localhost:${port}/fixture/`);
+    await waitFor(() => run("Boolean(document.querySelector('#app')?.__vue_app__ && window.__prototypeSandbox?.synthetic)"));
+    await delay(900);
+    const injectedOnLocalhost = await run("Boolean(document.querySelector('[data-moekoe-mv3-diagnostic]'))");
+    await win.loadURL(`http://127.0.0.1:${port}/fixture/`);
+    await waitFor(() => run("Boolean(document.querySelector('#app')?.__vue_app__)"));
+    await delay(900);
+    const injectedOnLoopback = await run("Boolean(document.querySelector('[data-moekoe-mv3-diagnostic]'))");
+    process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+      hostOrigin: { injectedOnLocalhost, injectedOnLoopback, pattern: 'http://127.0.0.1/*', loadedName: loaded.name },
+      blockedRequests,
+      runtime: { electron: process.versions.electron, appPath: app.getAppPath() }
+    }) + '\n');
+    win.destroy(); app.quit(); return;
+  }
+  if ((process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-')) {
+    const call = (action, payload) => `new Promise(resolve => {
+      const id = crypto.randomUUID();
+      const receive = event => { if (event.data?.channel === 'moekoe-capability-response' && event.data.id === id) { window.removeEventListener('message', receive); resolve(event.data.result); } };
+      window.addEventListener('message', receive);
+      window.postMessage({ channel: 'moekoe-capability-request', id, action: ${JSON.stringify(action)}, payload: ${JSON.stringify(payload)} }, location.origin);
+      setTimeout(() => { window.removeEventListener('message', receive); resolve({ ok: false, error: 'page timeout' }); }, 5000);
+    })`;
+    const panelReady = () => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-writable]').dataset.ready); } catch { return null; } })()");
+    const ready = await waitFor(panelReady);
+    // What the page world can reach on its own. The capability layer is pure ability, so a
+    // same-page script can talk to it; the point is that it cannot reach the worker or bend the
+    // message shape, so it cannot write this plugin's namespace.
+    const pageRuntime = await run("typeof chrome !== 'undefined' && Boolean(chrome.runtime)");
+    const beforeForgery = await run(call('snapshot', null));
+    const forgedAppend = await run(call('append', { hash: 'C', name: 'C' }));
+    const forgedMalformedAnswered = await run(`new Promise(resolve => {
+      const id = crypto.randomUUID();
+      let answered = false;
+      const receive = event => { if (event.data?.channel === 'moekoe-capability-response' && event.data.id === id) answered = true; };
+      window.addEventListener('message', receive);
+      window.postMessage({ channel: 'moekoe-capability-request', id, action: 'append', payload: { hash: 'Z', name: 'Z' }, extra: 'forbidden' }, location.origin);
+      setTimeout(() => { window.removeEventListener('message', receive); resolve(answered); }, 700);
+    })`);
+    const afterForgery = await run(call('snapshot', null));
+    await run("document.querySelector('[data-moekoe-writable] button').click()");
+    const clicked = await waitFor(() => run("(() => { try { const r = JSON.parse(document.querySelector('[data-moekoe-writable] output').textContent); return r && r.saved ? r : null; } catch { return null; } })()"));
+    // Task 5: leave the worker alone and ask again, so a fresh instance token would show a real
+    // suspend/wake cycle while the stored lists survive it.
+    let idle;
+    if (process.env.MOEKOE_TEST_SCENARIO === 'writable-lifecycle') {
+      const probeNow = async () => {
+        await run("document.querySelector('[data-moekoe-writable]').dataset.probe = ''");
+        await run("document.querySelectorAll('[data-moekoe-writable] button')[1].click()");
+        return waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-writable]').dataset.probe); } catch { return null; } })()"));
+      };
+      const before = await probeNow();
+      await delay(45000);
+      const after = await probeNow();
+      idle = { before, after, seconds: 45 };
+    }
+    await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1`);
+    await waitFor(() => run("document.querySelectorAll('[data-moekoe-writable]').length === 1 && Boolean(document.querySelector('[data-moekoe-writable]')?.dataset.ready)"));
+    const afterReload = await waitFor(panelReady);
+    process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+      writable: {
+        ready,
+        pageRuntime,
+        beforeForgery: beforeForgery.queue?.length,
+        forgedAppend: { ok: forgedAppend.ok, queue: forgedAppend.queue?.length, error: forgedAppend.error },
+        forgedMalformedAnswered,
+        afterForgery: afterForgery.queue?.length,
+        clicked,
+        idle,
+        afterReload,
+        panelsAfterReload: await run("document.querySelectorAll('[data-moekoe-writable]').length")
+      },
+      blockedRequests,
+      runtime: { electron: process.versions.electron, appPath: app.getAppPath(), userData: app.getPath('userData'), loadedName: loaded.name }
+    }) + '\n');
+    win.destroy(); app.quit(); return;
+  }
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-original') {
     await waitFor(() => run("Boolean(document.querySelector('#app')?.__vue_app__ && window.__prototypeSandbox?.synthetic)"));
     await delay(500);
@@ -209,6 +323,83 @@ app.whenReady().then(async () => {
         async startCloud() { await host.player.addCloudMusicToQueue('CLOUD_X', 'cloud fixture', 'fixture', 1200, ''); },
         async startCloudSameHash() { await host.player.addCloudMusicToQueue('A', 'cloud fixture A', 'fixture', 1200, ''); },
         startPendingB() { void host.player.addSongToQueue('B', 'B', '', 'fixture'); },
+        async clearSetup() {
+          const online = hash => m.describeSong({ hash, name: hash, cacheKey: hash });
+          lists.add(2, online('A'), lease); lists.add(2, online('D'), lease); lists.note(2, online('D'), lease);
+          lists.add(3, online('A'), lease); lists.note(3, online('A'), lease);
+          const other = lists.requestClear(3, lease);
+          lists.confirmClear(other.token, lease);
+          const request = lists.requestClear(2, lease);
+          return {
+            otherClear: { itemsAfter: lists.items(3).length, recordAfter: lists.recordOf(3) },
+            request,
+            currentListBefore: lists.items(2).map(song => song.hash),
+            recordBefore: lists.recordOf(2)?.hash ?? null
+          };
+        },
+        async deferPlayB() {
+          const intent = lists.beginPlay(2, lease);
+          window.__deferred = { state: 'pending', token: intent.token };
+          window.__deferred.ready = new Promise(resolve => { window.__deferred.release = resolve; });
+          void (async () => {
+            await window.__deferred.ready;
+            try {
+              lists.commitPlay(intent.token, lease);
+              window.__deferred.state = 'committed';
+              await host.player.addSongToQueue('B', 'B', '', 'fixture');
+              window.__deferred.state = 'played';
+            } catch (error) { window.__deferred.state = 'rejected'; window.__deferred.error = error.message; }
+          })();
+          return { token: intent.token, state: window.__deferred.state };
+        },
+        releaseDeferredPlay() { window.__deferred.release(); return true; },
+        deferredState() { return { state: window.__deferred.state, error: window.__deferred.error ?? null }; },
+        async finishClear(token) {
+          host.player.pause();
+          host.queue.clearQueue();
+          const confirmed = lists.confirmClear(token, lease);
+          return { confirmed, items: lists.items(2).map(song => song.hash), record: lists.recordOf(2)?.hash ?? null };
+        },
+        async restorePlan() {
+          const online = hash => m.describeSong({ hash, name: hash, cacheKey: hash });
+          lists.add(2, online('A'), lease); lists.add(2, online('D'), lease); lists.note(2, online('D'), lease);
+          const empty = lists.restore(3);
+          const recorded = lists.restore(2);
+          lists.add(4, online('A'), lease);
+          const firstOnly = lists.restore(4);
+          return { empty, recorded: { kind: recorded.kind, hash: recorded.item.hash }, firstOnly: { kind: firstOnly.kind, hash: firstOnly.item.hash } };
+        },
+        async playRestored(hash) { await host.player.addSongToQueue(hash, hash, '', 'fixture'); },
+        notePlaying(index = 2) {
+          const song = m.unref(host.player.currentSong);
+          lists.note(index, song, lease);
+          const record = lists.recordOf(index);
+          return { hash: record?.hash ?? null };
+        },
+        listLength(index = 2) { return lists.items(index).length; },
+        listHashes(index = 2) { return lists.items(index).map(song => song.hash); },
+        dropRecorded(index = 2) {
+          const record = lists.recordOf(index);
+          const target = lists.items(index).find(song => m.describeSong(song).id === m.describeSong(record).id);
+          const outcome = lists.remove(index, target, lease);
+          return { removed: outcome.removed, recordAfter: outcome.record, length: lists.items(index).length };
+        },
+        seedFallbackLists() {
+          host.queue.setQueue([{ id: 1, hash: 'A', name: 'A' }, { id: 2, hash: 'D', name: 'D' }, { id: 3, hash: 'C', name: 'C' }]);
+          const online = hash => ({ hash, name: hash, cacheKey: hash });
+          for (const [index, hashes, record] of [[2, ['A', 'D', 'C'], 'D'], [4, ['A', 'D'], 'D']]) {
+            for (const hash of hashes) lists.add(index, online(hash), lease);
+            lists.note(index, online(record), lease);
+          }
+          return { two: this.listHashes(2), four: this.listHashes(4) };
+        },
+        seedAdvanceQueue() {
+          host.queue.setQueue([{ id: 1, hash: 'D', name: 'D' }, { id: 2, hash: 'C', name: 'C' }]);
+          lists.add(2, { hash: 'D', name: 'D', cacheKey: 'D' }, lease);
+          lists.add(2, { hash: 'C', name: 'C', cacheKey: 'C' }, lease);
+          lists.note(2, { hash: 'D', name: 'D', cacheKey: 'D' }, lease);
+          return { queue: host.rawQueue().map(song => song.hash), record: lists.recordOf(2)?.hash ?? null };
+        },
         async selectD() { await host.player.addSongToQueue('D', 'D', '', 'fixture'); },
         async playAllD() { await host.player.addPlaylistToQueue([{ hash: 'D', name: 'D', author: 'fixture', timelen: 1200 }], false); },
         async switchD() { host.queue.setQueue([host.rawQueue().find(song => song.hash === 'D')]); await host.player.addSongToQueue('D', 'D', '', 'fixture'); },
@@ -252,6 +443,11 @@ app.whenReady().then(async () => {
         correct() { const q = host.rawQueue(); host.queue.setQueue(['A', 'B', 'C', 'D'].map(hash => q.find(song => song.hash === hash))); },
         reorder() { const q = host.rawQueue(); host.queue.setQueue(['A', 'C', 'B', 'D'].map(hash => q.find(song => song.hash === hash))); },
         playing() { return m.unref(host.player.playing); },
+        timeProbe() {
+          const medias = window.__prototypeSandbox.mediaElements || [];
+          return medias.map(element => ({ src: String(element.src).slice(-30), time: Math.round(element.currentTime * 100) / 100, paused: element.paused, duration: Math.round((element.duration || 0) * 10) / 10 }));
+        },
+        time() { const audio = document.querySelector('audio'); return audio ? audio.currentTime : -1; },
         pauseAndClear() { host.player.pause(); host.queue.clearQueue(); },
         current() { return m.unref(host.player.currentSong)?.hash || ''; },
         identity() { const song = m.unref(host.player.currentSong); return { hash: song?.hash || '', source: song?.isLocal ? 'local' : song?.isCloud ? 'cloud' : 'online' }; },
@@ -282,8 +478,9 @@ app.whenReady().then(async () => {
       };
     })()`;
     await run(setupTrial);
-    const started = [], observations = [];
-    win.webContents.on('media-started-playing', () => { const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => started.push(value))); });
+    const started = [], observations = [], stamps = [];
+    const startedAt = Date.now();
+    win.webContents.on('media-started-playing', () => { const at = Date.now() - startedAt; const action = process.env.MOEKOE_TEST_SCENARIO === 'native-stale' ? 'oldCurrent' : ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? 'identity' : 'current'; observations.push(run(`window.__nativeTrial.${action}()`).then(value => { started.push(value); stamps.push({ at, value: typeof value === 'object' ? value.hash : value }); })); });
     let volumeBefore;
     if (['native-reload', 'ordinary-account-reload', 'ordinary-account-clean'].includes(process.env.MOEKOE_TEST_SCENARIO)) {
       volumeBefore = await run("{ const slider = document.querySelector('.volume-slider input'); slider.value = '35'; slider.dispatchEvent(new Event('input', { bubbles: true })); slider.value; }");
@@ -296,7 +493,75 @@ app.whenReady().then(async () => {
     if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-mixed-next') await run('window.__nativeTrial.seedMixedQueue()');
     await run('window.__nativeTrial.start()');
     await waitFor(() => ['ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'].includes(process.env.MOEKOE_TEST_SCENARIO) ? started.some(value => value.hash === 'A') : started.includes('A'));
-    if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop') {
+    if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
+      const surface = await run(`(() => {
+        const pick = fn => { try { return fn(); } catch (error) { return 'ERR:' + error.message; } };
+        return {
+          sandbox: window.__prototypeSandbox.realPreload === true,
+          top: pick(() => ['electron', 'electronAPI', 'kugouapi'].filter(key => window[key] !== undefined)),
+          ipc: pick(() => Object.keys(window.electron.ipcRenderer)),
+          platform: pick(() => window.electron.platform),
+          api: pick(() => Object.keys(window.electronAPI)),
+          nativeHost: pick(() => Object.keys(window.electronAPI.nativeHost)),
+          kugou: pick(() => Object.keys(window.kugouapi))
+        };
+      })()`);
+      const nextSentAt = Date.now() - startedAt;
+      win.webContents.send('play-next-track');
+      await waitFor(() => started.includes('D'));
+      const nextConfirmedAt = Date.now() - startedAt;
+      const afterNext = { current: await run('window.__nativeTrial.current()'), playing: await run('window.__nativeTrial.playing()'), queue: await run('window.__nativeTrial.order()') };
+      const previousSentAt = Date.now() - startedAt;
+      win.webContents.send('play-previous-track');
+      await waitFor(() => started.filter(value => value === 'A').length >= 2);
+      await Promise.all(observations);
+      result.nativeEntry = { surface, started, stamps, nextSentAt, nextConfirmedAt, previousSentAt, afterNext, currentAfter: await run('window.__nativeTrial.current()'), playingAfter: await run('window.__nativeTrial.playing()'), queueAfter: await run('window.__nativeTrial.order()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')"), ipcRoutes: fixtureIpcCalls };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-select-start') {
+      await delay(1400);
+      const beforeProbe = await run('window.__nativeTrial.timeProbe()');
+      await run('window.__nativeTrial.selectD()');
+      await waitFor(() => started.includes('D'));
+      const startProbe = await run('window.__nativeTrial.timeProbe()');
+      await delay(700);
+      const laterProbe = await run('window.__nativeTrial.timeProbe()');
+      await Promise.all(observations);
+      result.ordinary = { started, beforeProbe, startProbe, laterProbe, playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), queueAfter: await run('window.__nativeTrial.order()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (['ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario0)) {
+      const startsBefore = started.length;
+      const plan = await run('window.__nativeTrial.restorePlan()');
+      const startsAfterEmpty = started.length;
+      await run(`window.__nativeTrial.playRestored('${plan.recorded.hash}')`);
+      await waitFor(() => started.includes('D'));
+      const probe = await run('window.__nativeTrial.timeProbe()');
+      await delay(400);
+      const laterProbe = await run('window.__nativeTrial.timeProbe()');
+      await Promise.all(observations);
+      result.ordinary = { plan, startsBefore, startsAfterEmpty, started, probe, laterProbe, playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), queueAfter: await run('window.__nativeTrial.order()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (scenario0 === 'ordinary-record-advance') {
+      // The recorded song is the plugin's own memory. Once playback really advances, the record
+      // must follow the song that actually started, not the index it used to sit at.
+      const seeded = await run('window.__nativeTrial.seedAdvanceQueue()');
+      await run("window.__nativeTrial.playRestored('D')");
+      await waitFor(() => started.includes('D'));
+      const recordWhenD = await run('window.__nativeTrial.notePlaying()');
+      await waitFor(() => started.includes('C'));
+      const recordAfterAdvance = await run('window.__nativeTrial.notePlaying()');
+      await Promise.all(observations);
+      result.ordinary = { seeded, recordWhenD, recordAfterAdvance, started, queueAfter: await run('window.__nativeTrial.order()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (scenario0 === 'ordinary-record-removal') {
+      // Removing the recorded song falls back to the following song, else the previous one, and the
+      // fallback song can really be started from its beginning.
+      const seeded = await run('window.__nativeTrial.seedFallbackLists()');
+      const droppedTwo = await run('window.__nativeTrial.dropRecorded(2)');
+      const droppedFour = await run('window.__nativeTrial.dropRecorded(4)');
+      await run(`window.__nativeTrial.playRestored('${droppedTwo.recordAfter}')`);
+      await waitFor(() => started.includes(droppedTwo.recordAfter));
+      const probe = await run('window.__nativeTrial.timeProbe()');
+      await run(`window.__nativeTrial.playRestored('${droppedFour.recordAfter}')`);
+      await waitFor(() => started.filter(value => value === droppedFour.recordAfter).length >= 2);
+      await Promise.all(observations);
+      result.ordinary = { seeded, droppedTwo, droppedFour, started, probe, remainingTwo: await run('window.__nativeTrial.listHashes(2)'), remainingFour: await run('window.__nativeTrial.listHashes(4)'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-single-loop') {
       await run('window.__nativeTrial.appendOrdinary()');
       await delay(2800);
       await Promise.all(observations);
@@ -333,6 +598,26 @@ app.whenReady().then(async () => {
       await waitFor(() => started.includes('B'));
       await Promise.all(observations);
       result.ordinary = { started, oldWriteRejected, accountAfter: await run('window.__nativeTrial.account()'), currentAfter: await run('window.__nativeTrial.current()') };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-confirm-clear') {
+      const setup = await run('window.__nativeTrial.clearSetup()');
+      const afterOtherClear = { current: await run('window.__nativeTrial.current()'), playing: await run('window.__nativeTrial.playing()'), queue: await run('window.__nativeTrial.order()'), starts: started.length };
+      const deferred = await run('window.__nativeTrial.deferPlayB()');
+      const cleared = await run(`window.__nativeTrial.finishClear(${JSON.stringify(setup.request.token)})`);
+      await run('window.__nativeTrial.releaseDeferredPlay()');
+      await delay(900);
+      const deferredAfter = await run('window.__nativeTrial.deferredState()');
+      await Promise.all(observations);
+      result.ordinary = { setup, afterOtherClear, deferred, cleared, deferredAfter, started, queueAfter: await run('window.__nativeTrial.order()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
+    } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-clear-host-pending') {
+      // Reproduces the host's own semantics: a play request already inside the host is not
+      // retracted by clearQueue. Recorded, not asserted as a plugin guarantee.
+      await run("window.__prototypeSandbox.holdSongHash = 'B'; window.__nativeTrial.startPendingB(); true");
+      await waitFor(() => run('window.__prototypeSandbox.songRequestHeld === true'));
+      await run('window.__nativeTrial.pauseAndClear()');
+      await run('window.__prototypeSandbox.releaseHeldSong(); true');
+      await delay(900);
+      await Promise.all(observations);
+      result.ordinary = { started, queueAfter: await run('window.__nativeTrial.order()'), playingAfter: await run('window.__nativeTrial.playing()'), currentAfter: await run('window.__nativeTrial.current()'), modeBefore, modeAfter: await run("localStorage.getItem('player_playback_mode')") };
     } else if (process.env.MOEKOE_TEST_SCENARIO === 'ordinary-clear') {
       await run('window.__nativeTrial.pauseAndClear()');
       await delay(1600);

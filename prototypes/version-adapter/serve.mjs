@@ -27,12 +27,21 @@ const localFiles = new Set(['harness.html', 'harness.mjs', 'sandbox.js', 'adapte
 const requests = new Map();
 const held = new Set(); let cancelledHolds = 0;
 // Silent PCM fixture. It is served locally only for the explicit playback probe.
+// The long variant exists so a scenario can send a native entry press well before the fixture
+// would end on its own, which keeps "the press started this song" distinguishable from "the
+// previous song ended".
 const samples = 26460;
 const tone = Buffer.alloc(44 + samples, 128);
+const longSamples = 22050 * 8;
+const longTone = Buffer.alloc(44 + longSamples, 128);
 tone.write('RIFF', 0); tone.writeUInt32LE(tone.length - 8, 4); tone.write('WAVEfmt ', 8);
 tone.writeUInt32LE(16, 16); tone.writeUInt16LE(1, 20); tone.writeUInt16LE(1, 22);
 tone.writeUInt32LE(22050, 24); tone.writeUInt32LE(22050, 28); tone.writeUInt16LE(1, 32); tone.writeUInt16LE(8, 34);
 tone.write('data', 36); tone.writeUInt32LE(samples, 40);
+longTone.write('RIFF', 0); longTone.writeUInt32LE(longTone.length - 8, 4); longTone.write('WAVEfmt ', 8);
+longTone.writeUInt32LE(16, 16); longTone.writeUInt16LE(1, 20); longTone.writeUInt16LE(1, 22);
+longTone.writeUInt32LE(22050, 24); longTone.writeUInt32LE(22050, 28); longTone.writeUInt16LE(1, 32); longTone.writeUInt16LE(8, 34);
+longTone.write('data', 36); longTone.writeUInt32LE(longSamples, 40);
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const requestedName = decodeURIComponent(url.pathname);
@@ -55,7 +64,8 @@ const server = http.createServer((req, res) => {
     held.clear(); res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ released: count, cancelled: cancelledHolds }));
   }
   if (name === '/fixture-tone.wav' && ['A', 'B', 'C', 'D', 'CLOUD_X'].includes(url.searchParams.get('track'))) {
-    res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Content-Length', tone.length); return res.end(tone);
+    const body = url.searchParams.get('tone') === 'long' ? longTone : tone;
+    res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Content-Length', body.length); return res.end(body);
   }
   if (name === '/build.json') {
     res.setHeader('Content-Type', mime['.json']);
