@@ -53,8 +53,11 @@ e.isCloud ? emit('addCloudMusicToQueue', e.hash, e.name, e.author, e.timeLength,
 
 `kv_id` 在全量检索里只有 1 处（偏移 750686）。`fileid` 共 14 处，偏移为
 581787、581805、581839、701022、701044、702815、702888、703675、703729、750665、750675、754720、754915、754940；
-其中唯一带赋值的云盘列表映射是 **750473–750852** 的整段表达式（`he` 起于 750473，`e.map` 起于 750477，
-末端的 `}})` 收在 750852；`fileid` 赋值在 750665，`kv_id` 兜底在 750686）。原文逐字如下（反引号模板字符串，13 个字段）：
+其中唯一带赋值的云盘列表映射是 **750473–750854**（闭区间；等价写法 `slice(750473, 750855)`）的整段表达式：
+`he` 起于 750473，`e.map` 起于 750477，表达式**全长 382 字符**，末端 `}})` **起于** 750852、**止于** 750854
+（750855 起是 `,ge=()`）。`fileid` 赋值在 750665，`kv_id` 兜底在 750686。
+原文逐字如下（反引号模板字符串，按 depth 0 且不在反引号内的逗号切分，**共 11 个字段**）：
+`hash`、`OriSongName`、`name`、`author`、`album`、`timelen`、`qualityInfo`、`fileid`、`filesize`、`bitrate`、`cover`。
 
 ```js
 he=e=>e.map(e=>{let t=me(e.bitrate||0);return{hash:e.hash||``,OriSongName:e.filename||``,name:e.name,
@@ -63,7 +66,11 @@ fileid:e?.fileid||e?.kv_id||0,filesize:_e(e.size)||0,bitrate:e.bitrate||0,
 cover:e?.album_info?.sizable_cover?.replace(`{size}`,480)||e?.authors?.[0]?.sizable_avatar?.replace(`{size}`,480)}})
 ```
 
-（注意：该片段整段用反引号模板字符串书写，不是单引号；`album` 与 `cover` 两行之前漏记，此处已补齐。）另外三处 `fileid` 用途不同：581787–581839 与
+（注意：该片段整段用反引号模板字符串书写，不是单引号；`album` 与 `cover` 两个字段此前漏记，此处已补齐。
+**比对方式**：脚本按 ASAR 头部（`pickleSize=835592`、`headerJsonSize=835583`、数据区起于 835600）直接只读取
+`dist/assets/index-8oha73DT.js` 字节——先以 SHA-256 `5a10f849…d3ee` 自证取到的确是那个文件——再取
+`slice(750473, 750855)`，与本段代码块「去掉所有空白字符后」逐字相等（两侧均为 381 字符，比对结果 `true`）。）
+另外三处 `fileid` 用途不同：581787–581839 与
 701022–703729 是云盘页/播放态的读取与筛选，754720–754940 是删除流程里按 `fileid` 组批
 （`a.value[t].fileid ? e.push(a.value[t].fileid) : n.push(a.value[t].name)`）。
 751433 处**不是** fileid 映射，而是云盘页的播放调用：`O.playerControl.addCloudMusicToQueue(e,t,n,r,i)`。
