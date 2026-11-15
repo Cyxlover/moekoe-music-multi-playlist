@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { accountLists, describeSong } from '../adapter.mjs';
-import { emptyRoot, rootShape, SCHEMA_VERSION } from '../list-store.mjs';
+import { emptyRoot, rootShape, SCHEMA_VERSION, LIMITS } from '../list-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = pathToFileURL(path.join(here, '..', 'mv3-writable', 'worker.js')).href;
@@ -282,6 +282,30 @@ test('a stored entry never carries a file, a handle or a temporary audio address
   for (const item of stored) assert.deepEqual(Object.keys(item).sort(), ['hash', 'id', 'name', 'source']);
   assert.equal(JSON.stringify(worker.stored()).includes('blob:'), false);
   assert.equal(JSON.stringify(worker.stored()).includes('C:/music'), false);
+  await lists.close();
+});
+
+test('a list pushed past the item limit is refused by the store instead of silently truncated', async () => {
+  const worker = await workerStore();
+  const host = hostStub({ queue: [] });
+  const lists = accountLists(host, { store: worker.port });
+  await lists.ready();
+  const lease = lists.lease();
+  for (let index = 0; index < LIMITS.items; index += 1) lists.add(0, song(`S${index}`), lease);
+  await lists.settled();
+  assert.equal(lists.items(0).length, LIMITS.items);
+  assert.equal(worker.stored().accounts['900000001'].lists[0].items.length, LIMITS.items);
+
+  lists.add(0, song('ONE_TOO_MANY'), lease);
+  await lists.settled();
+  const status = lists.status();
+  assert.equal(status.ok, false, '超限必须报错，不能当成保存成功');
+  assert.match(status.error, /数据形状不符合限制/);
+  assert.equal(
+    worker.stored().accounts['900000001'].lists[0].items.length,
+    LIMITS.items,
+    '存下来的仍是满的那 500 条：既没有截断成更少，也没有写进第 501 条'
+  );
   await lists.close();
 });
 

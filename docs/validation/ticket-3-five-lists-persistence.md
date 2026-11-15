@@ -1,6 +1,6 @@
 # #3：每账号五个列表的持久化、切换与恢复播放
 
-日期：2026-11-15。分支 `implement/ticket-3`，基线 `f0cf634`（集成分支 `integration/multi-playlist` 的 tip）。
+日期：2026-11-15。分支 `implement/ticket-3`，基线 `f0cf634`（`integration/multi-playlist` 的一个祖先；合并时集成 tip 已是 `85df7ed`，本票以 `--no-ff` 合入集成分支为 `7598c61`，parents = `85df7ed` + `646d7a7`）。
 
 结论：**五个列表的持久化、浏览与切换、点歌起播、记录恢复、账号隔离与保存失败可见，已在隔离 Electron 会话与纯 Node 测试中实际跑通。**这不是正式插件交付，也不是真实账号/真实客户端的验收；本轮全部使用合成账号、合成队列与本地模拟媒体。
 
@@ -57,16 +57,18 @@
 
 场景在 `prototypes/version-adapter/test/mv3-session.test.mjs`，驱动脚本 `test/mv3-electron.cjs` 跑在复制运行时的 `resources/app/index.cjs`。全部使用复制运行时，未启动原安装客户端。
 
-| 场景 | 结果 | 耗时 |
+| 场景 | 结果 | 耗时（量级） |
 | --- | --- | --- |
-| `lists-first-import` | 通过 | 2 732 ms |
-| `lists-choose` | 通过 | 2 600 ms |
-| `lists-account` | 通过 | 2 969 ms |
-| `lists-signed-out` | 通过 | 3 268 ms |
-| `writable-append` | 通过 | 2 903 ms |
-| `writable-lifecycle` | 通过 | 48 078 ms（含 45 s 空闲） |
+| `lists-first-import` | 通过 | ≈2.6–2.9 s |
+| `lists-choose` | 通过 | ≈2.6–2.8 s |
+| `lists-account` | 通过 | ≈2.9–3.0 s |
+| `lists-signed-out` | 通过 | ≈3.2–3.4 s |
+| `writable-append` | 通过 | ≈2.6–2.9 s |
+| `writable-lifecycle` | 通过 | ≈48 s（其中 45 s 是刻意空闲） |
 
-整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip / 154 010 ms**（#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**80 pass / 0 fail / 0 skip / 310 ms**（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
+整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**80 pass / 0 fail / 0 skip**，耗时 ≈0.31–0.33 s（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
+
+**判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。
 
 `lists-first-import` 的实际观测（`MOEKOE_RESULT.lists`，同一份数据在四个场景里一致）：
 
@@ -84,9 +86,11 @@
 
 `writable-lifecycle` 的观测（空闲 45 s 让 Worker 被回收）：
 
-- 空闲前 `{ok: true, instance: "68f054c4-d90f-41da-a56d-ed08b311adc5", answered: 16}`；
-- 空闲后 `{ok: true, instance: "66a90369-ea3d-4a98-b014-bb89fbcf316a", answered: 1}` —— **实例令牌变了、应答计数归零，说明 Worker 确实重启过**；
+- 空闲前 `{ok: true, instance: "<UUID>", answered: <n>}`，本次运行是 `68f054c4-d90f-41da-a56d-ed08b311adc5` / `16`；
+- 空闲后 `{ok: true, instance: "<UUID>", answered: <n>}`，本次运行是 `66a90369-ea3d-4a98-b014-bb89fbcf316a` / `1` —— **实例令牌变了、应答计数归零，说明 Worker 确实重启过**；
 - 重启后 `afterReload` 仍然读回五个列表、计数 `[2,0,0,0,0]`、名字「通勤」、`imported: null` —— **内存态丢了，持久化列表原样回来**。
+
+**这些数字的性质**：`instance` 是 Worker 每次实例化时现生成的随机 UUID，**每轮都不一样**，所以测试只能断言「变了一个新值、且是字符串」，不能比对字面值，文档里也不该把它当固定值引用。`answered` 是本次会话里被应答的消息条数，取决于这一轮面板正好发了几次消息（探活、快照、open、save 的次数会随界面操作与轮询次数浮动），因此同样只是**本次观测值**，可观测量是「同实例内递增、换实例后归零」这个关系，不是具体数字。
 
 这次探活一开始是失败的：面板发 `alive` 时没带账号标识，Worker 对**每个**动作都要求合法账号，于是回 `{ok: false, error: '账号标识无效'}`，`before.ok` 为 `false`。修法是让探活也带上当前账号（`worker({ action: 'alive', accountId: view.accountId })`），而不是放宽 Worker 的校验——「没有合法账号就没有任何动作」是这里要保的性质。
 
@@ -125,7 +129,7 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 ## 本票没做到的部分
 
 - **本地歌曲起播**只到「明确拒绝」为止。`addLocalMusicToQueue` 需要真实 `File`，插件按规格不持有文件，所以没有本地媒体的起播证据。
-- **歌曲内秒数恢复**按 Out of Scope 未做：恢复只从该曲开头（实测 `currentTime` 从 0.09 s 起增长，与 #2 的 ordinary-restore 一致）。
+- **歌曲内秒数恢复**按 Out of Scope 未做：恢复只从该曲开头（#2 的 ordinary-restore 观测到 `currentTime` 从约 0.09 s 起增长；那个 0.09 s 是单次观测值，会随媒体解码时序小幅浮动，能判的是「从头开始」而不是某个固定读数）。
 - **每列表独立播放模式、少于或多于五个列表、访客列表集、导入导出**均按 Out of Scope 未做。
 - **并发写入仲裁**未做（已知限制）：两个页面同时写同一账号时**后写者覆盖**，本版不仲裁；单窗口应用不是真实场景，未在真实场景观察到这条路径，规格的 Testing Decisions 也未要求。
 - **「未登录 → 登录」只在合成 fixture 上验证**：登录由测试脚本直接写宿主 `MoeData`，页面**没有重载**；真实客户端登录多半伴随重载（那条路径走的是普通的「启用时已登录」分支）。轮询兜底在真实客户端未验证。
@@ -158,6 +162,31 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 | lifecycle `seconds >= 45`、`instance` 是字符串、同实例时应答计数递增 | 保留 | 否 |
 
 结论：**三条「具体代次数字」的端到端断言被删掉**（它们锚在 `generation === 1` 这种脆弱常量上），代次性质改为在 Worker 层用更直接的方式断言并新增了一条「同账号重复 open 不推进代次」的测试；一条「面板追加歌曲」的断言随该行为一起消失。没有把任何「必须成立」降级成「允许不成立」的现象——新增的空列表提示、浏览不起播、点歌真起播、账号隔离、保存失败可见都是原来没有或更弱的断言。
+
+## 守卫的变异验证
+
+「测试能挡住破坏」不能靠读代码断言，只能靠把守卫删掉看测试会不会红。下面三个变异都是我本地重做的（纯 Node，不需要 Electron）：每次从 `mv3-writable/worker.js` 删掉一整行守卫，跑 `node --test` 的八个纯 Node 测试文件，记录失败的测试名，然后把文件恢复。
+
+| 删除的守卫 | 行 | 结果 | 失败的测试名 |
+| --- | --- | --- | --- |
+| 代次校验 `if (root.active.generation !== message.generation) …` | `worker.js:288` | exit 1，77 pass / **3 fail** | `a save with a stale generation is refused and changes nothing`、`a new account id starts a fresh generation and does not inherit the old lists`、`a save the worker refuses is shown on the panel instead of disappearing` |
+| 扩展身份校验 `if (!sender \|\| sender.id !== chrome.runtime.id) return false;` | `worker.js:301` | exit 1，79 pass / **1 fail** | `a sender that is not this extension is ignored` |
+| 账号切换校验 `if (root.active.accountId !== message.accountId) …` | `worker.js:287` | exit 1，79 pass / **1 fail** | `a save for another account is refused` |
+
+基线（不改任何东西）同一命令是 80 pass / 0 fail。三次都恢复原文后校验 `git status` 干净，且文件与 `git cat-file -p HEAD:prototypes/version-adapter/mv3-writable/worker.js` 逐字节相同（16 024 B）。
+
+读法：这三条守卫各自至少有一条测试**直接**钉住（删掉就红），没有一条是靠别的测试「顺带」覆盖。代次那条红三处，是因为它的语义同时被 Worker 单元测试、会话测试和面板测试各观察了一遍。
+
+## 条目上限（`LIMITS.items = 500`）
+
+这个数字规格里没有，是本实现自定的容量保护（理由写在 `list-store.mjs` 常量旁的注释里）。要钉住的不是「等于 500」，而是**超限时的行为**：
+
+| 层 | 行为 | 测试 |
+| --- | --- | --- |
+| 形状校验 `accountShape` | 501 条 → 整份列表返回 `null`（连同整个账号分区判定为形状不符），**不截断成 500** | `a list longer than the item limit is refused whole and never truncated` |
+| 会话与 Worker | 第 501 条在内存里照常加入（不静默丢弃），随后的保存被 Worker 拒绝，`status()` 报 `数据形状不符合限制：拒绝写入`，存下来的仍是满的 500 条 | `a list pushed past the item limit is refused by the store instead of silently truncated` |
+
+所以超限是**明确拒绝 + 报错可见**，不是静默截断，也不是静默成功。上限的副作用要说清楚：一旦某个列表满了，后续添加会以「保存失败」的形式暴露，用户需要先删歌才能继续加——这是有意的取舍（挡住无限追加写爆存储），而不是遗漏。
 
 ## 复现
 

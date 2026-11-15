@@ -21,8 +21,18 @@ npm start
 规则测试：
 
 ```powershell
-npm test
+npm run test:all
 ```
+
+**只有 `npm run test:all` 才是全份测试**：它跑齐纯 Node 的全部规则测试、`test/mv3-session.test.mjs`（隔离 Electron，约 150 s）和 `test/prepare-runtime.test.mjs`，任一项失败即非零退出。它带 `--test-concurrency=1` 逐个文件跑：几个 Electron 场景共用同一份复制运行时，并行跑会互相干扰（实测并行时 `ordinary-record-removal` 出现 `无法唯一定位挂载根` 的假失败）。
+
+| 命令 | 覆盖 | 说明 |
+| --- | --- | --- |
+| `npm run test:all` | 全部 10 个测试文件（141 项：128 pass / 13 skip） | **唯一全份入口** |
+| `npm test` | 8 个纯 Node 文件（82 项） | 子集：不含隔离 Electron 与运行时准备 |
+| `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集：不含纯 Node 规则测试 |
+
+`mv3-session` 与 `prepare-runtime` 都需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量时测试会**明确失败并说明原因**，不会静默跳过。
 
 停止：在运行服务的终端按 Ctrl+C。浏览器关闭不等于停止服务。
 
