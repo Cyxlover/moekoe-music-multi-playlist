@@ -78,7 +78,7 @@ app.whenReady().then(async () => {
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario0);
   const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
-  const run = code => win.webContents.executeJavaScript(code);
+  const run = code => win.webContents.executeJavaScript(code).catch(error => { process.stderr.write('RUNFAIL ' + JSON.stringify(String(code).slice(0, 300)) + ' :: ' + String((error && error.message) || error) + '\n'); throw error; });
   if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
     // The host loads its main window from http://localhost:8080 in dev/devnet, from
     // https://app.testnet.music.moekoe.cn in testnet, and from file:// inside app.asar otherwise
@@ -129,10 +129,11 @@ app.whenReady().then(async () => {
       if (!node) throw new Error('row ${index} has no ' + ${JSON.stringify(text)});
       node.click(); return true;
     })()`);
-    const panelSongs = () => run("[...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].map(function (node) { return node.textContent; })");
+    // 歌曲行里除了「• 歌名」还有「移除」按钮，只把带项目符号的算作歌曲。
+    const panelSongs = () => run("[...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].map(function (node) { return node.textContent; }).filter(function (text) { return text.indexOf('• ') === 0; })");
     const clickSong = name => run(`(() => {
       const node = [...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].find(item => item.textContent === ${JSON.stringify('• ' + name)});
-      if (!node) throw new Error('browsed list has no song ' + ${JSON.stringify(name)});
+      if (!node) throw new Error('browsed list has no song ' + ${JSON.stringify(name)} + ' view ' + document.querySelector('[data-moekoe-writable]').dataset.view);
       node.click(); return true;
     })()`);
     // 页面世界自己的读法：与 #2 的 current()/playing() 同一读法（adapter 的 player 字段是 ref，要 unref）。
