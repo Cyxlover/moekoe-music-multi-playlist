@@ -83,20 +83,25 @@
     hint.textContent = view.save ? '保存失败：' + view.save : (view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首' : '');
   };
 
-  const command = async next => {
-    if (pending) return;
-    try {
-      const result = await next();
-      if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return; }
-      view = { ...result, effect: await perform(result.effect) };
-      paint();
-      box.dataset.view = JSON.stringify({
-        accountId: view.accountId, current: view.current, browsing: view.browsing,
-        lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent
-      });
-    } catch (error) {
-      box.dataset.view = JSON.stringify({ ok: false, error: String(error && error.message || error) });
-    }
+  // 命令串行排队：先点的先生效，后点的等前面做完再执行。
+  // 这里不能用「忙就丢掉这次点击」——用户点了列表名却毫无反应，等于把操作吞了。
+  let queue = Promise.resolve();
+  const command = next => {
+    queue = queue.then(async () => {
+      try {
+        const result = await next();
+        if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return; }
+        view = { ...result, effect: await perform(result.effect) };
+        paint();
+        box.dataset.view = JSON.stringify({
+          accountId: view.accountId, current: view.current, browsing: view.browsing,
+          lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent
+        });
+      } catch (error) {
+        box.dataset.view = JSON.stringify({ ok: false, error: String(error && error.message || error) });
+      }
+    });
+    return queue;
   };
 
   renameButton.addEventListener('click', () => {
@@ -106,9 +111,13 @@
     void command(() => ui.rename(view.browsing, next));
   });
   // 刷新：重取宿主快照并记录宿主自己播到哪首；不改当前列表，也不改浏览列表。
+  // 顺便把 Worker 的实例令牌与应答计数放出来（只在内存里），好让隔离场景看得出 Worker 被回收过。
   refreshButton.addEventListener('click', () => {
     if (!ui) return;
-    void command(() => ui.refresh());
+    void command(async () => {
+      try { box.dataset.probe = JSON.stringify(await worker({ action: 'alive', accountId: view.accountId })); } catch { box.dataset.probe = JSON.stringify({ ok: false }); }
+      return ui.refresh();
+    });
   });
 
   const start = async () => {
@@ -116,8 +125,9 @@
     const opened = await ui.open();
     view = opened;
     // Worker 的实例令牌只在内存里：故意放出来，好让隔离场景看得出「Worker 被回收过、列表照样还在」。
+    // Worker 对每个动作都要求合法账号标识，所以探活也要带上当前账号。
     let instance = null;
-    try { instance = (await worker({ action: 'alive' }))?.instance ?? null; } catch { instance = null; }
+    try { instance = (await worker({ action: 'alive', accountId: view.accountId }))?.instance ?? null; } catch { instance = null; }
     if (opened.ok === true) {
       paint();
       box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance, lists: opened.lists, imported: opened.imported });
