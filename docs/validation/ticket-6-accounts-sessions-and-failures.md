@@ -294,7 +294,7 @@ Electron `ordinary-single-loop`（`ordinary append leaves the current track loop
 | --- | --- | --- | --- | --- | --- |
 | 基线 | 200 | 187 | 0 | 13 | ~165–172 s |
 | 本票收尾前一次 | 215 | 202 | 0 | 13 | 188353 ms |
-| 本票收尾（最终） | 见 §5.5 | | | | |
+| 本票收尾（最终） | 216 | 203 | 0 | 13 | 169434 ms |
 
 13 个 skip 全部是 `test/mv3-session.test.mjs:793` 的 `retiredPending`（用户已取消插件待播，保留历史证据）。
 
@@ -327,9 +327,7 @@ exit=1                                                                     ← 0
 | `mv3-writable/worker.js` | `worker-bridge.txt` | 本票**没有**改 `worker-bridge.txt`，没有重跑 `build:worker`；`git status` 干净说明 `worker.js` 未被改动 |
 | `test/mv3-electron.cjs` → 运行时 `resources/app/index.cjs` | 同文件 | `byte_equal=True`；**107 500 B**；SHA-256 `EC50BBA6EF0AA7AD23AC2674AB32355CF8EDEE2ED5E5D254F8A73CAE398E2315`（仓库文件与运行时文件两者相同） |
 
-### 5.5 最终一次全份运行
-
-（见文末"收尾运行"一节；数字以那次输出为准。）
+### 5.5 最终一次全份运行（见文末"收尾运行"一节；数字以那次输出为准。）
 
 ## 6 已知限制
 
@@ -349,6 +347,18 @@ exit=1                                                                     ← 0
 7. **13 个 skip 保留**：`retiredPending`（插件待播已取消），不是本票的缺口。
 8. **没有做真实账号切换**：所有账号都是夹具里的 `900000001` / `900000002`，`host.auth.setData` 是夹具调用。
 
-## 收尾运行
+## 5.5 最终一次全份运行
 
-（本节在最后一次 `test:all` 之后补写，数字来自那次真实输出。）
+```text
+$env:MOEKOE_TEST_ELECTRON='C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe'
+npm run test:all
+ℹ tests 216
+ℹ pass 203
+ℹ fail 0
+ℹ skipped 13
+ℹ duration_ms 169434.5941
+```
+
+与基线（200 / 187 / 0 / 13）相比：+16 条测试、+16 条通过、0 失败、skip 不变。
+比上一次（215 / 202）多的那一条就是本票最后补的延迟保存测试。
+本票期间共跑全份 3 次（收尾前 1 次 188353 ms、最终 1 次 169434 ms、另 1 次为片 2 前的基线核对）。
