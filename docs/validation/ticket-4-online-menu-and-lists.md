@@ -38,7 +38,15 @@
 | `` [[`__scopeId`,`data-v-272840cd`]] `` | char **583825**，组件收尾——**作用域 ID 就是 `data-v-272840cd`** |
 | `openContextMenu` | **5** 处：`582544`（`t({openContextMenu:m})`，即 exposed）+ 4 个调用点 |
 | `` document.addEventListener(`keydown`,Sn) `` | **全 bundle 只有 1 处**，char **551275**（`PlayerControl` 挂载段） |
-| `<template>` 编译结果里的 `ul.submenu` | 583xxx 段内，`TA={key:0,class:`submenu`}` |
+| `` class:`submenu` `` | **全 bundle 只有 1 处**，char **580495** —— 在组件起点 580554 **之前** |
+
+关于子菜单那个 props 常量：`` TA={key:0,class:`submenu`} `` 出现在 char **580495**，也就是
+**在组件定义起点 580554 之前**——它是编译器提升出来的**模块级 vnode props 常量**，紧挨着
+`` kA=kd({__name:`ContextMenu`,...}) `` 声明。它的**使用处**在 char **583026**：
+`` i.isAuthenticated&&o.value?(W(),G(`ul`,TA,[...])) `` —— 即「已登录且父项悬停」时才创建那个 `ul`。
+`submenu` 这个词在 bundle 里只命中两次：580495 的 `` class:`submenu` `` 与 582695 的 `submenu-left`
+（后者是 `.context-menu` 的翻转类名 `` {"submenu-left":l.value} ``，不是子菜单本身）。
+所以「子菜单」不能靠 583xxx 段的模板串定位，要看 580495 的常量与 583026 的使用点。
 
 组件头（原文）：
 
@@ -74,11 +82,11 @@ t({openContextMenu:m}),
 
 | 项 | handler | 行为 |
 | --- | --- | --- |
-| 添加到歌单 | `v=(e,t)=>{...Hx(`/playlist/tracks/add?listid=${e}&data=...`)}` | 加到宿主的云歌单 |
+| 添加到歌单 | ``v=(e,t)=>{...Hx(`/playlist/tracks/add?listid=${e}&data=...`)}`` | 加到宿主的云歌单 |
 | 播放 MV | `w` | `playerControl?.pause?.()` 后开视频播放器 |
-| 分享 | `_=e=>{e&&(Ub(e.OriSongName,e.FileHash),h())}` | 打开分享 |
-| 取消收藏 | `y` | `/playlist/tracks/del` |
-| 添加到下一首 | `S=async e=>{...b.playerControl.addToNext(e.FileHash,...)}` | 宿主 `addToNext`；**插件不调用** |
+| 分享 | ``_=e=>{e&&(Ub(e.OriSongName,e.FileHash),h())}`` | 打开分享 |
+| 取消收藏 | ``y=async()=>{...await Hx(`/playlist/tracks/del?listid=${d.value}&fileids=${f.value.fileid}`)...}`` | 从宿主云歌单删除并 `emit('songRemoved')` |
+| 添加到下一首 | ``S=async e=>{...b.playerControl.addToNext(e.FileHash,...)}`` | 宿主 `addToNext`；**插件不调用** |
 
 ### 1.4 渲染方式：所有项在同一个 `ul`，子菜单是嵌在父 `li` 里的 `ul.submenu`
 
@@ -180,11 +188,31 @@ Space 不会播放/暂停、ArrowLeft/ArrowRight 不会上一首/下一首。
 
 ### 1.8 同一挂载段的其它监听（「不挂同名 IPC」的依据）
 
-551275 之后同一段还有 `document.addEventListener(`click`,Rn)`、
-`window.addEventListener(`settings-change`,Bn)`、`window.addEventListener(`resize`,yn)`；
-卸载时另有 `window.electron.ipcRenderer.removeAllListeners('toggle-mute'|'toggle-like'|'toggle-mode')`，
-`PlayerControl` 卸载还会 `removeAllListeners('play-previous-track'/'play-next-track'/'volume-up')`。
-**所以插件只包装 exposed 方法，一个同名 IPC 监听都没挂。**
+551275 之后同一段还有 `` document.addEventListener(`click`,Rn) ``、
+`` window.addEventListener(`settings-change`,Bn) ``、`` window.addEventListener(`resize`,yn) ``。
+
+`PlayerControl` 卸载时清掉的 IPC 监听**一共 8 个**，全部落在 char **552760–553210** 这不到 500 字符的
+区间里（逐条照抄原文）：
+
+```
+552760: removeAllListeners(`play-previous-track`)
+552830: removeAllListeners(`play-next-track`)
+552896: removeAllListeners(`volume-up`)
+552956: removeAllListeners(`volume-down`)
+553018: removeAllListeners(`toggle-play-pause`)
+553086: removeAllListeners(`toggle-mute`)
+553148: removeAllListeners(`toggle-like`)
+553210: removeAllListeners(`toggle-mode`)
+```
+
+（另有 1 处 `` removeAllListeners(`generate-statusbar-image`) `` 在 char 125035，属于别的组件，与播放控制无关。）
+
+**这意味着「插件挂宿主同名监听会被静默清掉」的风险比原先记述的更大**：不只是播放上一首/下一首
+与音量加，连 `volume-down`、`toggle-play-pause`、`toggle-mute`、`toggle-like`、`toggle-mode`
+一共 8 个频道都会在 `PlayerControl` 卸载时被一次性抹掉。任何依赖这些频道接收宿主事件的设计，
+只要宿主重挂载一次（切账号、热重载、页面重建）就会悄悄失效，而且**不会报错**。
+所以插件**只包装 exposed 方法，一个同名 IPC 监听都没挂**；需要跨世界通知时走自己的
+`postMessage` 通道 + 限定动作，不占用宿主的频道。
 
 ## 二、设计决定
 
@@ -220,11 +248,16 @@ Space 不会播放/暂停、ArrowLeft/ArrowRight 不会上一首/下一首。
 
 ### 2.3 冲突在菜单里怎么呈现
 
-在同一个 `.context-menu` 内注入一行 `li[data-moekoe-menu-conflict]`，文案
+冲突行是追加到**我们自己那一项的 `ul.submenu` 里**（`menu-lists.mjs:108`
+`current.submenu.append(li)`），不是加到外层 `.context-menu > ul`。也就是说它出现在
+「添加到播放列表」展开的那五个列表名下面一行，与触发它的那个列表项挨在一起；
+它仍然处在外层 `.context-menu` 之内，所以 §1.4 的关闭逻辑不会因为点它而关掉菜单。
+
+那一行是 `li[data-moekoe-menu-conflict]`，文案
 「「列表 N」已用其他来源存在：」+ 三个按钮**保留原来源 / 改用新来源 / 取消**
 （`data-moekoe-menu-conflict-choice` 分别为 `keep` / `replace` / `cancel`）。
-菜单不关闭，因为点击仍在 `.context-menu` 内（§1.4 的关闭逻辑不触发）。
-选完给出结果提示：`已改用新来源` / `保留原来源，未改动` / `已取消，未改动`。
+选完（`clearConflict()`，`menu-lists.mjs:84`）会把这行从子菜单里移除，
+并给出结果提示：`已改用新来源` / `保留原来源，未改动` / `已取消，未改动`。
 
 ### 2.4 拖动排序怎么落地
 
@@ -271,7 +304,7 @@ MAIN 每次 `perform` 都新建一个 `connectHost`，generation 恒为 0，传�
 | 4 | 客户端实测（`sameSongTwice`） | 通过 | `hint:'已在「列表 2」中，未重复添加'`、counts 不变、`startedDuring:0` |
 | 4 | 隔离层：`the same hash can live in two lists with different sources` / `a list may hold different versions from different sources as long as the hash differs` | 通过 | 同 hash 可分居两列表；不同 hash 不同来源可同列表混合 |
 | 5 | 隔离层：`a same-hash song from another source asks first and only writes the choice it is given` | 通过 | 询问时存储**仍是原条目**；`replace` 后变成 `[{source:'cloud',id:'cloud-x',hash:'X',name:'X 云盘'}]`；`host.plays` 空 |
-| 5 | 隔离层：`a same-hash song from another source...` / `the three conflict choices only do what they say and never silently rewrite the list` / `resolving with keep or cancel leaves the list and the record untouched` | 通过 | 三选各自只做声明的事；`keep`/`cancel` 不动列表与记录 |
+| 5 | 隔离层：`a same-hash song from another source asks first and only writes the choice it is given` / `the three conflict choices only do what they say and never silently rewrite the list` / `resolving with keep or cancel leaves the list and the record untouched` | 通过 | 三选各自只做声明的事；`keep`/`cancel` 不动列表与记录 |
 | 5 | 隔离层：`replacing a conflict refuses when the new source is already in the same list` | 通过 | 抛「改用新来源会造成同来源重复」而不是删掉一条 |
 | 5 | 隔离层：`resolving a conflict with replace keeps the position and moves the record with the identity` | 通过 | 位置不变；记录跟着新身份走 |
 | 5 | 隔离层：`a conflict choice is rejected when there is nothing to resolve, or when it is not a real choice` | 通过 | 无冲突 / 非法选择都抛明确错误 |
@@ -280,9 +313,9 @@ MAIN 每次 `perform` 都新建一个 `connectHost`，generation 恒为 0，传�
 | 6 | 隔离层：`a pick from a menu opened before an account switch is refused and writes nothing` | 通过 | `/过期操作/`；新账号五个列表全空、records 全 null；老账号分区不变；`host.plays` 空 |
 | 6 | 隔离层 + 客户端实测：`a menu context captured before an account switch is refused` / `staleMenuAfterAccountSwitch` | 通过 | 客户端实测 `hint:'添加失败：账号已切换：拒绝过期操作'`、`survived:true`（菜单还在）、`hadEntry:5`、新账号 `counts:[0,0,0,0,0]` |
 | 6 | 隔离层：`buildItem falls back to the first menu item and never invents a scope attribute` | 通过 | 找不到宿主模板时退回第一个 `li`，且不编造 `data-v-*` |
-| 7 | 客户端实测（`lists-online-menu` 全链） | **部分** | 「右键选中 → 会话 → 保存 → 播放效果 → 提示」贯通：`counts` 变化 + `hint:'已添加到「列表 2」'` + `startedDuring:0`（没有错误曲短暂开播）。**「重开页面后列表 2 仍有那一首」没有直接断言**——场景在重载前切到了 900000002，重载后看到的是新账号的空列表；持久化本身由 `writable-lifecycle` 与 `each account keeps its own five lists...` 覆盖 |
+| 7 | 客户端实测（`lists-online-menu` 全链） | **部分** | 「右键选中 → 会话 → 保存 → 播放效果 → 提示」贯通：`counts` 变化 + `hint:'已添加到「列表 2」'` + `startedDuring:0`（没有错误曲短暂开播）。**「重开页面后列表 2 仍有那一首」没有直接断言**——场景在重载前切到了 900000002，重载后看到的是新账号的空列表；持久化本身由 `writable-lifecycle` 与 `each account keeps its own five lists across an account switch and a reload` 覆盖 |
 | 7 | 隔离层：`showing twice on the same menu adds one item, and a re-rendered menu gets one again` | 通过 | 同一 root 连开两次只有一项；重渲染后再注入仍只有一项 |
-| 7 | 客户端实测：`each account keeps its own five lists across an account switch and a reload` / `the stored lists survive the worker being left idle for 45 seconds...` | 通过 | 重载后列表 1 仍是 2 首（不重复导入）；Worker 空闲 45 s 后实例令牌变化、列表原样回来 |
+| 7 | 客户端实测：`each account keeps its own five lists across an account switch and a reload` / `the stored lists survive the worker being left idle for 45 seconds and report whether it restarted` | 通过 | 重载后列表 1 仍是 2 首（不重复导入）；Worker 空闲 45 s 后实例令牌变化、列表原样回来 |
 | 8 | 隔离层：`dragging a song in the panel saves the new order and never touches playback` | 通过 | 顺序落盘且 `plays`/`pauses` 空 |
 | 8 | 隔离层：`reorder and removal keep following song identity, not array position` | 通过 | 记录跟身份走，不跟下标 |
 | 8 | **随机模式后续行为** | **部分** | 没有一条「插件列表在随机模式下排序后再续播」的断言；`sorting the ordinary queue keeps audio playing but changes random previous history` 是 #2 的宿主普通队列观察，不能冒充本票结论 |
@@ -405,6 +438,13 @@ f7eb860167c04b48c994f85b33d7efdd5783c697
   真实账号不能碰。**这不是合成菜单**：菜单、行元素、右键链路、事件顺序全部是宿主的。
 - **不能据此推断的**：真实登录账号下的 `/user/playlist` 歌单子菜单（宿主那部分我们只保留不干预）、
   真实网络数据下的分页/虚拟滚动行为、真实窗口的像素级外观（明暗主题）。
+- **一条需要解释的输出**：`lists-online-menu` 的 `consoleLog` 里有
+  `Executing inline script violates the following Content Security Policy directive: "script-src 'self'" … blocked`。
+  这是**真实前端自身**的行为（`serve.mjs` 的 CSP 是 `default-src 'self'`，而 ASAR 的 `index.html`
+  里有内联脚本，在夹具的 CSP 下被浏览器拦下），**不是我们的注入**，也不影响菜单真实性：
+  被拦的是内联脚本，我们的 content script 走 `chrome-extension:` 与既有白名单，菜单与行都正常渲染
+  （同一场景里 `hostItems`、`ours:1`、五个列表名、悬停展开、点选追加全部成立）。
+  记录在此以免后来者把它误当成菜单链路的缺陷。
 
 ## 八、已知限制
 
