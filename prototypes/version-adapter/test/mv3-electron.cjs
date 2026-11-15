@@ -597,6 +597,10 @@ app.whenReady().then(async () => {
       idle = { before, after, seconds: 45 };
     }
     // 重载前换掉宿主队列：若插件重复导入，列表 1 会变成三首；不重复则只有首次导入的那两首。
+    // 顺便记下重载前的当前列表/浏览列表/列表名/各列表记录：新页面必须把这些一起恢复回来（#6 验收 2）。
+    // 读实时视图而不是挂载那一刻的 ready 快照，否则拿到的是重命名之前的旧名字。
+    const beforeReload = await viewWhen(value => Array.isArray(value.lists) && value.lists.length === 5);
+    const startedBeforeReload = started.length;
     await run(`localStorage.setItem('MusicQueue', JSON.stringify({ queue: [
       { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
       { id: 2, hash: 'B', name: 'B', author: 'fixture', timeLength: 1200 },
@@ -605,6 +609,9 @@ app.whenReady().then(async () => {
     await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1`);
     await waitFor(() => run("document.querySelectorAll('[data-moekoe-writable]').length === 1 && Boolean(document.querySelector('[data-moekoe-writable]')?.dataset.ready)"));
     const afterReload = await waitFor(panelReady);
+    // 刷新一次取实时视图：dataset.ready 只有挂载时的 open() 结果，没有当前/浏览列表。
+    await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+    const afterReloadView = await viewWhen(value => Array.isArray(value.lists) && value.lists.length === 5);
     process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
       lists: {
         scenario: scenarioName,
@@ -628,6 +635,12 @@ app.whenReady().then(async () => {
         account,
         idle,
         afterReload,
+        // 新页面里当前列表、浏览列表、五个列表名和各列表记录必须与重载前一致；插件自己不许因为重载而开播。
+        reload: {
+          before: { current: beforeReload.current, browsing: beforeReload.browsing, names: beforeReload.lists.map(list => list.name), records: beforeReload.lists.map(list => list.record) },
+          after: { current: afterReloadView.current, browsing: afterReloadView.browsing, names: afterReloadView.lists.map(list => list.name), records: afterReloadView.lists.map(list => list.record) },
+          startedBefore: startedBeforeReload, startedAfter: started.length
+        },
         panelsAfterReload: await run("document.querySelectorAll('[data-moekoe-writable]').length")
       },
       blockedRequests,
