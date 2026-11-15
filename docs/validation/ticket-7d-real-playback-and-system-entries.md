@@ -294,6 +294,8 @@ MediaImage src can only be of http/https/data/blob scheme: file:///…/dist/asse
 
 随后按宿主自身的队列语义移除这一条（`splice` + `setQueue` + id 重排为 1..491），队列回到 **491 行**，与 `queue-before.txt` 逐行比较 `identical = True`（`queue-restored.txt`）。首尾仍为 伤心太平洋 / 彩虹天堂。
 
+关于两个哈希：`queue-before.txt` 的 `A4F3600F…` 是**带尾换行**的原始快照；`queue-restored.txt` 按行写出后为**无尾换行**变体，哈希 `B8CB1BFD5EB2F89148BD4A368DFE86F82D2B8CD45F6977F52ADC1A7BEBA58070`。二者逐行内容完全相同（按行 join 比较 `identical = True`，差异只在文件末尾换行），即**还原是精确的**。
+
 ### 5.7 副作用观察：`setQueue` 会停音频（我的还原动作，不是插件行为）
 
 我用 `setQueue` 还原队列时宿主把音频暂停了（`paused:true`，`currentTime` 停在 42.63）。随后点播放条「暂停/播放」按钮恢复（`paused:false`，42.97 继续走）。
@@ -311,5 +313,66 @@ MediaImage src can only be of http/https/data/blob scheme: file:///…/dist/asse
 本地来源的**真实开播**成立：身份是带 `local_` 前缀的真实 hash、音频是 `blob:` 真实文件（字节数与磁盘一致）、`paused:false` 且 `currentTime` 递增、`Media` 域给出 `kPlaying/kPlay`、宿主队列 491 首一首未失。
 
 "从插件列表里点本地条目"这一入口属于状态构造，归入 §8 夹具前置，另行标注。
+
+## 6. C：云盘来源真实开播【真】
+
+### 6.1 路径与前置
+
+云盘页 `#/CloudDrive` 已登录（`云盘歌曲数: 16`，`1.54 GB / 60 GB`），列表共 164 首（虚拟滚动，命中最外层 `RecycleScroller` 时只渲染 8 行）。点击第 1 行：`Lemon-《Unnatural》日剧主题曲-米津玄師-40602735.mp3`，真实 hash `3E00DF5DFB494158C17EB37370C15EC6`、`fileid: 1`、`timelen: 255555`。
+
+前置（源码，ASAR 只读）：`addCloudMusicToQueue` 与本地同构——`t.queue.findIndex(e=>e.hash===i)===-1` 时 `t.queue.splice(e+1,0,f)`／`t.addSong(f)`，**同样不清队列**；URL 解析走 `Hx('/user/cloud/url',{hash:i})`，`d.status!==1` 或 `d.data.url` 为空时置 `获取音乐失败` 并 `shouldPlayNext`。故本操作在授权范围内。
+
+点击前快照：`queue-before-cloud.txt`，491 行，SHA-256 `B8CB1BFD5EB2F89148BD4A368DFE86F82D2B8CD45F6977F52ADC1A7BEBA58070`；当时宿主当前曲 `DFC5A40EEBA6C3FCA39D1C38FFC6F582`（有形的翅膀，队列第 127 位，0 基），`player_progress 89.757567`。
+
+### 6.2 渲染进程 console（17 行，关键 5 行照录）
+
+```
+[PlayerControl] 外部调用addCloudMusicToQueue: Lemon-《Unnatural》日剧主题曲-米津玄師-40602735.mp3
+[SongQueue] 获取云盘歌曲: 3E00DF5DFB494158C17EB37370C15EC6 Lemon-《Unnatural》日剧主题曲-米津玄師-40602735.mp3
+[AudioController] pause事件: playing=false
+[SongQueue] 获取到云盘音乐URL: http://musiccloundbssdlbig.kugou.com/202611160751/94e11abede032c96b1586fb26b1b9444/3e00df5dfb494158c17eb37370c15ec6
+[PlayerControl] 设置音频源: http://musiccloundbssdlbig.kugou.com/202611160751/94e11abede032c96b1586fb26b1b9444/3e00df5dfb494158c17eb37370c15ec6
+[AudioController] play事件: playing=true
+[PlayerControl] 成功开始播放歌曲
+```
+
+这直接印证了 `/user/cloud/url` 的真实解析：URL 路径段 `3e00df5dfb494158c17eb37370c15ec6` 就是本曲 hash 的小写形式。
+
+### 6.3 Media 域
+
+`kPause` → 旧 player `kWebMediaPlayerDestroyed` → 新 `playerCreated` → `kWebMediaPlayerCreated origin_url file:///` → `kLoad url http://musiccloundbssdlbig.kugou.com/202611160751/…` → `kStarting` → `kPlaying` → `kDurationChanged 255.51093` → `BUFFERING_HAVE_ENOUGH` ×2 → `kPlay`。
+
+属性：`kAudioDecoderName FFmpegAudioDecoder`、`kAudioTracks` = `mp3 / 44100 / STEREO / Signed 16-bit planar`、`kBitrate 192092`、`kTotalBytes 0x5d9db0` = 6135216、`kIsStreaming false`、`kIsRangeHeaderSupported true`。
+
+### 6.4 音频与身份
+
+| 项目 | 点击前 | 点击后 |
+| --- | --- | --- |
+| 宿主 `current_song.hash` | `DFC5A40EEBA6C3FCA39D1C38FFC6F582`（有形的翅膀） | `3E00DF5DFB494158C17EB37370C15EC6`（Lemon-《Unnatural》…） |
+| `player_progress` | `89.757567` | `35.551063`（回到新曲开头） |
+| `audio.paused` | `false` | `false` |
+| `audio.currentTime` | —（新源） | `33.15828`，+2 s 后 `35.494215` |
+| `audio.duration` | — | `255.51093` |
+| `audio.src` | `…b6b3654c…/…quflac…` | `http://musiccloundbssdlbig.kugou.com/202611160751/…/3e00df5dfb494158c17eb37370c15ec6` |
+| 队列长度 | 491 | 492 |
+
+队列对比（忽略被重排的 `id` 列，比 `hash|name|author`）：**新增 1 条、缺失 0 条、其余 491 条顺序完全一致**（`orderEqual = True`）；新增行在 0 基第 128 位，即原当前曲（127）之后。
+
+随后按宿主自身语义移除该行（`splice` + `setQueue` + `id` 重排）：`{ok:true, removed:{index:128, hash:"3E00DF5D…"}, lenBefore:492, lenAfter:491}`，`queue-restored-cloud.txt` 与 `queue-before-cloud.txt` 的 `hash|name|author` 序列 **identical = True**（491 行，diffCount 0，SHA-256 仍为 `B8CB1BFD5EB2F89148BD4A368DFE86F82D2B8CD45F6977F52ADC1A7BEBA58070`）。
+
+### 6.5 结论：通过
+
+- 身份：`current_song.hash` = 云盘真实 hash，`audio.src` = `/user/cloud/url` 解析出的真实云盘直链，路径段含同一 hash。
+- 音频：`paused:false`、`currentTime` 33.16→35.49 递增、`Media` 域 `kPlaying`+`kPlay`、mp3 轨道真实解码。
+- 队列：491 首未损，新增 1 条后精确回滚。
+
+### 6.6 未做的部分
+
+- **云盘登录失效路径**：未做。理由：在不改动用户账号数据、不登出真实账号的前提下，无法让 `/user/cloud/url` 返回非 1 状态；断网会让所有来源一起失败（放在 §9 的 F 里做一次），不能单独代表"云盘鉴权失效"。按票面要求记为「未做」并给理由，不用合成数据替代。
+- 云盘列表分页到 164 首：未验证（`RecycleScroller` 多实例、虚拟滚动未定位正确实例，只拿到首屏 8 行与首 60 行数据）。
+
+### 6.7 观察项
+
+同一 `setQueue` 还原动作，在 B（本地 blob 源）之后音频被暂停，在 C（云盘 http 源）之后**没有**暂停（`paused:false`，125.49→127.89 继续走）。两次结果不同，说明"`setQueue` 会停音频"不是必然规律，具体触发条件未查明；只如实记录两次原始读数，不据此下结论。另：C 还原后宿主 `current_song` 仍指向那首已不在队列里的云盘歌（`currentIndex = -1`），宿主继续播放它——这与「队列是队列、当前曲是当前曲」的实现一致。
 
 ---
