@@ -314,6 +314,8 @@ function accountLists(adapter, options = {}) {
   let playToken = 0;
   let pendingWrites = 0;
   let saveError = null;
+  // 保存失败属于哪个账号、哪个代次（规格 5：过期的一律不提交）。没有归属的失败会串到新账号上。
+  let saveErrorOwner = null;
   let chain = Promise.resolve();
   let detached = null;
 
@@ -352,20 +354,31 @@ function accountLists(adapter, options = {}) {
     if (!store || !doc) return null;
     const outcome = await store.save({ accountId, generation: generations.get(accountId), account: doc, imported });
     if (!outcome || outcome.ok !== true) throw new Error(outcome?.error ?? '保存失败：未收到确认');
-    saveError = null;
+    // 成功只清掉这个账号自己的失败消息；别的账号的失败归属不变。
+    if (saveErrorOwner === null || saveErrorOwner === accountId) { saveError = null; saveErrorOwner = null; }
     return outcome;
   }
   // 保存失败必须显式暴露（规格 16）：失败消息留在 status() 里，并通知订阅者，下一次成功才清除。
+  // 但「下一次成功」必须是同一账号同一代次：切换账号后迟到的旧失败不得显示在新账号上（规格 5）。
   function persist(accountId) {
     if (!store) return Promise.resolve();
+    const generation = generations.get(accountId);
     return enqueue(() => saveAccount(accountId)).catch(error => {
+      if (generations.get(accountId) !== generation) return null;
+      let currentId = null;
+      try { currentId = adapter.account()?.id ?? null; } catch { currentId = null; }
+      if (currentId !== accountId) return null;
       saveError = String(error?.message ?? error);
+      saveErrorOwner = accountId;
       for (const fn of errorListeners) { try { fn(saveError); } catch { /* 订阅者自己的错误不影响保存链 */ } }
+      return null;
     });
   }
   // 打开一个账号：取它的代次和存储文档；第一次在已登录状态启用时把宿主原队列整体归入列表 1。
   // 只读 adapter.rawQueue()，不调用任何播放器方法，所以导入不打断播放。
   async function openAccount(accountId) {
+    // 换账号就换失败归属：上一个账号的保存失败不搬到这个账号上（规格 5/16）。
+    if (saveErrorOwner !== null && saveErrorOwner !== accountId) { saveError = null; saveErrorOwner = null; }
     const opened = await store.open(accountId);
     if (!opened || opened.ok !== true) {
       return { state: { ok: false, mode: 'persistent', kind: opened?.kind ?? 'unavailable', error: opened?.error ?? '列表存储不可用：拒绝操作' }, firstImport: null };
@@ -636,13 +649,42 @@ function createLists({ capability, worker }) {
     }
   });
 
+  // 退出登录或切换账号：先让旧账号在保存链上的写入落地（此刻它还是活动账号），再暂停宿主播放。
+  // 暂停走能力层已有的 pause 动作，不新造宿主调用；宿主拒绝暂停也不能连累账号切换本身。
+  async function stopPlayback() {
+    await session.settled();
+    try { await capability('pause'); } catch { /* 宿主拒绝暂停不影响账号切换 */ }
+  }
+
+  // 退出登录：不建访客列表集（规格 7），并让旧账号的播放停下来（验收 1）。
+  // 只要已经不在登录态，重复的「未登录」快照不会再暂停一次，也不会再写存储。
+  async function signOut() {
+    if (accountId === null) return;
+    await stopPlayback();
+    accountId = null;
+    generation += 1;
+    queue = [];
+    for (const fn of accountListeners) fn({ id: null, generation });
+  }
+
   // 取一次宿主快照。账号变了就推进代次：切走前拿到的租约、菜单上下文、在途结果全部作废（规格 6）。
   async function attach() {
     const snapshot = await capability('snapshot');
-    if (!snapshot || snapshot.ok !== true) throw new Error(snapshot?.error ?? '宿主快照不可用');
-    if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') throw new Error('未登录');
+    if (!snapshot || snapshot.ok !== true) {
+      if (snapshot?.kind === 'signed-out') await signOut();
+      throw new Error(snapshot?.error ?? '宿主快照不可用');
+    }
+    if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') {
+      await signOut();
+      throw new Error('未登录');
+    }
     queue = Array.isArray(snapshot.queue) ? snapshot.queue : [];
     if (snapshot.accountId !== accountId) {
+      // 切换账号：旧账号数据先落地，再暂停宿主，最后才推进代次。
+      // 顺序不能反：保存必须算在旧账号名下，暂停必须在旧账号还活着的时候发。
+      // 首次登录不算切换：没有「上一个账号」在放歌，不该替用户停掉宿主当前的播放。
+      const previous = accountId;
+      if (previous !== null) await stopPlayback();
       accountId = snapshot.accountId;
       generation += 1;
       for (const fn of accountListeners) fn({ id: accountId, generation });
