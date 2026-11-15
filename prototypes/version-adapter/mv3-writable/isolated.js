@@ -7,7 +7,12 @@
 // Worker 才有存储权。
 (() => {
   'use strict';
-  if (location.hostname !== '127.0.0.1') return;
+  // 两处放行：本地夹具的 127.0.0.1，和真实客户端 mainnet 的 file:// 主窗口。
+  // mainnet 走 appServices.js 的 mainWindow.loadFile(path.join(__dirname,'../dist/index.html'))，
+  // 载入的是 <安装目录>/resources/app.asar/dist/index.html；这里按协议 + 安装同形路径判定，
+  // 不使用任何测试夹具专用的全局钩子（真实客户端没有那些全局）。
+  const fileMainWindow = location.protocol === 'file:' && /\/resources\/app\.asar\/dist\/index\.html$/.test(location.pathname);
+  if (location.hostname !== '127.0.0.1' && !fileMainWindow) return;
   // 重复注入守卫：面板要等确认登录才进 DOM，所以「DOM 里查不到面板」在登录前根本不能证明没注入过。
   // 只靠 DOM 查重时，同页第二份注入会造出第二个面板、第二份 message 监听和第二个 MutationObserver
   // （验收 6）。这里在隔离世界自己的全局上打标记：注入一开始就占位，卸载时再让出来。
@@ -50,6 +55,9 @@
     const id = crypto.randomUUID();
     const timeout = setTimeout(() => { pending.delete(id); reject(new Error('bridge timeout')); }, 5000);
     pending.set(id, { action, resolve, reject, timeout });
+    // targetOrigin 就是 location.origin：file 页实测是 'file://'，同窗口的 MAIN 桥能收到
+    // （#7a 证据文档里的 targetOrigin 探针：'file://' 送达、不匹配的来源收不到，说明过滤生效）。
+    // 接收侧看到的 event.origin 是序列化后的 'null'，所以桥那边按 trustedSource 兼容 —— 两件事分开处理。
     window.postMessage({ channel: 'moekoe-capability-request', id, action, payload }, location.origin);
   });
 
@@ -62,9 +70,13 @@
     return true;
   };
 
+  // file 页的 location.origin 实测是字符串 'file://'，但同一个窗口收到的消息 event.origin 是 'null'
+  // （不透明来源的序列化结果）。http 下两者相等，所以只在 file 页额外接受 'null'，不放宽本地夹具比较。
+  const trustedSource = event => event.origin === location.origin || (location.protocol === 'file:' && event.origin === 'null');
+
   const receive = event => {
     const m = event.data;
-    if (event.source !== window || event.origin !== location.origin) return;
+    if (event.source !== window || !trustedSource(event)) return;
     if (!m || typeof m !== 'object' || m.channel !== 'moekoe-capability-response' || typeof m.id !== 'string') return;
     const entry = pending.get(m.id);
     if (!entry || !validResponse(entry.action, m.result)) return;

@@ -48,6 +48,9 @@
   // them when it is absent, so a real-preload session keeps the genuine IPC surface.
   // A long fixture keeps "the press started this song" distinguishable from "the song ended".
   const toneSuffix = location.search.includes('tone=long') ? '&tone=long' : '';
+  // file 页没有 authority 可拼绝对地址（location.origin 是 'null'），只能相对当前文档取，
+  // 夹具把 fixture-tone.wav 放在 index.html 旁边。
+  const toneBase = location.protocol === 'file:' ? './fixture-tone.wav' : `${location.origin}/fixture-tone.wav`;
   const realPreload = typeof window.electron?.ipcRenderer?.invoke === 'function' && typeof window.kugouapi?.request === 'function';
   state.realPreload = realPreload;
   if (!realPreload) {
@@ -64,7 +67,7 @@
           state.cloudRequestHeld = true;
           await new Promise(resolve => { state.releaseHeldCloud = resolve; });
         }
-        return { status: 200, body: { status: 1, data: { url: `${location.origin}/fixture-tone.wav?track=${payload.params.hash}${toneSuffix}` } }, cookie: [], headers: {} };
+        return { status: 200, body: { status: 1, data: { url: `${toneBase}?track=${payload.params.hash}${toneSuffix}` } }, cookie: [], headers: {} };
       }
       if (playback && String(route).split('?')[0] === '/song/url') {
         const hash = payload?.params?.hash;
@@ -75,7 +78,7 @@
             await new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', '/fixture-hold'); x.onload = () => x.status === 200 ? resolve() : reject(new Error('Fixture hold failed')); x.onerror = reject; x.send(); });
           } else await new Promise(resolve => { state.releaseHeldSong = resolve; });
         }
-        return { status: 200, body: { status: 1, url: [`${location.origin}/fixture-tone.wav?track=${hash}${toneSuffix}`], timeLength: 1200 }, cookie: [], headers: {} };
+        return { status: 200, body: { status: 1, url: [`${toneBase}?track=${hash}${toneSuffix}`], timeLength: 1200 }, cookie: [], headers: {} };
       }
       // 首页推荐的 song_list：只有 ?menu=1 的夹具才给，好让真实的 Home 组件渲染出真实歌曲行，
       // 供在线右键菜单场景从「行元素」上开菜单（不是凭空构造菜单，也不是按显示文本猜身份）。
