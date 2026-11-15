@@ -440,6 +440,35 @@ test('a failed play leaves the previous record in place instead of writing a son
   await lists.close();
 });
 
+// 云盘解析绑定账号代次：解析在途时账号换了，回来的结果不许写进新账号的任何地方。
+// 本层能钉住的是「不写入」：播放令牌只对 begin 时的账号与代次有效，commit 会过期失败。
+test('a cloud play started on one account can never write its record into the next account', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, cloudSong('CLOUD_X', '云盘 X')] });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const chosen = await lists.choose(0, { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' });
+  assert.equal(chosen.effect.kind, 'play');
+  assert.equal(chosen.effect.item.source, 'cloud');
+  assert.equal(chosen.lists[0].record, null, '解析还没回来，记录不写');
+  // 解析在途期间账号换了（真夹具里就是 /user/cloud/url 还挂着的时候切了账号）。
+  host.switchTo('900000002');
+  const committed = await lists.commitPlayEffect(chosen.effect.token);
+  assert.equal(committed.ok, false);
+  assert.match(committed.error, /账号/);
+  // 新账号里一个记录都没有，旧账号没有被改写。新账号此刻连存档都没建立 —— 旧结果没碰过它。
+  const doc = store.doc();
+  assert.equal(doc.accounts['900000002'], undefined, '旧账号的结果没有给新账号建任何东西');
+  assert.deepEqual(doc.accounts['900000001'].records, [null, null, null, null, null]);
+  assert.deepEqual(doc.accounts['900000001'].lists[0].items.map(item => item.id), ['A', 'CLOUD_X']);
+  // 新账号正式打开之后，仍然是五个空列表、五条空记录：迟到的结果没有落进来。
+  await lists.refresh();
+  const after = store.doc();
+  assert.deepEqual(after.accounts['900000002'].records, [null, null, null, null, null]);
+  assert.deepEqual(after.accounts['900000002'].lists.map(list => list.items.length), [0, 0, 0, 0, 0]);
+  await lists.close();
+});
+
 test('adding an online song while a local song is current appends at the end and leaves the record alone', async () => {
   const store = await workerStore();
   const current = localSong('local_FIXTURE', '本地条目');

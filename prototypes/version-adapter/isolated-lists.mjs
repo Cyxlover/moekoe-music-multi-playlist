@@ -139,11 +139,14 @@ export function createLists({ capability, worker }) {
       } catch (error) { return failed(error); }
     },
     // 宿主真的开播之后才落记录；令牌过期（账号换了、列表被清空）就一个字段都不写。
+    // 先取一次快照：账号若在播放期间换了，attach 会推进代次，旧代次的令牌随即失效，
+    // 于是旧账号的结果不可能写进新账号的列表，也不会改写旧账号的记录。
     async commitPlayEffect(token) {
       try {
+        const snapshot = await attach();
         session.commitPlay(token, session.lease());
         await session.settled();
-        return { ok: true, lists: view(await attach()).lists };
+        return { ok: true, lists: view(snapshot).lists };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {
