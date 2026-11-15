@@ -29,6 +29,20 @@
 
 包内不含：`build-*.mjs`、`*-bridge.txt`、`capability-bridge.txt`、`test/`、`docs/`、任何夹具、任何账号数据、任何临时产物。
 
+### 2.1 独立工具复核
+
+上表是自家脚本读出来的。为了排除「自家脚本和自家打包器犯同一个错」，再用一个与打包器无关的工具解一遍：`Expand-Archive`（PowerShell / .NET 的 ZIP 实现，不是本仓库的代码）解到另一个目录后，得到的是同一个顶层目录 `moekoe-multi-playlist\` 和同样五个文件，字节数与 SHA-256 与上表逐条相同：
+
+```
+moekoe-multi-playlist\capability-main.js  23728 B  ef284ad61f9870a59fe1d306539c29d94b9c378bcf27c6013c7bdeb08943ba18
+moekoe-multi-playlist\isolated.js         18705 B  1399c1bd18715880d5cb66b5c85056868488ecb688eaec7778e81238f8d18840
+moekoe-multi-playlist\lists-bundle.js     56233 B  f9f71f7b3ae5cbdb91dd50246c15d9240ab5db3b5c875a6422861001aa04e443
+moekoe-multi-playlist\manifest.json          780 B  8d9b2151dcb52d81689cd25963fdf811e55bd358a0d0aed0a0735679196e2e3b
+moekoe-multi-playlist\worker.js           18141 B  5ab40e320129cba4794df2dfe1bea344469e90a4e37b32b3d2263ee4473a9fb8
+```
+
+也就是说这个手写 ZIP 不是「只有自家解析器认得」的形态，第三方工具照样解得出、解出一致结果。
+
 ## 3. manifest 关键字段
 
 | 字段 | 值 | 说明 |
