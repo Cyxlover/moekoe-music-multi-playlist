@@ -314,6 +314,8 @@ function accountLists(adapter, options = {}) {
   let playToken = 0;
   let pendingWrites = 0;
   let saveError = null;
+  // 保存失败属于哪个账号、哪个代次（规格 5：过期的一律不提交）。没有归属的失败会串到新账号上。
+  let saveErrorOwner = null;
   let chain = Promise.resolve();
   let detached = null;
 
@@ -352,20 +354,31 @@ function accountLists(adapter, options = {}) {
     if (!store || !doc) return null;
     const outcome = await store.save({ accountId, generation: generations.get(accountId), account: doc, imported });
     if (!outcome || outcome.ok !== true) throw new Error(outcome?.error ?? '保存失败：未收到确认');
-    saveError = null;
+    // 成功只清掉这个账号自己的失败消息；别的账号的失败归属不变。
+    if (saveErrorOwner === null || saveErrorOwner === accountId) { saveError = null; saveErrorOwner = null; }
     return outcome;
   }
   // 保存失败必须显式暴露（规格 16）：失败消息留在 status() 里，并通知订阅者，下一次成功才清除。
+  // 但「下一次成功」必须是同一账号同一代次：切换账号后迟到的旧失败不得显示在新账号上（规格 5）。
   function persist(accountId) {
     if (!store) return Promise.resolve();
+    const generation = generations.get(accountId);
     return enqueue(() => saveAccount(accountId)).catch(error => {
+      if (generations.get(accountId) !== generation) return null;
+      let currentId = null;
+      try { currentId = adapter.account()?.id ?? null; } catch { currentId = null; }
+      if (currentId !== accountId) return null;
       saveError = String(error?.message ?? error);
+      saveErrorOwner = accountId;
       for (const fn of errorListeners) { try { fn(saveError); } catch { /* 订阅者自己的错误不影响保存链 */ } }
+      return null;
     });
   }
   // 打开一个账号：取它的代次和存储文档；第一次在已登录状态启用时把宿主原队列整体归入列表 1。
   // 只读 adapter.rawQueue()，不调用任何播放器方法，所以导入不打断播放。
   async function openAccount(accountId) {
+    // 换账号就换失败归属：上一个账号的保存失败不搬到这个账号上（规格 5/16）。
+    if (saveErrorOwner !== null && saveErrorOwner !== accountId) { saveError = null; saveErrorOwner = null; }
     const opened = await store.open(accountId);
     if (!opened || opened.ok !== true) {
       return { state: { ok: false, mode: 'persistent', kind: opened?.kind ?? 'unavailable', error: opened?.error ?? '列表存储不可用：拒绝操作' }, firstImport: null };
@@ -438,17 +451,17 @@ function accountLists(adapter, options = {}) {
       persist(account.id);
       return index;
     },
-    // 点某首歌：把该列表设为当前列表，并把要播放的歌曲交回调用方，由它从头播放。
+    // 点某首歌：把要播放的歌曲交回调用方，由它从头播放。
     // 本层不调用宿主播放方法；播放失败与副作用由调用方按规格 16 处理。
+    // 当前列表**不在这里**改：一次点播可能失败（断网、文件丢了、云盘登录失效），
+    // 失败的播放不许提交当前列表变更（规格 16），所以激活推迟到 commitPlay —— 只有宿主真的开播了才落。
     selectSong(index, song, lease) {
       const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
       const item = describeSong(song);
       if (indexOfItem(doc.lists[index].items, item) < 0) throw new Error('歌曲不在列表中');
-      doc.current = index;
-      persist(account.id);
-      return { current: index, item: { ...item } };
+      return { index, current: doc.current, item: { ...item } };
     },
     rename(index, name, lease) {
       const { account, doc } = selected();
@@ -561,16 +574,18 @@ function accountLists(adapter, options = {}) {
       intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
       return { token, index, item };
     },
+    // 宿主真的开播之后才走到这里：记录与「当前列表」一起提交，两者要么都落、要么都不落。
+    // 令牌过期（账号换了、列表被清空）就一个字段都不写：过期的跨账号回调不许提交错误数据。
     commitPlay(token, lease) {
       const { account } = selected();
       assertLease(account, lease);
       const intent = intents.get(token);
       if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
       intents.delete(token);
-      if (intent.item) {
-        selected().doc.records[intent.index] = { ...intent.item };
-        persist(account.id);
-      }
+      const { doc } = selected();
+      doc.current = intent.index;
+      if (intent.item) doc.records[intent.index] = { ...intent.item };
+      persist(account.id);
       return true;
     },
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；
@@ -636,13 +651,43 @@ function createLists({ capability, worker }) {
     }
   });
 
+  // 退出登录或切换账号：先让旧账号在保存链上的写入落地（此刻它还是活动账号），再暂停宿主播放。
+  // 暂停走能力层已有的 pause 动作，不新造宿主调用；宿主拒绝暂停也不能连累账号切换本身。
+  async function stopPlayback() {
+    await session.settled();
+    try { await capability('pause'); } catch { /* 宿主拒绝暂停不影响账号切换 */ }
+  }
+
+  // 退出登录：不建访客列表集（规格 7），并让旧账号的播放停下来（验收 1）。
+  // 只要已经不在登录态，重复的「未登录」快照不会再暂停一次，也不会再写存储。
+  async function signOut() {
+    if (accountId === null) return;
+    await stopPlayback();
+    accountId = null;
+    generation += 1;
+    queue = [];
+    for (const fn of accountListeners) fn({ id: null, generation });
+  }
+
   // 取一次宿主快照。账号变了就推进代次：切走前拿到的租约、菜单上下文、在途结果全部作废（规格 6）。
   async function attach() {
     const snapshot = await capability('snapshot');
-    if (!snapshot || snapshot.ok !== true) throw new Error(snapshot?.error ?? '宿主快照不可用');
-    if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') throw new Error('未登录');
+    if (!snapshot || snapshot.ok !== true) {
+      const kind = typeof snapshot?.kind === 'string' ? snapshot.kind : null;
+      if (kind === 'signed-out') await signOut();
+      throw failure(snapshot?.error ?? '宿主快照不可用', kind);
+    }
+    if (typeof snapshot.accountId !== 'string' || snapshot.accountId === '') {
+      await signOut();
+      throw failure('未登录', 'signed-out');
+    }
     queue = Array.isArray(snapshot.queue) ? snapshot.queue : [];
     if (snapshot.accountId !== accountId) {
+      // 切换账号：旧账号数据先落地，再暂停宿主，最后才推进代次。
+      // 顺序不能反：保存必须算在旧账号名下，暂停必须在旧账号还活着的时候发。
+      // 首次登录不算切换：没有「上一个账号」在放歌，不该替用户停掉宿主当前的播放。
+      const previous = accountId;
+      if (previous !== null) await stopPlayback();
       accountId = snapshot.accountId;
       generation += 1;
       for (const fn of accountListeners) fn({ id: accountId, generation });
@@ -681,7 +726,23 @@ function createLists({ capability, worker }) {
     try { session.note(session.current(), current, session.lease()); } catch { /* 不在列表里或列表未就绪：不记录 */ }
   }
 
-  const failed = error => ({ ok: false, error: String(error?.message ?? error) });
+  // 失败要带上可判定的类别：只有「未登录」值得等，存储损坏/版本未知是永久失败，
+  // 调用方必须停止重试并把原因显示出来，不能当成「还没登录」无限轮询（验收 11）。
+  const failure = (message, kind) => Object.assign(new Error(message), { kind: typeof kind === 'string' ? kind : null });
+  const failed = error => ({
+    ok: false,
+    kind: typeof error?.kind === 'string' ? error.kind : null,
+    error: String(error?.message ?? error)
+  });
+
+  // 持久化模式的初始化结果必须逐次检查：ready() 返回 ok:false 时列表根本没加载，
+  // 后面的 session.view() 只会抛出「列表未就绪」，把真实原因（corrupt / unknown-version）盖掉。
+  // 例外是「保存失败」：账号文档已经加载好了，只是这次写入没落地，面板要照常显示并标出保存失败。
+  async function opened() {
+    const state = await session.ready();
+    if (state?.ok === true || state?.kind === 'save-failed') return state;
+    throw failure(state?.error ?? '列表未就绪：等待账号数据加载', state?.kind ?? 'unavailable');
+  }
 
   // 菜单上下文里的租约：capture 时记下账号代次，点击时用实时代次比对（规格 9）。
   // 过期就拒绝提交——不能把「A 账号菜单里选的歌」写进 B 账号的列表。
@@ -705,12 +766,13 @@ function createLists({ capability, worker }) {
     async open() {
       try {
         const snapshot = await sync();
-        await session.ready();
+        await opened();
         await session.settled();
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
     // 刷新：重取快照并记录宿主自己播到哪首。不改变当前列表与浏览列表。
+    // 这里**不**重跑初始化：ready() 会重新打开账号文档，把刚刚记录下的当前曲覆盖回旧值。
     async refresh() {
       try {
         const snapshot = await sync();
@@ -727,9 +789,10 @@ function createLists({ capability, worker }) {
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
-    // 点某首歌：该列表成为当前列表，并把这首歌交回调用方去从头播放。
+    // 点某首歌：把这首歌交回调用方去从头播放。
     // 本层不调用宿主播放方法，所以“返回了歌曲对象”与“真的开播”不会混为一谈（规格 16）。
-    // 记录不在这里写：先取播放令牌，等宿主真的开播后由 commitPlayEffect 落记录（规格 5/7/12）。
+    // 记录与当前列表都不在这里写：先取播放令牌，等宿主真的开播后由 commitPlayEffect 一起提交
+    // （规格 5/7/12/16；失败的播放既不写记录，也不改当前列表）。
     async choose(index, item) {
       try {
         const snapshot = await sync();
@@ -745,13 +808,12 @@ function createLists({ capability, worker }) {
         const snapshot = await sync();
         const plan = session.restore(index);
         if (plan.kind === 'empty') return { ...view(snapshot), effect: { kind: 'hint', hint: plan.hint } };
-        session.activate(index, session.lease());
         const started = session.beginPlay(index, session.lease(), plan.item);
         await session.settled();
         return { ...view(snapshot), effect: { kind: 'play', item: plan.item, token: started.token } };
       } catch (error) { return failed(error); }
     },
-    // 宿主真的开播之后才落记录；令牌过期（账号换了、列表被清空）就一个字段都不写。
+    // 宿主真的开播之后才落记录与当前列表；令牌过期（账号换了、列表被清空）就一个字段都不写。
     // 先取一次快照：账号若在播放期间换了，attach 会推进代次，旧代次的令牌随即失效，
     // 于是旧账号的结果不可能写进新账号的列表，也不会改写旧账号的记录。
     async commitPlayEffect(token) {
@@ -759,7 +821,7 @@ function createLists({ capability, worker }) {
         const snapshot = await attach();
         session.commitPlay(token, session.lease());
         await session.settled();
-        return { ok: true, lists: view(snapshot).lists };
+        return { ok: true, lists: view(snapshot).lists, current: session.current() };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {

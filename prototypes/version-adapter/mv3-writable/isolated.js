@@ -7,7 +7,13 @@
 // Worker 才有存储权。
 (() => {
   'use strict';
-  if (location.hostname !== '127.0.0.1' || document.querySelector('[data-moekoe-writable]')) return;
+  if (location.hostname !== '127.0.0.1') return;
+  // 重复注入守卫：面板要等确认登录才进 DOM，所以「DOM 里查不到面板」在登录前根本不能证明没注入过。
+  // 只靠 DOM 查重时，同页第二份注入会造出第二个面板、第二份 message 监听和第二个 MutationObserver
+  // （验收 6）。这里在隔离世界自己的全局上打标记：注入一开始就占位，卸载时再让出来。
+  const PANEL_MARK = '__moekoeWritablePanelInjected';
+  if (globalThis[PANEL_MARK] === true || document.querySelector('[data-moekoe-writable]')) return;
+  globalThis[PANEL_MARK] = true;
   const api = globalThis.__moekoeLists;
   if (!api || typeof api.createLists !== 'function') return;
 
@@ -163,11 +169,14 @@
         const result = await next();
         if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
         view = { ...result, effect: await perform(result.effect) };
-        // 记录只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）都不改记录，
-        // 这样“旧账号迟到的云盘结果”既不会写进新账号，也不会顶掉用户原本的记录（验收 3/5/7）。
+        // 记录与「当前列表」都只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）
+        // 都不改记录、也不改当前列表，这样“旧账号迟到的云盘结果”既不会写进新账号，
+        // 也不会顶掉用户原本的记录或骗用户“已经切过去了”（验收 3/5/7/8）。
         if (view.effect && view.effect.kind === 'play' && result.effect && typeof result.effect.token === 'string') {
           const committed = await ui.commitPlayEffect(result.effect.token);
-          if (committed && committed.ok === true && Array.isArray(committed.lists)) view = { ...view, lists: committed.lists };
+          if (committed && committed.ok === true && Array.isArray(committed.lists)) {
+            view = { ...view, lists: committed.lists, current: typeof committed.current === 'number' ? committed.current : view.current };
+          }
         }
         paint();
         box.dataset.view = JSON.stringify({
@@ -259,6 +268,16 @@
     ui = api.createLists({ capability, worker });
     let opened = await ui.open();
     while (opened.ok !== true && !closed) {
+      // 只有「还没登录」值得等。存储读不出来（数据损坏、版本未知）是永久失败：
+      // 继续轮询既不会好，也会让用户以为「列表是空的」——必须停下来并说明原因（验收 11）。
+      if (opened.kind !== 'signed-out') {
+        delete box.dataset.waiting;
+        box.dataset.failed = typeof opened.kind === 'string' ? opened.kind : 'unavailable';
+        box.dataset.ready = JSON.stringify(opened);
+        mount();
+        output.textContent = '列表读取失败：' + String(opened.error ?? '未知原因');
+        return;
+      }
       box.dataset.waiting = JSON.stringify(opened);
       await delay(POLL_MS);
       if (closed) return;
@@ -288,5 +307,7 @@
     pending.clear();
     try { await ui?.close(); } catch { /* 卸载清理失败不影响页面 */ }
     box.remove();
+    // 让出注入标记：同一页面若在 back/forward 缓存里被重新激活，新注入要能重新接管。
+    try { delete globalThis[PANEL_MARK]; } catch { globalThis[PANEL_MARK] = false; }
   }, { once: true });
 })();

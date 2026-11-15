@@ -186,6 +186,8 @@ export function accountLists(adapter, options = {}) {
   let playToken = 0;
   let pendingWrites = 0;
   let saveError = null;
+  // 保存失败属于哪个账号、哪个代次（规格 5：过期的一律不提交）。没有归属的失败会串到新账号上。
+  let saveErrorOwner = null;
   let chain = Promise.resolve();
   let detached = null;
 
@@ -224,20 +226,31 @@ export function accountLists(adapter, options = {}) {
     if (!store || !doc) return null;
     const outcome = await store.save({ accountId, generation: generations.get(accountId), account: doc, imported });
     if (!outcome || outcome.ok !== true) throw new Error(outcome?.error ?? '保存失败：未收到确认');
-    saveError = null;
+    // 成功只清掉这个账号自己的失败消息；别的账号的失败归属不变。
+    if (saveErrorOwner === null || saveErrorOwner === accountId) { saveError = null; saveErrorOwner = null; }
     return outcome;
   }
   // 保存失败必须显式暴露（规格 16）：失败消息留在 status() 里，并通知订阅者，下一次成功才清除。
+  // 但「下一次成功」必须是同一账号同一代次：切换账号后迟到的旧失败不得显示在新账号上（规格 5）。
   function persist(accountId) {
     if (!store) return Promise.resolve();
+    const generation = generations.get(accountId);
     return enqueue(() => saveAccount(accountId)).catch(error => {
+      if (generations.get(accountId) !== generation) return null;
+      let currentId = null;
+      try { currentId = adapter.account()?.id ?? null; } catch { currentId = null; }
+      if (currentId !== accountId) return null;
       saveError = String(error?.message ?? error);
+      saveErrorOwner = accountId;
       for (const fn of errorListeners) { try { fn(saveError); } catch { /* 订阅者自己的错误不影响保存链 */ } }
+      return null;
     });
   }
   // 打开一个账号：取它的代次和存储文档；第一次在已登录状态启用时把宿主原队列整体归入列表 1。
   // 只读 adapter.rawQueue()，不调用任何播放器方法，所以导入不打断播放。
   async function openAccount(accountId) {
+    // 换账号就换失败归属：上一个账号的保存失败不搬到这个账号上（规格 5/16）。
+    if (saveErrorOwner !== null && saveErrorOwner !== accountId) { saveError = null; saveErrorOwner = null; }
     const opened = await store.open(accountId);
     if (!opened || opened.ok !== true) {
       return { state: { ok: false, mode: 'persistent', kind: opened?.kind ?? 'unavailable', error: opened?.error ?? '列表存储不可用：拒绝操作' }, firstImport: null };
@@ -310,17 +323,17 @@ export function accountLists(adapter, options = {}) {
       persist(account.id);
       return index;
     },
-    // 点某首歌：把该列表设为当前列表，并把要播放的歌曲交回调用方，由它从头播放。
+    // 点某首歌：把要播放的歌曲交回调用方，由它从头播放。
     // 本层不调用宿主播放方法；播放失败与副作用由调用方按规格 16 处理。
+    // 当前列表**不在这里**改：一次点播可能失败（断网、文件丢了、云盘登录失效），
+    // 失败的播放不许提交当前列表变更（规格 16），所以激活推迟到 commitPlay —— 只有宿主真的开播了才落。
     selectSong(index, song, lease) {
       const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
       const item = describeSong(song);
       if (indexOfItem(doc.lists[index].items, item) < 0) throw new Error('歌曲不在列表中');
-      doc.current = index;
-      persist(account.id);
-      return { current: index, item: { ...item } };
+      return { index, current: doc.current, item: { ...item } };
     },
     rename(index, name, lease) {
       const { account, doc } = selected();
@@ -433,16 +446,18 @@ export function accountLists(adapter, options = {}) {
       intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
       return { token, index, item };
     },
+    // 宿主真的开播之后才走到这里：记录与「当前列表」一起提交，两者要么都落、要么都不落。
+    // 令牌过期（账号换了、列表被清空）就一个字段都不写：过期的跨账号回调不许提交错误数据。
     commitPlay(token, lease) {
       const { account } = selected();
       assertLease(account, lease);
       const intent = intents.get(token);
       if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
       intents.delete(token);
-      if (intent.item) {
-        selected().doc.records[intent.index] = { ...intent.item };
-        persist(account.id);
-      }
+      const { doc } = selected();
+      doc.current = intent.index;
+      if (intent.item) doc.records[intent.index] = { ...intent.item };
+      persist(account.id);
       return true;
     },
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；

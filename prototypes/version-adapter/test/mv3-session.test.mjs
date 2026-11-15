@@ -341,6 +341,9 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(observed.afterReload.imported, null);
       assert.deepEqual(observed.afterReload.lists.map(list => list.count), [2, 0, 0, 0, 0], JSON.stringify(observed.afterReload));
       assert.equal(observed.afterReload.lists[1].name, '通勤');
+      // 新页面把当前列表、浏览列表和五个列表名一起恢复；插件自己不许因为重载而开播（验收 2）。
+      assert.deepEqual(observed.reload.after, observed.reload.before, 'a new page restores current, browsing and names');
+      assert.equal(observed.reload.startedAfter, observed.reload.startedBefore, 'the plugin must not start playback on reload');
       assert.equal(observed.panelsAfterReload, 1);
       assert.equal(result.blockedRequests, 0);
       if (scenario === 'lists-account') {

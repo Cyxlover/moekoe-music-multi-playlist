@@ -14,12 +14,21 @@ async function loadWorker({ id = 'moekoe-extension-id', data = {} } = {}) {
   const store = { ...data };
   const listeners = [];
   const writes = [];
+  // 真实 chrome.storage 会抛（配额满、磁盘错误、扩展被卸载）。用可注入的故障位，
+  // 才能断言「写失败不会被报成已保存」「读失败不会凭空变成一份空文档」（验收 11）。
+  const faults = { set: null, get: null };
   globalThis.chrome = {
     runtime: { id, onMessage: { addListener: fn => listeners.push(fn) } },
     storage: {
       local: {
-        get: async key => (key in store ? { [key]: store[key] } : {}),
-        set: async value => { writes.push(structuredClone(value)); Object.assign(store, structuredClone(value)); }
+        get: async key => {
+          if (faults.get) throw new Error(faults.get);
+          return key in store ? { [key]: store[key] } : {};
+        },
+        set: async value => {
+          if (faults.set) throw new Error(faults.set);
+          writes.push(structuredClone(value)); Object.assign(store, structuredClone(value));
+        }
       }
     }
   };
@@ -28,7 +37,7 @@ async function loadWorker({ id = 'moekoe-extension-id', data = {} } = {}) {
     const handled = listeners[0](message, sender, resolve);
     if (handled !== true) reject(new Error('worker did not handle the message'));
   });
-  return { send, store, writes, module };
+  return { send, store, writes, module, faults };
 }
 
 const limits = { lists: 5, items: 500, hash: 128, name: 200, id: 128 };
@@ -192,6 +201,54 @@ test('an account document carrying a file, a handle or a temporary address is re
   assert.equal(outcome.ok, false);
   assert.match(outcome.error, /形状|限制/);
   assert.deepEqual(worker.store[STORAGE_KEY].accounts['900000001'].lists[0].items, []);
+});
+
+// 存储本身出错时：写入失败必须如实回报失败，读取失败必须如实回报失败，
+// 两者都不许变成「已保存」或「一份空列表」（验收 11）。
+test('a storage write that throws is reported as a failed save and leaves no partial data', async () => {
+  const worker = await loadWorker();
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.equal(opened.ok, true);
+  const before = structuredClone(worker.store);
+  const writesBefore = worker.writes.length;
+  worker.faults.set = 'QUOTA_BYTES quota exceeded';
+  const saved = await worker.send({ action: 'save', accountId: '900000001', generation: opened.generation, lists: [[item('A')], [], [], [], []] });
+  assert.equal(saved.ok, false, '存储写入失败不许回报成功');
+  assert.match(saved.error, /QUOTA_BYTES/);
+  assert.deepEqual(worker.store, before, '失败的写入不许留下半份数据');
+  assert.equal(worker.writes.length, writesBefore, '失败的写入不许进到写入记录');
+});
+
+test('a storage read that throws is reported and never turns into an empty list set', async () => {
+  const worker = await loadWorker();
+  worker.faults.get = 'storage read failed';
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.equal(opened.ok, false);
+  assert.match(opened.error, /storage read failed/);
+  assert.equal(opened.account, undefined, '读失败时不许交出一份编造的账号文档');
+  assert.deepEqual(worker.writes, [], '读失败时不许凭空写一份空文档');
+  const saved = await worker.send({ action: 'save', accountId: '900000001', generation: 1, lists: [[item('A')], [], [], [], []] });
+  assert.equal(saved.ok, false);
+  assert.deepEqual(worker.writes, []);
+});
+
+// 已存数据里可能混进凭据：错误必须只报固定的原因，不回显原始载荷（验收 11）。
+test('an unreadable payload is never echoed back, so no credential can leak through the error', async () => {
+  const corrupt = {
+    version: FORMAT_VERSION,
+    imported: { done: false, accountId: null },
+    active: { accountId: null, generation: 0 },
+    accounts: { '900000001': { current: 0, token: 'SECRET-TOKEN-123', cookie: 'SESSION=abc' } }
+  };
+  const worker = await loadWorker({ data: { [STORAGE_KEY]: structuredClone(corrupt) } });
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  assert.equal(opened.ok, false);
+  assert.equal(opened.kind, 'corrupt');
+  const text = JSON.stringify(opened);
+  assert.equal(text.includes('SECRET-TOKEN-123'), false);
+  assert.equal(text.includes('SESSION=abc'), false);
+  assert.deepEqual(worker.store[STORAGE_KEY], corrupt, '读不懂的数据不许被覆盖');
+  assert.deepEqual(worker.writes, []);
 });
 
 // 重载、重启、重复探活都会用同一个账号再 open 一次：这不该被当成账号切换，

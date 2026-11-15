@@ -150,7 +150,7 @@ test('browsing a list is not the same as making it current and never plays', asy
   await lists.close();
 });
 
-test('choosing a song makes its list current and hands back the song to start', async () => {
+test('choosing a song hands back the song and only commits the current list after a real start', async () => {
   const worker = await workerStore();
   const host = hostStub({ queue: songs('A') });
   const lists = accountLists(host, { store: worker.port });
@@ -161,12 +161,18 @@ test('choosing a song makes its list current and hands back the song to start', 
   lists.browse(4, lease);
 
   const chosen = lists.selectSong(2, song('C'), lease);
-  assert.deepEqual(chosen, { current: 2, item: { source: 'online', id: 'C', hash: 'C', name: 'C' } });
-  assert.equal(lists.current(), 2);
+  assert.deepEqual(chosen, { index: 2, current: 0, item: { source: 'online', id: 'C', hash: 'C', name: 'C' } });
+  // 只点歌不开播：当前列表必须还停在原处，否则一次失败的播放也会把状态改掉（验收 8）。
+  assert.equal(lists.current(), 0, 'not before the host really started it');
   assert.equal(lists.browsing(), 4, 'choosing a song must not overwrite the browsing list');
   assert.deepEqual(host.calls, [], 'the session never starts playback itself');
   assert.throws(() => lists.selectSong(2, song('A'), lease), /歌曲不在列表中/);
+  // 宿主真的开播之后：记录与当前列表一起提交。
+  const intent = lists.beginPlay(2, lease, song('C'));
+  lists.commitPlay(intent.token, lease);
   await lists.settled();
+  assert.equal(lists.current(), 2, 'a real start makes that list current');
+  assert.equal(lists.recordOf(2).id, 'C');
   await lists.close();
 });
 

@@ -10,9 +10,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKER = pathToFileURL(path.join(here, '..', 'mv3-writable', 'worker.js')).href;
 
 // 真 Worker + stub 扩展 API：面板看到的存储行为就是扩展里那一份。
-async function workerStore({ id = 'moekoe-extension-id', seed } = {}) {
+// 传 data 就是复用同一份存储字节、另起一个 Worker 实例（重启/Worker 被回收后重新拉起）。
+async function workerStore({ id = 'moekoe-extension-id', seed, data } = {}) {
   const key = 'moekoe-multi-playlist:lists';
-  const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
+  const store = data ?? (seed === undefined ? {} : { [key]: structuredClone(seed) });
   const listeners = [];
   const writes = [];
   globalThis.chrome = {
@@ -110,7 +111,7 @@ test('clicking a list name browses it without starting playback or changing the 
   await lists.close();
 });
 
-test('clicking a song makes its list current and hands back the song to start', async () => {
+test('clicking a song hands back the song to start and only makes its list current once the host really started it', async () => {
   // 既有账号的存储：列表 2 里有一首歌，当前列表是 0，浏览列表也是 0。
   const root = emptyRoot();
   const account = accountFor(root, '900000001');
@@ -124,7 +125,8 @@ test('clicking a song makes its list current and hands back the song to start', 
   await lists.browse(2);
   const chosen = await lists.choose(1, online('Z'));
   assert.deepEqual(chosen.lists.map(list => list.count), [0, 1, 0, 0, 0]);
-  assert.equal(chosen.current, 1);
+  // 还没开播：当前列表不变——失败的播放不许提交当前列表变更（验收 8）。
+  assert.equal(chosen.current, 0, '资源还没真的播起来就不能算切到该列表');
   assert.equal(chosen.browsing, 2, '点歌不覆盖浏览列表');
   assert.deepEqual({ ...chosen.effect, token: undefined }, { kind: 'play', item: online('Z'), token: undefined });
   // 记录不在这里写：先拿令牌，等宿主真的开播再提交（验收 3/5/7）。
@@ -132,6 +134,8 @@ test('clicking a song makes its list current and hands back the song to start', 
   const committed = await lists.commitPlayEffect(chosen.effect.token);
   assert.equal(committed.ok, true);
   assert.equal(committed.lists[1].record, 'Z');
+  // 真开播之后记录与当前列表一起落。
+  assert.equal(committed.current, 1, '宿主真的开播了才把该列表设为当前列表');
   assert.equal(host.plays.length, 0, '播放由调用方执行，本层不直接开播');
   await lists.close();
 });
@@ -515,4 +519,71 @@ test('reordering a mixed list keeps every source and the record', async () => {
   assert.equal(store.doc().accounts['900000001'].records[0].source, 'cloud');
   assert.deepEqual(host.plays.length, 0, '排序不许碰播放');
   await lists.close();
+});
+// ---- 本票（#6）：重启 / 会话恢复（验收 2）----
+// 「重启」= 新页面 + 新的 Worker 实例：页面里的持久化状态全没了，只有 chrome.storage 里的字节还在。
+// 这里用同一份存储字节另起一个 Worker 模块实例（workerStore({ data })）+ 新的 createLists 来复现，
+// 比页面重载更强：页面重载时 Worker 往往还活着，而 Worker 重启后连内存里的 INSTANCE 都换了。
+test('a restart restores names, songs, order, records, the current list and the browsing list without playing', async () => {
+  const seed = () => {
+    const root = emptyRoot();
+    const account = accountFor(root, '900000001');
+    account.lists[0].items.push(online('A1'), online('A2'));
+    account.lists[1].items.push(online('B'), online('C'));
+    account.lists[2].items.push(online('D'));
+    account.lists[3].items.push(online('E'), online('F'), online('G'));
+    account.records[0] = online('A2');
+    account.records[1] = online('C');
+    account.records[3] = online('F');
+    account.current = 3;
+    account.browsing = 1;
+    root.imported = { done: true, accountId: '900000001' };
+    root.active = { accountId: '900000001', generation: 4 };
+    return root;
+  };
+  const first = await workerStore({ seed: seed() });
+  const hostOne = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
+  const listsOne = createLists({ capability: hostOne.capability, worker: first.worker });
+  await listsOne.open();
+  // 用户在面板上做的事：改名、浏览、点歌（真开播后提交）。
+  await listsOne.rename(1, '通勤');
+  await listsOne.rename(3, '夜跑');
+  await listsOne.browse(1);
+  await listsOne.choose(2, online('D'));
+  const picked = await listsOne.choose(2, online('D'));
+  assert.equal(picked.ok, true);
+  const committed = await listsOne.commitPlayEffect(picked.effect.token);
+  assert.equal(committed.current, 2, '真开播之后才把列表 3 设为当前列表');
+  await listsOne.close();
+
+  // 重启：同一份存储字节，新 Worker 实例、新会话。
+  const second = await workerStore({ data: first.data });
+  const hostTwo = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
+  const listsTwo = createLists({ capability: hostTwo.capability, worker: second.worker });
+  const opened = await listsTwo.open();
+  assert.equal(opened.ok, true);
+  assert.deepEqual(opened.lists.map(list => list.name), ['列表 1', '通勤', '列表 3', '夜跑', '列表 5'], '五个列表的名称都要回来');
+  assert.deepEqual(opened.lists.map(list => list.count), [2, 2, 1, 3, 0], '歌曲与它们的顺序都要回来');
+  assert.equal(opened.current, 2, '当前列表要回来');
+  assert.equal(opened.browsing, 1, '浏览列表要回来');
+  // 每个列表各自的记录都要回来（记录跟身份，不跟索引）。
+  assert.deepEqual(opened.lists.map(list => list.record), ['A2', 'C', 'D', 'F', null]);
+  // 浏览列表的内容按原顺序整份交回，条目字段逐字节不变。
+  assert.deepEqual(opened.items, [online('B'), online('C')]);
+  const restored = second.doc().accounts['900000001'];
+  assert.deepEqual(restored.lists[3].items.map(item => item.id), ['E', 'F', 'G']);
+  assert.deepEqual(restored.lists[0].items.map(item => item.id), ['A1', 'A2']);
+  // 插件自己不许因为恢复而开播，也不许暂停宿主；宿主自己在放什么，插件只读。
+  assert.deepEqual(hostTwo.plays, [], '恢复过程插件不主动开播（验收 2）');
+  assert.deepEqual(hostTwo.pauses, [], '恢复过程也不许暂停宿主');
+  assert.equal(opened.imported, null, '已经导入过就不再导入一次');
+  // 同一账号重启不推进代次：旧页面留下的过期租约不会因为重启而“复活”。
+  const third = await workerStore({ data: first.data });
+  const listsThree = createLists({ capability: hostTwo.capability, worker: third.worker });
+  const reopened = await listsThree.open();
+  assert.equal(reopened.ok, true);
+  assert.equal(second.doc().active.generation, 4, '同一账号重复打开不推进代次');
+  assert.deepEqual(reopened.lists.map(list => list.count), [2, 2, 1, 3, 0]);
+  await listsTwo.close();
+  await listsThree.close();
 });
