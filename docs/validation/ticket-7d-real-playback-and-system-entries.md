@@ -178,4 +178,138 @@ foreach ($d in 'Local Extension Settings','Local Storage','IndexedDB','Session S
 
 ---
 
-（§4 起为 A–F 逐项验证，见后续提交。）
+## 4. A：在线来源真实开播【真】
+
+### 4.1 操作步骤
+
+1. 面板列表 1（491 首）的第 2 行，`children[3]` 里第 1 行是「• 伤心太平洋」、第 2 行是「• 我的心太乱」，点击 `rows[1].children[0]`（行内 `button[draggable]`）。
+2. 点击前读取宿主身份与音频元素状态（`audio.paused / currentTime / src`）作为对照。
+3. 用 CDP 一次性开启 `Media` 域 → 执行点击 → 等 7 s 收集事件，避免"事后才开域"漏掉 `kStarting/kPlaying`。
+4. 点击后再连续读两次音频元素状态（间隔 2 s），确认 `currentTime` 是**递增**而不是停在 0。
+
+### 4.2 观测数字
+
+| 项目 | 点击前 | 点击后 |
+| --- | --- | --- |
+| 宿主 `current_song.hash` | `671F9C8FC9D654891EABC63C68E80695`（生如夏花） | `552E2FE73186DC636493E286DADF170A`（我的心太乱） |
+| 宿主 `current_song.playHash` | `B6B3654C586D1D70E4BA6E3828BD3DC2` | `2304DBAC29D927B83E54D90FE83F8884` |
+| 宿主 `resolvedQuality` | FLAC | FLAC |
+| `player_progress` | `219.143189` | `25.788437`（回到新曲开头） |
+| `audio.paused` | `true` | `false` |
+| `audio.currentTime` | `219.31029` | `23.382879`，+2 s 后 `25.769960` |
+| `audio.duration` | `294.653333` | `294.786667` |
+| `audio.src` 片段 | `…/v3/b6b3654c586d1d70e4ba6e3828bd3dc2/…us[REDACTED_ACCOUNT_ID]_…` | `…/v3/2304dbac29d927b83e54d90fe83f8884/…us[REDACTED_ACCOUNT_ID]_…` |
+| 宿主队列长度 / 首尾 | 491 / 伤心太平洋·彩虹天堂 | 491 / 伤心太平洋·彩虹天堂（未变） |
+| 面板 `listRecords[0]` | `671F9C8FC9D654891EABC63C68E80695` | `552E2FE73186DC636493E286DADF170A` |
+
+`Media` 域事件（6 条，按时序）：`kPause` → `kPipelineStateChange kStarting` → `kPipelineStateChange kPlaying` → `kBufferingStateChanged BUFFERING_HAVE_ENOUGH` → `kBufferingStateChanged BUFFERING_HAVE_ENOUGH` → `kPlay`；同批 `kAudioTracks` 报 `codec: flac` / `44100` / `STEREO` / `Signed 16-bit`，`kAudioDecoderName FFmpegAudioDecoder`，`kFrameUrl` 指向本插件的 `index.html`。
+
+### 4.3 结论：通过
+
+判据按票面 §2 的三条同时成立：
+
+- **身份**：`current_song.hash` 从 `671F…` 变为 `552E…`，且 `audio.src` 路径段里的 `2304dbac29d927b83e54d90fe83f8884` 恰是本曲的 `playHash` 小写形式、URL 里带 `us[REDACTED_ACCOUNT_ID]` 本账号——不是上一首的残留 URL。
+- **音频真的在走**：`paused:false`，`currentTime` 22.38→25.77 单调递增，`readyState:4`；`Media` 域同时给出 `kPlaying` 与 `kPlay`，并且解码是真的（FFmpegAudioDecoder + flac 轨道参数）。
+- **副作用为零**：队列 491 首、首尾不变；插件只把列表 1 的记录推进到新曲（规格 12）。
+
+### 4.4 观察项（只记录，不修，交 #12）
+
+面板 `data-view` 是**快照**，不是实时视图：点歌瞬间刷新一次，若宿主切换慢于快照，会看到落后一拍的读数。实测点击后立刻读：`currentSong` 仍是「生如夏花」、`playing:false`；下一次面板操作（点「刷新」）后变为「我的心太乱」、`playing:true`。这不是播放失败，是视图刷新时机；写证据或用例时不要拿"点完立刻读到的 panel 字段"当失败判据。
+
+### 4.5 日志观测方法更正（票面 §2 的前提在本版本不成立）
+
+票面 §2 列了 `[PlayerControl] 外部调用addSongToQueue` / `[SongQueue] 获取到音乐URL` / `[AudioController] play事件: playing=true` 等行，暗示它们在宿主日志里。实测：
+
+- `C:\Users\USER\AppData\Roaming\moekoemusic\logs\main.log` 全文 **0 条**匹配 `PlayerControl|SongQueue|AudioController`（本票起始 334380 B / 4524 行；A 之后 334932 B / 6692 行）。这些是**渲染进程** `console.log`，不写主进程日志。
+- main.log 里可用的旁证是 `内置 API 输出: [OK] …`：A 的点击后出现 `/song/climax?hash=552E2FE73186DC636493E286DADF170A`（05:16:01.269）与 `/song/url`（05:15:59.738），hash 与点击曲一致。
+- 因此本票改用 CDP `Runtime.consoleAPICalled` + `Log.entryAdded` 抓渲染进程 console（见 §5.3 的实测输出）。这条通道在 B 里给出票面期待的全部关键行；日志仍然只作旁证，主判据是 §4.2 的音频状态。
+
+## 5. B：本地来源真实开播【真】
+
+### 5.1 先写死一个结论：v1 的插件列表永远不会自动出现 local/cloud 条目
+
+这是本票取证时必须交代清楚的前提，**不是本票的取证缺陷**：它是「入口规则」与 `note()` 语义共同决定的。
+
+- 入口规则：`docs/adr/0004-online-only-add-menu.md` 与本文件 §2.5 一致——只有在线歌曲有新的右键「添加到播放列表」入口，本地/云盘没有。
+- `note()` 语义：`prototypes/version-adapter/adapter.mjs` 的 `note(index, song, lease)` 先做 `const at = indexOfItem(...)`，`at < 0` 时抛 `记录歌曲不在列表中`；`prototypes/version-adapter/isolated-lists.mjs:95-99` 的 `recordNative(snapshot)` 把这个异常 `catch` 掉。所以**记录只能指向已存在的列表成员**，绝不会因为宿主播了一首本地歌就凭空生成条目。
+- `importQueue` 是一次性的（`root.imported.done`），本账号已消费（`imported {accountId:"[REDACTED_ACCOUNT_ID]", done:true}`），导入的 491 首全是 `source:"online"`。
+
+结论：要让"列表里有 local/cloud 条目"这个**状态**出现，只能靠夹具前置（见 §8）。在那之前，B/C 的"开播"部分可以走纯真实路径。
+
+### 5.2 授权路径：从宿主自己的「本地音乐」页点一首真实本地歌
+
+前置（源码，ASAR 只读）：`#/LocalMusic` 的逐行处理只调 `addLocalMusicToQueue`，其实现是 `let p=t.queue.findIndex(e=>e.hash===n.value.hash); if(p===-1){ let e=t.queue.findIndex(e=>e.hash===o); e===-1?t.addSong(f):t.queue.splice(e+1,0,f) }`——**当前曲之后插入，不清队列**。故本操作在授权范围内。
+
+- 队列快照（播放前）：`queue-before.txt`，491 行，SHA-256 `A4F3600F85F977767CD3B284698953F3FD93249911E208B8FE654CB4342AAE21`。
+- 点击对象：本地音乐页第 1 行 `1-“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》-1080P 高清-AVC.aac`。真实文件：`LocalMusicDB / musicTracks` 里 `size: 7918408`、`hasHandle: true`、`hash: local_1780804189713-571zfd8y7o3:“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》/1-…aac`。
+- 点击时宿主当前曲：`BD75BF3249AB27FF08F9812ACC01CBBA`（没那么简单），位于队列第 383 位。
+
+### 5.3 渲染进程 console（18 行，按序）
+
+```
+[LocalMusic] 开始播放本地音乐: 1-“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》-1080P 高清-AVC.aac
+[PlayerControl] 外部调用addLocalMusicToQueue: 1-“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》-1080P 高清-AVC.aac
+[AudioController] pause事件: playing=false
+[PlayerControl] 暂停事件
+[SongQueue] 创建本地音乐URL: blob:file:///87cf420c-2376-4334-a29e-253f112a8c32
+[PlayerControl] 开始播放歌曲: 1-“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》-1080P 高清-AVC.aac
+[PlayerControl] 歌曲无响度规格化数据
+[AudioController] Web Audio 未启用，跳过响度规格化
+[AudioController] 设置播放速度: 1
+[PlayerControl] 设置音频源: blob:file:///87cf420c-2376-4334-a29e-253f112a8c32
+[AudioController] play事件: playing=true
+[PlayerControl] 播放事件
+MediaImage src can only be of http/https/data/blob scheme: file:///…/dist/assets/images/ico.png   (warning，宿主既有)
+[PlayerControl] 成功开始播放歌曲
+[PlayerControl] 本地音乐播放成功: 1-“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》-1080P 高清-AVC.aac
+[听歌时长] 刷新成功 2125333
+[听歌时长] 已上报 CSCC 事件 switch
+[听歌时长] 已同步时长 2125333
+```
+
+这正是票面 §2 期待的那一类关键行——它们在渲染进程 console，不在 main.log（见 §4.5）。仍按票面要求：**日志只作旁证**。
+
+### 5.4 Media 域与字节数交叉验证
+
+新 `player` 被创建（旧 player 收到 `kWebMediaPlayerDestroyed`），事件序列：`kPause` → `kWebMediaPlayerDestroyed` → `playerCreated` → `kWebMediaPlayerCreated origin_url file:///` → `kLoad url blob:file:///87cf420c-…` → `kPipelineStateChange kStarting` → `kPipelineStateChange kPlaying` → `kDurationChanged 6837.265407` → `kBufferingStateChanged BUFFERING_HAVE_ENOUGH` ×2 → `kPlay`。
+
+属性：`kAudioDecoderName FFmpegAudioDecoder`、`kAudioTracks` = `codec: aac` / `44100` / `STEREO` / `Float 32-bit planar`、**`kTotalBytes 0x78d348` = 7918408**。
+
+7918408 与 `LocalMusicDB / musicTracks` 里该文件的 `size` **完全相等**——即真正被解码的是磁盘上那个真实文件，不是占位数据。
+
+### 5.5 音频与身份
+
+- `audio` 元素：`{paused:false, currentTime:38.51042, duration:6837.265407, readyState:4, ended:false, muted:false, volume:0.1024, connected:false, src:"blob:file:///87cf420c-2376-4334-a29e-253f112a8c32"}`。
+- 宿主 `current_song.hash` = `local_1780804189713-571zfd8y7o3:“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》/1-“传统也罢，分一根抽吧”——丁真抒情单曲《抽风了》-1080P 高清-AVC.aac`，`name` 同名，`id:492`。
+- 来源判定：hash 带 `local_` 前缀 → 插件 `describeSong()` 会判为 `source:"local"`（`hash||cacheKey`）。
+
+### 5.6 队列未被清空（逐行证明）
+
+| 对比项 | 结果 |
+| --- | --- |
+| 播放前 / 后行数 | 491 → 492 |
+| 新增行 | 1 条，位于第 384 位（即原当前曲第 383 位之后），内容为上述本地 hash |
+| 丢失行 | **0** |
+| 剩余 491 行顺序 | 与原快照逐条相同（`orderEqual = True`） |
+
+随后按宿主自身的队列语义移除这一条（`splice` + `setQueue` + id 重排为 1..491），队列回到 **491 行**，与 `queue-before.txt` 逐行比较 `identical = True`（`queue-restored.txt`）。首尾仍为 伤心太平洋 / 彩虹天堂。
+
+### 5.7 副作用观察：`setQueue` 会停音频（我的还原动作，不是插件行为）
+
+我用 `setQueue` 还原队列时宿主把音频暂停了（`paused:true`，`currentTime` 停在 42.63）。随后点播放条「暂停/播放」按钮恢复（`paused:false`，42.97 继续走）。
+
+这条印证 #16 的提醒——**替换队列数组不等于证明播放不受影响**。需要说明：插件的追加路径从不调用 `setQueue`（`append` 只改插件自己的存储），所以这不是插件缺陷；是我为了把用户队列还原到 491 首而用的一次性动作。
+
+### 5.8 面板视角
+
+本地歌不是任何列表的成员 → `listRecords[0]` 保持 `552E2FE73186DC636493E286DADF170A` 不变，与 §5.1 的 `note()` 语义一致；插件**没有**谎报"本地歌已开始播放"（它只报列表记录）。
+
+点「刷新」后，面板跟上了宿主自然切换到的「再度重相逢」（列表 1 成员）：`currentSong` 变为 `296DC4DB8D4587624B1C970CFBB81E70`（source `online`），`listRecords[0]` 同步变为同一 hash——说明宿主自然续播会在下一次同步时被正确记录。
+
+### 5.9 结论：通过（开播层面）
+
+本地来源的**真实开播**成立：身份是带 `local_` 前缀的真实 hash、音频是 `blob:` 真实文件（字节数与磁盘一致）、`paused:false` 且 `currentTime` 递增、`Media` 域给出 `kPlaying/kPlay`、宿主队列 491 首一首未失。
+
+"从插件列表里点本地条目"这一入口属于状态构造，归入 §8 夹具前置，另行标注。
+
+---
