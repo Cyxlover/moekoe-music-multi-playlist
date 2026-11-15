@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -32,7 +32,8 @@ async function waitFor(fn) {
 }
 async function sessionTest(scenario = 'normal', context, options = {}) {
   assert.ok(electron, 'Set MOEKOE_TEST_ELECTRON to the isolated runtime copy');
-  const writable = options.writable === true;
+  // 可写桥与五列表场景都用 mv3-writable 那份扩展。
+  const writable = options.writable === true || scenario.startsWith('writable-') || scenario.startsWith('lists-');
   const extensionSource = writable ? path.join(root, 'mv3-writable') : extension;
   await fs.access(path.join(extensionSource, 'manifest.json'));
   const port = await unusedPort();
@@ -148,35 +149,96 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.extensionLifecycle.outputBeforeClick, '');
       assert.equal(result.extensionLifecycle.roundTripAfterReload, true);
     }
-    if (writable) {
-      const observed = result.writable;
-      assert.equal(observed.ready.accountId, '900000001');
-      assert.equal(observed.ready.generation, 1);
-      assert.equal(observed.ready.first, 0, JSON.stringify(observed));
-      // The page world has no extension runtime, so it cannot reach the worker at all.
-      assert.equal(observed.pageRuntime, false);
-      // A shape-valid message from the page does reach the pure ability layer: that is the
-      // documented residual risk, equal to what the page could already do to the host.
-      assert.equal(observed.forgedAppend.ok, true);
-      assert.equal(observed.afterForgery, observed.beforeForgery + 1);
-      // But a message with an extra field is refused, and nothing is persisted by a page message.
-      assert.equal(observed.forgedMalformedAnswered, false);
-      assert.deepEqual(observed.clicked.added, ['online:B']);
-      assert.equal(observed.clicked.saved.ok, true);
-      assert.equal(observed.clicked.generation, 1);
-      // The write survived a full page reload, and the extension injected one panel, not two.
-      assert.equal(observed.afterReload.generation, 1);
-      assert.equal(observed.afterReload.first, 1);
+    if (scenario === 'lists-signed-out') {
+      const observed = result.lists;
+      // 未登录就启用插件：列表功能不启用——没有面板、没有视图，也没有接管任何播放入口。
+      assert.equal(observed.signedOut.panels, 0, JSON.stringify(observed.signedOut));
+      assert.equal(observed.signedOut.view, null);
+      // 宿主原生播放照常：这首歌真的开始播（媒体事件 + 宿主自己的当前曲）。
+      assert.equal(observed.signedOut.nativePlay.ok, true, JSON.stringify(observed.signedOut.nativePlay));
+      assert.deepEqual(observed.signedOut.nativeStarted, ['A']);
+      assert.equal(observed.signedOut.nativePlaying, true);
+      // 第一个账号登录的那一刻导入它当时的宿主队列：列表 1 收到两首，面板这时才出现。
+      assert.equal(observed.afterSignIn.accountId, '900000001');
+      assert.equal(observed.afterSignIn.imported.count, 2);
+      assert.deepEqual(observed.afterSignIn.counts, [2, 0, 0, 0, 0], JSON.stringify(observed.afterSignIn));
+      assert.equal(observed.afterSignIn.songs, 2);
+      // 全局标记已经被第一个账号消耗：第二个账号只拿到五个空列表。
+      assert.equal(observed.otherAccount.accountId, '900000002');
+      assert.deepEqual(observed.otherAccount.counts, [0, 0, 0, 0, 0], JSON.stringify(observed.otherAccount));
+      // 重新加载页面后仍保持正确状态：不重复导入，列表原样在。
+      assert.equal(observed.afterReload.accountId, '900000001');
+      assert.equal(observed.afterReload.imported, null);
+      assert.deepEqual(observed.afterReload.counts, [2, 0, 0, 0, 0], JSON.stringify(observed.afterReload));
       assert.equal(observed.panelsAfterReload, 1);
       assert.equal(result.blockedRequests, 0);
+      return;
+    }
+    if (writable) {
+      const observed = result.lists;
+      assert.equal(observed.ready.accountId, '900000001');
+      // 五个列表，名字是默认名，首次启用把宿主原有队列整体归入列表 1。
+      assert.equal(observed.ready.lists.length, 5);
+      assert.deepEqual(observed.ready.lists.map(list => list.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
+      assert.deepEqual(observed.ready.lists.map(list => list.count), [2, 0, 0, 0, 0], JSON.stringify(observed.ready));
+      assert.equal(observed.ready.imported.count, 2);
+      assert.equal(observed.ready.imported.skipped, 0);
+      // 首次导入本身没有起播：这一刻媒体启动次数是 0，宿主原有的播放没有被导入打断。
+      assert.equal(observed.open.started, 0);
+      // 页面世界没有扩展运行时，所以它根本到不了 Worker。
+      assert.equal(observed.pageRuntime, false);
+      // 同一页面里的形状正确消息仍能到达纯能力层：这是 #2 已记录的残留风险，等价于宿主自身能力。
+      assert.equal(observed.forgery.append.ok, true);
+      assert.deepEqual(observed.forgery.queueAfter, [...observed.forgery.queueBefore, 'C']);
+      // 多一个字段的消息被拒绝应答。
+      assert.equal(observed.forgery.malformedAnswered, false);
+      // 点列表名称只浏览：浏览列表变了，当前列表没变，且这一下没有起播。
+      assert.equal(observed.browse.browsing, 2);
+      assert.equal(observed.browse.current, observed.ready.current ?? 0);
+      assert.equal(observed.browse.effect, null);
+      // 浏览这一下没有保存失败要报告（#2 的 clicked.saved.ok 在新面板里的等价断言）。
+      assert.equal(observed.browse.save, null);
+      assert.equal(observed.browse.startedAfter, observed.browse.startedBefore);
+      // 空列表只提示。
+      assert.equal(observed.emptyHint.effect.kind, 'hint');
+      assert.equal(observed.emptyHint.startedAfter, observed.emptyHint.startedBefore);
+      // 点某首歌：该列表成为当前列表，并且这首歌真的开始播（媒体事件 + 宿主当前曲）。
+      assert.ok(observed.browsedSongs.length === 2, JSON.stringify(observed.browsedSongs));
+      assert.equal(observed.choose.effect.kind, 'play');
+      assert.equal(observed.choose.effect.hash, observed.choose.target);
+      assert.deepEqual(observed.choose.started, [observed.choose.target]);
+      assert.equal(observed.choose.hostCurrent, observed.choose.target);
+      assert.equal(observed.choose.current, 0);
+      // 宿主自己播另一首列表内的歌：当前列表的记录跟着走，浏览列表不被覆盖。
+      assert.equal(observed.afterNative.record, observed.afterNative.played);
+      assert.equal(observed.afterNative.browsing, 1);
+      assert.equal(observed.afterNative.current, 0);
+      // 重命名落在正在浏览的那个列表上。
+      assert.equal(observed.renamed.name, '通勤');
+      assert.equal(observed.renamed.browsing, 1);
+      // 重载之后：不重复导入（列表 1 仍是首次导入的两首，而不是重载前队列里的三首），名字还在。
+      assert.equal(observed.afterReload.accountId, '900000001');
+      assert.equal(observed.afterReload.imported, null);
+      assert.deepEqual(observed.afterReload.lists.map(list => list.count), [2, 0, 0, 0, 0], JSON.stringify(observed.afterReload));
+      assert.equal(observed.afterReload.lists[1].name, '通勤');
+      assert.equal(observed.panelsAfterReload, 1);
+      assert.equal(result.blockedRequests, 0);
+      if (scenario === 'lists-account') {
+        // 新账号拿到五个空列表，不继承老账号的任何东西。
+        assert.equal(observed.account.other.accountId, '900000002');
+        assert.deepEqual(observed.account.other.counts, [0, 0, 0, 0, 0]);
+        // 切回老账号：它自己的列表与名字都回来了。
+        assert.equal(observed.account.back.accountId, '900000001');
+        assert.deepEqual(observed.account.back.counts, [2, 0, 0, 0, 0]);
+        assert.equal(observed.account.back.name, '通勤');
+      }
       if (scenario === 'writable-lifecycle') {
         const { before, after, seconds } = observed.idle;
-        // Whatever the isolated host does with the worker, the stored list must survive it.
-        assert.equal(before.first, 1);
-        assert.equal(after.first, 1);
-        assert.equal(after.generation, before.generation);
+        // 无论宿主怎么回收 Worker，存下的列表都要原样回来。
+        assert.equal(before.ok, true);
+        assert.equal(after.ok, true);
         assert.ok(seconds >= 45);
-        // Observed, not asserted: a different token means the worker really restarted.
+        // 观察值，不作断言：实例令牌变了就说明 Worker 真的重启过。
         assert.ok(typeof after.instance === 'string', JSON.stringify(observed.idle));
         if (after.instance === before.instance) assert.ok(after.answered > before.answered, JSON.stringify(observed.idle));
       }
@@ -653,5 +715,9 @@ test('account generation rejects an old list write while a host playback request
 test('a synthetic account switch reload discards the old document playback request', { timeout: 60000 }, () => sessionTest('ordinary-account-reload'));
 test('synthetic account switch with an owned current-song cleanup reloads idle', { timeout: 60000 }, () => sessionTest('ordinary-account-clean'));
 test('ordinary append leaves the current track looping in single-song mode', { timeout: 60000 }, () => sessionTest('ordinary-single-loop'));
-test('a writable write needs the click on the extension own node, and page messages cannot reach the worker', { timeout: 90000 }, () => sessionTest('writable-append', undefined, { writable: true }));
+test('a writable write needs the click on the extension own node, and page messages cannot reach the worker', { timeout: 120000 }, () => sessionTest('writable-append', undefined, { writable: true }));
+test('the first enable files the host queue into list one and a reload never imports it twice', { timeout: 120000 }, () => sessionTest('lists-first-import'));
+test('browsing a list never starts a song while clicking a song really starts it', { timeout: 120000 }, () => sessionTest('lists-choose'));
+test('each account keeps its own five lists across an account switch and a reload', { timeout: 120000 }, () => sessionTest('lists-account'));
+test('a signed-out enable shows no lists and leaves the host playing, then the first sign-in files the queue once', { timeout: 120000 }, () => sessionTest('lists-signed-out'));
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));
