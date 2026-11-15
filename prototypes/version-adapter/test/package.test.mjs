@@ -49,7 +49,7 @@ function assertRejects(zip, expected) {
   return result;
 }
 
-test('正常包通过校验：五个条目、一层顶层目录、manifest 在顶层', () => {
+test('正常包通过校验：六个条目、一层顶层目录、manifest 在顶层', () => {
   const result = verifyPackage(good.buffer);
   assert.deepEqual(result.errors, []);
   assert.equal(result.ok, true);
@@ -61,6 +61,28 @@ test('正常包通过校验：五个条目、一层顶层目录、manifest 在�
   for (const entry of result.entries) {
     assert.equal(entry.name.split('/').length, 2, `条目不是两层：${entry.name}`);
   }
+});
+
+// 票 #13：面板样式表必须进包，并且必须是 isolated content_script 声明的那一份
+// （浏览器注入，不受页面 CSP 的 script-src 'self' 限制）。少一个文件宿主会静默不注入。
+test('六个运行时文件里有面板样式表 panel.css', () => {
+  assert.equal(PACKAGE_ENTRIES.length, 6);
+  assert.deepEqual(PACKAGE_ENTRIES, [
+    'manifest.json',
+    'panel.css',
+    'worker.js',
+    'lists-bundle.js',
+    'isolated.js',
+    'capability-main.js',
+  ]);
+  assert.deepEqual(good.entries.map((entry) => entry.name.split('/')[1]).sort(), [...PACKAGE_ENTRIES].sort());
+  assert.deepEqual(good.manifest.content_scripts[1].css, ['panel.css']);
+  // 缺文件与多文件两条错因都要点名 panel.css，不能只说「条目不对」。
+  assertRejects(buildZip(withoutEntry(goodEntries(), `${PACKAGE_DIR_NAME}/panel.css`)), 'ZIP 缺少必需文件：panel.css');
+  assertRejects(
+    buildZip(withEntry(goodEntries(), `${PACKAGE_DIR_NAME}/panel.extra.css`, 'aside{color:red}')),
+    'ZIP 内出现不允许的文件：panel.extra.css',
+  );
 });
 
 test('两次构建字节完全一致（ZIP 可复现）', () => {

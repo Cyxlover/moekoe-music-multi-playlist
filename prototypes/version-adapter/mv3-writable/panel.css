@@ -1,0 +1,336 @@
+/* 面板样式表：由 manifest.json 的 isolated content_script 以 "css": ["panel.css"] 注入。
+ *
+ * 为什么是 manifest 而不是脚本插 <style>：宿主页面 CSP 是 script-src 'self'，
+ * 面板自己插的 <style> 在真实客户端可能被拒；manifest 声明的样式由浏览器按扩展注入，
+ * 不受页面 CSP 约束（#13 硬要求 7）。所以这个文件是面板外观的唯一来源：
+ * isolated.js 里没有一处内联样式，只有主色一个自定义属性（--moekoe-panel-accent）。
+ *
+ * 定位（硬要求 1/6）：position: fixed，不参与文档流，#10 里 aside 挂在 body 末尾
+ * 把页面从 912px 撑到 13079px 的情况不会再发生。贴右下、底边留 96px 让开宿主底部播放控制条；
+ * 自身 max-height: min(70vh, 640px)，在 912px 高的视口里面板顶边约在 178px 以下、不碰顶栏。
+ *
+ * 高度（硬要求 5）：面板自身封顶，歌曲区是独立的滚动容器，491 首和 5 首的面板同量级。
+ *
+ * 配色（硬要求 4）：主色一律用 var(--moekoe-panel-accent, <中性降级>)。
+ * 那个自定义属性由 isolated.js 从宿主根元素的 CSS 变量读出来再写到面板上；
+ * 读不到（或读到的不是合法颜色）就走这里的中性降级。绝不写死某个用户的主题色。
+ *
+ * 收起（硬要求 3）：收起状态全靠 [data-collapsed="true"]，除了入口把手之外全部 display: none。
+ *
+ * 选择器都以 aside[data-moekoe-writable] 开头：属性选择器已经高于宿主常见的
+ * aside / button / p 裸选择器，不必用 !important 去和宿主打架。
+ */
+
+/* ---- 面板本体 ---- */
+aside[data-moekoe-writable] {
+  all: initial; /* 先清掉宿主对 aside 的样式与继承来的文字样式；自定义属性不受 all 影响 */
+  box-sizing: border-box;
+  position: fixed;
+  right: 20px;
+  bottom: 96px;
+  z-index: 2147483000;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, auto) minmax(0, 1fr) auto auto auto;
+  grid-template-areas:
+    "title  collapse"
+    "hint   hint"
+    "lists  lists"
+    "songs  songs"
+    "input  input"
+    "rename refresh"
+    "output output";
+  gap: 6px 8px;
+  width: min(360px, calc(100vw - 40px));
+  max-height: min(70vh, 640px);
+  padding: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(24, 28, 38, 0.16);
+  border-left: 3px solid var(--moekoe-panel-accent, #4a6fa5);
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(15, 20, 30, 0.22);
+  color: #1f2430;
+  font: 400 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  text-align: left;
+}
+
+/* ---- 标题行 ---- */
+aside[data-moekoe-writable] .moekoe-panel__title {
+  grid-area: title;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__hint {
+  grid-area: hint;
+  margin: 0;
+  max-height: 3em;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(31, 36, 48, 0.68);
+  word-break: break-word;
+}
+
+/* ---- 五个列表 ---- */
+aside[data-moekoe-writable] .moekoe-panel__lists {
+  grid-area: lists;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  max-height: min(20vh, 150px);
+  overflow-y: auto;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__lists > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ---- 歌曲区：独立滚动容器，高度不随歌曲数增长 ---- */
+aside[data-moekoe-writable] .moekoe-panel__songs {
+  grid-area: songs;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  max-height: min(52vh, 480px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: 6px;
+  border-top: 1px solid rgba(24, 28, 38, 0.08);
+}
+
+aside[data-moekoe-writable] .moekoe-panel__songs > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+}
+
+/* ---- 按钮：边框、圆角、间距、悬停与焦点反馈 ---- */
+aside[data-moekoe-writable] button {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 8px;
+  min-height: 26px;
+  border: 1px solid rgba(24, 28, 38, 0.16);
+  border-radius: 6px;
+  background: #f4f6f9;
+  color: inherit;
+  font: inherit;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+aside[data-moekoe-writable] button:hover {
+  border-color: var(--moekoe-panel-accent, #4a6fa5);
+  background: #eaeef4;
+}
+
+aside[data-moekoe-writable] button:focus-visible {
+  outline: 2px solid var(--moekoe-panel-accent, #4a6fa5);
+  outline-offset: 1px;
+}
+
+aside[data-moekoe-writable] button:active {
+  background: #e0e5ec;
+}
+
+/* 列表行里的三个按钮：名字占满一行，另两个靠右且更小。 */
+aside[data-moekoe-writable] .moekoe-panel__lists > div > button:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__lists > div > button:not(:first-child) {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+/* 歌曲行：歌名占满整行（长名字省略号），「移除」靠右。 */
+aside[data-moekoe-writable] .moekoe-panel__songs > div > button:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-color: transparent;
+  background: transparent;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__songs > div > button:first-child:hover {
+  border-color: var(--moekoe-panel-accent, #4a6fa5);
+  background: #eef2f7;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__songs > div > button:not(:first-child) {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__songs > div > span {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--moekoe-panel-accent, #4a6fa5);
+}
+
+/* ---- 重命名输入框 ---- */
+aside[data-moekoe-writable] .moekoe-panel__input {
+  grid-area: input;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid rgba(24, 28, 38, 0.16);
+  border-radius: 6px;
+  background: #ffffff;
+  color: inherit;
+  font: inherit;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__input:focus {
+  border-color: var(--moekoe-panel-accent, #4a6fa5);
+  outline: 2px solid var(--moekoe-panel-accent, #4a6fa5);
+  outline-offset: 1px;
+}
+
+/* ---- 两个动作按钮与结果输出 ---- */
+aside[data-moekoe-writable] .moekoe-panel__rename {
+  grid-area: rename;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__refresh {
+  grid-area: refresh;
+  justify-self: end;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__output {
+  grid-area: output;
+  display: block;
+  max-height: 3em;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(31, 36, 48, 0.68);
+  word-break: break-word;
+}
+
+/* 没有结果时不留一条空行。 */
+aside[data-moekoe-writable] .moekoe-panel__output:empty {
+  display: none;
+}
+
+/* ---- 收起按钮与收起后的入口把手 ---- */
+aside[data-moekoe-writable] .moekoe-panel__collapse {
+  grid-area: collapse;
+  justify-self: end;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+/* 收起后只剩把手：其余子节点一律不显示。 */
+aside[data-moekoe-writable][data-collapsed="true"] {
+  display: block;
+  width: auto;
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+aside[data-moekoe-writable][data-collapsed="true"] > :not(.moekoe-panel__handle) {
+  display: none;
+}
+
+aside[data-moekoe-writable]:not([data-collapsed="true"]) > .moekoe-panel__handle {
+  display: none;
+}
+
+aside[data-moekoe-writable] .moekoe-panel__handle {
+  padding: 8px 14px;
+  min-height: 34px;
+  border: 1px solid var(--moekoe-panel-accent, #4a6fa5);
+  border-radius: 999px;
+  background: #232a36;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(15, 20, 30, 0.3);
+}
+
+aside[data-moekoe-writable] .moekoe-panel__handle:hover {
+  background: #2c3543;
+}
+
+/* ---- 宿主是深色主题时（跟随系统配色）：深色底 + 高对比文字，主色仍然只走自定义属性 ---- */
+@media (prefers-color-scheme: dark) {
+  aside[data-moekoe-writable] {
+    border-color: rgba(255, 255, 255, 0.16);
+    border-left-color: var(--moekoe-panel-accent, #7d9dcb);
+    background: #1b2029;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    color: #e8ebf2;
+  }
+
+  aside[data-moekoe-writable] .moekoe-panel__hint,
+  aside[data-moekoe-writable] .moekoe-panel__output {
+    color: rgba(232, 235, 242, 0.72);
+  }
+
+  aside[data-moekoe-writable] button {
+    border-color: rgba(255, 255, 255, 0.18);
+    background: #262d3a;
+  }
+
+  aside[data-moekoe-writable] button:hover {
+    background: #2f3846;
+  }
+
+  aside[data-moekoe-writable] .moekoe-panel__input {
+    border-color: rgba(255, 255, 255, 0.18);
+    background: #14181f;
+  }
+
+  aside[data-moekoe-writable] .moekoe-panel__songs {
+    border-top-color: rgba(255, 255, 255, 0.1);
+  }
+
+  aside[data-moekoe-writable] .moekoe-panel__songs > div > button:first-child:hover {
+    background: #2a3341;
+  }
+
+  aside[data-moekoe-writable] .moekoe-panel__handle {
+    background: #2c3543;
+    color: #f3f6fb;
+  }
+}
+
+/* 不想要动效的用户就别给过渡。 */
+@media (prefers-reduced-motion: reduce) {
+  aside[data-moekoe-writable] button {
+    transition: none;
+  }
+}

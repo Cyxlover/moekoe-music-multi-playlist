@@ -16,9 +16,12 @@ import { pathToFileURL } from 'node:url';
 // 但校验时分别校验，谁改了一个都不会被另一个默默盖住。
 export const PACKAGE_DIR_NAME = 'moekoe-multi-playlist';
 
-// ZIP 里允许出现的文件，正好是运行时需要的五个。构建脚本、桥接模板、测试与文档一律不进包。
+// ZIP 里允许出现的文件，正好是运行时需要的六个。构建脚本、桥接模板、测试与文档一律不进包。
+// panel.css 排在 manifest.json 之后：它是 manifest 的 isolated 条目用 "css" 声明注入的，
+// 与 manifest 一样属于「描述插件自身」的文件，而四个脚本是运行逻辑。
 export const PACKAGE_ENTRIES = [
   'manifest.json',
+  'panel.css',
   'worker.js',
   'lists-bundle.js',
   'isolated.js',
@@ -298,7 +301,7 @@ export function verifyPackage(input) {
     if (!present.has(ref)) fail(`manifest 引用的资源不在包内：${ref}`);
   }
 
-  // 5. 只允许运行时那五个文件；构建脚本、文档、另一平台产物都不行。
+  // 5. 只允许运行时那六个文件；构建脚本、文档、另一平台产物都不行。
   for (const entry of entries) {
     const relative = entry.name.split('/').slice(1).join('/');
     const extension = path.extname(relative).toLowerCase();
