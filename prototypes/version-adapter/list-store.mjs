@@ -183,9 +183,39 @@ export function importQueue(root, accountId, entries) {
 }
 
 // 追加语义（规格 13）：同来源已存在只提示，不移动、不改记录；同 hash 跨来源必须由用户明确选择。
+//
+// 本票把「要不要写」和「写什么」拆成两步：planAdd 只判断，绝不改列表；调用方拿到 conflict 之后
+// 才能用 resolveConflict 落地用户的选择。这样菜单点选不必靠 try/catch 猜原因，也不会在
+// 用户还没选之前就动过数据（规格 10：不静默删除或替换）。
+export function planAdd(items, item) {
+  for (let at = 0; at < items.length; at += 1) {
+    const kept = items[at];
+    if (kept.hash === item.hash && kept.source !== item.source) return { kind: 'conflict', existing: { ...kept }, at };
+  }
+  if (indexOfItem(items, item) >= 0) return { kind: 'duplicate' };
+  return { kind: 'append' };
+}
+
+// 冲突三选，只有这三种。keep=保留原来源，replace=改用新来源（原位替换，不挪位置），cancel=取消。
+export const CONFLICT_CHOICES = Object.freeze(['keep', 'replace', 'cancel']);
+
+export function resolveConflict(items, item, choice) {
+  if (!CONFLICT_CHOICES.includes(choice)) throw new Error('未知的冲突选择');
+  const at = items.findIndex(kept => kept.hash === item.hash && kept.source !== item.source);
+  if (at < 0) throw new Error('没有需要处理的来源冲突');
+  const previous = { ...items[at] };
+  if (choice === 'keep') return { status: 'kept', at, previous };
+  if (choice === 'cancel') return { status: 'cancelled', at, previous };
+  // 「改用新来源」若让同一列表里出现两条同来源同身份条目，等于静默删掉一条：拒绝，让用户先自己移除。
+  if (items.some((kept, index) => index !== at && identify(kept) === identify(item))) throw new Error('改用新来源会造成同来源重复：请先移除已存在的那一条');
+  items[at] = { source: item.source, id: item.id, hash: item.hash, name: item.name };
+  return { status: 'replaced', at, previous };
+}
+
 export function addItem(items, item) {
-  if (items.some(kept => kept.hash === item.hash && kept.source !== item.source)) throw new Error('来源冲突：需要明确选择');
-  if (indexOfItem(items, item) >= 0) return { length: items.length, added: false, hint: '已存在' };
+  const plan = planAdd(items, item);
+  if (plan.kind === 'conflict') throw new Error('来源冲突：需要明确选择');
+  if (plan.kind === 'duplicate') return { length: items.length, added: false, hint: '已存在' };
   items.push({ source: item.source, id: item.id, hash: item.hash, name: item.name });
   return { length: items.length, added: true };
 }
