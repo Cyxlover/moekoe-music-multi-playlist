@@ -279,16 +279,20 @@ test('a local entry whose file is gone keeps its place and the panel says why it
   const root = emptyRoot();
   const account = accountFor(root, '900000001');
   account.lists[1].items.push(local('LOCAL_MISSING', '丢了的本地歌'), online('B', 'B'));
+  // 这一条已经有播放记录：失败后它必须逐字节不变（写入一首没播成的歌会把这里换掉）。
+  account.records[1] = online('B', 'B');
   root.imported = { done: true, accountId: '900000001' };
   root.active = { accountId: '900000001', generation: 1 };
   const ui = await panel({
     seed: root,
     host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
-    // 能力层真的这么回：预检没过就不会碰宿主（见 capability-bridge.txt 的 local 分支）。
+    // 能力层真的这么回 ok:false：预检没过就不会碰宿主（见 capability-bridge.txt 的 local 分支）。
     failPlay: { kind: 'no-record', error: '本地文件记录已不存在：宿主找不到这首歌的文件，请从本地音乐重新加入队列' }
   });
   const [listTwo] = named(ui.box, '列表 2', 'button');
   await listTwo.click(); await ui.flush();
+  const recordsBefore = JSON.stringify(ui.doc().accounts['900000001'].records);
+  const itemsBefore = JSON.stringify(ui.doc().accounts['900000001'].lists[1].items);
   await named(songRows(ui.box)[0], '• 丢了的本地歌', 'button')[0].click(); await ui.flush();
   const painted = view(ui.box);
   assert.equal(painted.effect.kind, 'failed');
@@ -297,6 +301,10 @@ test('a local entry whose file is gone keeps its place and the panel says why it
   assert.deepEqual(ui.plays, [], '预检没过就一个宿主调用都不发');
   // 条目必须原地保留，不能因为播放失败被删掉。
   assert.deepEqual(ui.doc().accounts['900000001'].lists[1].items.map(item => item.id), ['LOCAL_MISSING', 'B']);
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001'].lists[1].items), itemsBefore, '失败不得改动条目内容或顺序');
+  // 真 ok:false 路径：记录一个字节都不许变（仍是 B，不会被换成没播成的那首）。
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001'].records), recordsBefore, '失败不得写记录');
+  assert.equal(ui.doc().accounts['900000001'].records[1].id, 'B', '原记录仍在');
   assert.equal(view(ui.box).playing, true, '当前音乐没有被这次失败打断（桩里没收到 pause）');
   assert.deepEqual(ui.pauses, []);
 });

@@ -51,8 +51,24 @@ e.isCloud ? emit('addCloudMusicToQueue', e.hash, e.name, e.author, e.timeLength,
 | 本地 | `hash`、`isLocal: true`、`file`（播放期间）、`handle`（若由真实入口加入） |
 | 云盘 | `hash`、`isCloud: true`、`url`（临时音频地址，宿主自己写的） |
 
-`kv_id` 在全量检索里只有 1 处（750686），`fileid` 的 14 处都在云盘页列表对象与列表映射里
-（最近一处 751433：`{hash, OriSongName, name, author, timelen, fileid: e?.fileid || e?.kv_id || 0}`）。
+`kv_id` 在全量检索里只有 1 处（偏移 750686）。`fileid` 共 14 处，偏移为
+581787、581805、581839、701022、701044、702815、702888、703675、703729、750665、750675、754720、754915、754940；
+其中唯一带赋值的云盘列表映射在 750415–750780 之间（`fileid` 赋值在 750665，`kv_id` 兜底在 750686）：
+
+```js
+he = e => e.map(e => {
+  let t = me(e.bitrate || 0);
+  return { hash: e.hash || ``, OriSongName: e.filename || ``, name: e.name,
+           author: e.author_name || `云盘音乐`, timelen: e.timelen || 0, qualityInfo: t,
+           fileid: e?.fileid || e?.kv_id || 0, filesize: _e(e.size) || 0, bitrate: e.bitrate || 0, ... }
+})
+```
+
+（注意：该片段整段用反引号模板字符串书写，不是单引号。）另外三处 `fileid` 用途不同：581787–581839 与
+701022–703729 是云盘页/播放态的读取与筛选，754720–754940 是删除流程里按 `fileid` 组批
+（`a.value[t].fileid ? e.push(a.value[t].fileid) : n.push(a.value[t].name)`）。
+751433 处**不是** fileid 映射，而是云盘页的播放调用：`O.playerControl.addCloudMusicToQueue(e,t,n,r,i)`。
+
 **结论：队列里的云盘条目没有 fileid/kv_id，身份只能是 `hash`。** 这也是本票把云盘身份从
 `fileid || kv_id || hash` 改成 `hash || fileid || kv_id` 的依据。
 
@@ -188,8 +204,9 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 
 ## 3. 十条验收 → 测试 → 结果
 
-全份入口 `npm run test:all`（`--test-concurrency=1`，12 个文件，含真实 Electron 场景）实测：
-**tests 200 / pass 187 / fail 0 / skipped 13 / duration 168328 ms**。上一票基线 172 项（159 pass / 13 skip），
+全份入口 `npm run test:all`（`--test-concurrency=1`，13 个显式文件名，含真实 Electron 场景）实测：
+**tests 200 / pass 187 / fail 0 / skipped 13**。耗时是**本次观测值，每轮抖动**（同一份代码三次跑分别为
+173570.7 / 163457.1 / 167801.2 ms），判据是项数与 pass/fail，不是耗时数字。上一票基线 172 项（159 pass / 13 skip），
 本票**新增 28 项**：16 项 `test/local-cloud-sources.test.mjs`、3 项 `test/isolated-panel.test.mjs`、
 7 项 `test/isolated-lists.test.mjs`、2 项真实 Electron 场景（`lists-sources`、`lists-cloud-account`）。
 13 项 skip 全是 `retiredPending`（已取消的待播仲裁套件）与本票无关。
@@ -201,11 +218,11 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 | 2 | 从完整队列与可靠来源对象识别，不靠歌名/虚拟行；同名不同 hash 可区分；同 hash 跨来源冲突明确选择，不改 hash | `local-cloud-sources`：`a local queue entry is identified by its host hash, never by its file or its temporary url`、`two local songs with the same name but different hashes stay two different entries`、`the same hash from two sources stays two distinguishable descriptions`、`a cloud entry is identified by its hash because queue cloud objects carry no fileid`、`a song without any stable identity is refused instead of guessed`；`append-rules` 的 conflict/duplicate 三态 | 通过（真实组件 + 合成载荷） |
 | 3 | 本地指定条目点播、身份记录、**从歌曲开头恢复**、正确本地路径、不误播在线版本 | Electron `lists-sources`：本地条目 `ok:true`、当前曲 `{hash:'local_FIXTURE', source:'local'}`、`media-started-playing` 一次、真实媒体 `time < 0.6s` 且 `duration 1.2s`（宿主 `player_progress=0` 的可见后果）；面板 `a local entry is played through the local source, never through the online one` | 通过（真实宿主 + 合成 File） |
 | 4 | 重启恢复依赖稳定来源与合法文件访问；**不把 File/句柄/临时 URL 序列化**；权限恢复有明确证据 | `local-cloud-sources`：`the persisted description round-trips through the host object and carries nothing else`、`the stored record is read from LocalMusicDB folderHandles with a read-only transaction`、`a live handle without permission falls back to the stored record, and says which state it found`；`isolated-lists`：`the record is a local identity, so the same local song resumes after a reload` | 部分（合成载荷）：代码路径与"零序列化"已证；**真实重启 + 真实权限恢复待 #7** |
-| 5 | 本地文件丢失/权限失效：提示原因、保留条目、不删不复制源文件、不破坏原播放 | Electron `lists-sources`：无记录条目 `kind:'no-record'`、起播次数与当前曲/播放状态全不变、队列 4 行原样；权限失效条目 `kind:'no-permission'`、`error` 含「权限」、队列 5 行原样；面板 `a local entry whose file is gone keeps its place and the panel says why it did not play`（`hint` 以「播放失败：」开头、条目仍在）；`resolving a local source never writes to the host database and never touches the source file`（假存储记下 put/delete/clear/add，实测为空） | 通过（真实组件 + 合成载荷） |
+| 5 | 本地文件丢失/权限失效：提示原因、保留条目、不删不复制源文件、不破坏原播放 | Electron `lists-sources`：无记录条目 `kind:'no-record'`、起播次数与当前曲/播放状态全不变、队列 4 行原样；权限失效条目 `kind:'no-permission'`、`error` 含「权限」、队列 5 行原样；面板 `a local entry whose file is gone keeps its place and the panel says why it did not play`（真 `ok:false`：`effect.kind='failed'`、`hint` 以「播放失败：」开头、`ui.plays`/`ui.pauses` 为空、条目 `['LOCAL_MISSING','B']` 内容与顺序逐字节不变、**`records` 整段逐字节不变且仍是原来的 `B`**）；`resolving a local source never writes to the host database and never touches the source file`（假存储记下 put/delete/clear/add，实测为空） | 通过（真实组件 + 合成载荷） |
 | 6 | 云盘指定条目点播、记录与恢复走真实云盘解析路径，不因共用 hash 误播在线版本 | Electron `lists-sources`：云盘 `A`（队列里同时有在线 `A`）→ 当前曲 `{hash:'A', source:'cloud'}`；云盘 `CLOUD_X` → 当前曲 cloud；`isolated-lists`：`the record is a cloud identity and a cloud entry resumes as the cloud entry` | 通过（真实宿主 + 合成云盘应答） |
-| 7 | 云盘条目与异步解析绑定账号代次：旧账号结果不写入、不触发新账号播放；无权限/登录失效/资源不可用要提示并保留条目，不存凭证 | `local-cloud-sources`：`a cloud result is only valid for the account generation that asked for it`；`isolated-lists`：`a cloud play started on one account can never write its record into the next account`；Electron `lists-cloud-account`：`/user/cloud/url` 挂在途时切账号 → `{ok:false, kind:'stale-account'}`、队列不变、新账号存档根本没被创建 | 部分：不写入已证；**宿主自己那笔在途解析在切账号后仍然开播**（见 6 节缺口），插件无权取消 |
+| 7 | 云盘条目与异步解析绑定账号代次：旧账号结果不写入、不触发新账号播放；无权限/登录失效/资源不可用要提示并保留条目，不存凭证 | `local-cloud-sources`：`a cloud result is only valid for the account generation that asked for it`；`isolated-lists`：`a cloud play started on one account can never write its record into the next account`（`test/isolated-lists.test.mjs:465` 断言失败提交那一刻 `store.doc().accounts['900000002'] === undefined`——旧账号结果没给新账号建任何东西；随后 open 建出空存档时 `records` 全 `null`、五列表各 0 项，见同文件 471-472 行）；Electron `lists-cloud-account`：`/user/cloud/url` 挂在途时切账号 → `{ok:false, kind:'stale-account'}`、队列不变（该场景的 dump 里**没有**插件存档字段，不能用来证明"未创建存档"） | 部分：不写入已证；**宿主自己那笔在途解析在切账号后仍然开播**（见 6 节缺口），插件无权取消 |
 | 8 | 单列表单 hash 来源规则沿用宿主全局模式；当前曲为本地/云盘时追加在线歌曲只加末尾、不切歌、不改模式、整理不损坏来源 | `isolated-lists`：`adding an online song while a local song is current appends at the end and leaves the record alone`（`status:'appended'`、`host.plays` 为空、当前曲与宿主队列长度不变、记录不变、顺序 `['A','local_FIXTURE','X']`）、`reordering a mixed list keeps every source and the record`；Electron `ordinary-append`：`appending an ordinary online entry preserves three source identities and paused state`（真宿主队列前 3 行身份 `online:PROTO_ONLINE_A / local:PROTO_LOCAL_A / cloud:PROTO_CLOUD_A`，追加后为 4 行、账号与暂停态不变、`preparationRequests 0`） | 通过（真实组件 + 真实宿主） |
-| 9 | 同一多列表会话边界覆盖保存、播放、恢复与失败；取消菜单不删已有本地/云盘条目 | 本轮全部 `isolated-lists` + `isolated-panel` 用例都跑真 `worker.js` + 真 `isolated.js`/`lists-bundle.js`；`a failed play leaves the previous record in place instead of writing a song that never started` 证明失败后条目 2 行仍在、来源 `['online','local']` | 通过（真实组件） |
+| 9 | 同一多列表会话边界覆盖保存、播放、恢复与失败；取消菜单不删已有本地/云盘条目 | 本轮全部 `isolated-lists` + `isolated-panel` 用例都跑真 `worker.js` + 真 `isolated.js`/`lists-bundle.js`；`a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)` 证明"不提交"时条目 2 行仍在、来源 `['online','local']`、记录停在 `A`（**模拟路径，见该用例上方注释**）；真 `ok:false` 由面板用例 `a local entry whose file is gone keeps its place and the panel says why it did not play` 覆盖 | 通过（真实组件） |
 | 10 | 真实本地访问、云盘鉴权、三来源开播、重启恢复仅在另获授权环境核验；未验证项保留未完成 | 本文件第 6 节 | 未验证（移交 #7） |
 
 ## 4. 红 → 绿记录
@@ -238,13 +255,15 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 
 ## 5. 变异 / 负向验证（真的会红）
 
-每次都是"改坏一处 → 跑 `npm test` → 记录失败项 → `git checkout` 还原"，还原后 138 pass / 0 fail。
+每次都是"改坏一处 → 定向跑相关文件（或 `npm test`）→ 记录真实失败项 → `git checkout --` 还原"，
+还原后 `npm test` 与相关文件重跑均为 0 fail。
 
 | 变异 | 预期 | 实测 |
 | --- | --- | --- |
 | M1：把 `localPlayGuard` 的"句柄存在但权限不是 granted"分支改成放行（`{ play: true, kind: 'handle' }`） | 权限失效仍会去调用宿主 | **3 红**：`a local entry with a readable file or a granted handle is allowed, everything else is refused with a reason`、`the stored record is read from LocalMusicDB folderHandles with a read-only transaction`、`resolving a local source never writes to the host database and never touches the source file` |
-| M2：让 `beginPlay` 立刻写记录（把 `commitPlay` 的写入搬进 `beginPlay`） | 失败播放会留下记录 | **4 红**：`clicking a song makes its list current and hands back the song to start`、`the record is a local identity, so the same local song resumes after a reload`、`a failed play leaves the previous record in place instead of writing a song that never started`、`a cloud play started on one account can never write its record into the next account` |
+| M2：让 `beginPlay` 立刻写记录（把 `commitPlay` 的写入搬进 `beginPlay`） | 失败播放会留下记录 | **4 红**：`clicking a song makes its list current and hands back the song to start`、`the record is a local identity, so the same local song resumes after a reload`、`a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)`、`a cloud play started on one account can never write its record into the next account` |
 | M3：把 `commitPlayEffect` 的 `await attach()` 去掉（改前状态） | 旧账号结果写进新账号 | **1 红**：`a cloud play started on one account can never write its record into the next account`（实际观测量：新账号 `records[0] = {source:'cloud', id:'CLOUD_X', …}`） |
+| M4（复核后补的 P1 红证）：在 `adapter.mjs` 的 `beginPlay` 里插入 `if (item) { doc.records[index] = { ...item }; persist(account.id); }`，即"失败路径也写记录" | 面板真 `ok:false` 那条新断言必须红 | **红 2 项**（定向跑两个文件）：<br>① `a local entry whose file is gone keeps its place and the panel says why it did not play` → `AssertionError: 失败不得写记录`，`actual '[null,{"source":"local","id":"LOCAL_MISSING",…},null,null,null]'` vs `expected '[null,{"source":"online","id":"B",…},null,null,null]'`（`test/isolated-panel.test.mjs:306`）；<br>② `a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)` → `AssertionError: 点下去还没播成之前，记录仍停在上一首`，`actual 'local_FIXTURE'` vs `expected 'A'`（`test/isolated-lists.test.mjs:440`）。<br>还原：`git checkout -- adapter.mjs`，`git hash-object adapter.mjs` = `a064b73d8b8f99355b2df7221d31f0a9d9f31d6c` = `HEAD:` 中同一 blob，两文件重跑 34 pass / 0 fail。 |
 
 负向验收（真实宿主、真实媒体）：
 
@@ -272,6 +291,10 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
    真实账号下三种来源的连续推进、真实重启后的恢复没有证据。
 5. **本地条目若既无句柄记录、也无法重新授权**：插件保留条目并提示原因，但该条目将永远无法播放，
    只能由用户从本地音乐页重新加入。这不是缺陷描述，而是宿主契约（`localSong:<hash>` 是唯一恢复键）。
+6. **测试覆盖靠人工维护的文件清单**（复核后补记）。`test:all` 是 `package.json` 里 13 个显式文件名的
+   `node --test` 清单，`npm test` 只是其中同一批里的 11 个（不含 `prepare-runtime` 与 `mv3-session`），
+   两者都**不会**自动收录新增的 `test/*.test.mjs`。本票新增文件时是手工加进两个脚本的；
+   将来若有人只写测试文件不改 `package.json`，全份入口会静默漏掉它。
 
 ## 7. 未做到的部分
 
