@@ -5,7 +5,8 @@
   "scripts": {
     "start": "node serve.mjs",
     "build:worker": "node mv3-writable/build-worker.mjs",
-    "test": "node --test test/list-store.test.mjs test/adapter.test.mjs test/list-session.test.mjs test/isolated-session.test.mjs test/runtime-preflight.test.mjs test/writable-worker.test.mjs",
-    "test:mv3": "node --test test/mv3-session.test.mjs test/prepare-runtime.test.mjs"
+    "test": "node --test test/list-store.test.mjs test/adapter.test.mjs test/list-session.test.mjs test/isolated-lists.test.mjs test/isolated-session.test.mjs test/isolated-panel.test.mjs test/runtime-preflight.test.mjs test/writable-worker.test.mjs",
+    "test:mv3": "node --test test/mv3-session.test.mjs test/prepare-runtime.test.mjs",
+    "build:isolated": "node mv3-writable/build-isolated.mjs"
   }
 }

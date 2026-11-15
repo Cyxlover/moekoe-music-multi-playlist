@@ -1,20 +1,31 @@
-// Trusted UI layer. The panel, the buttons and the user's click all live in this isolated
-// world; anything that arrives through window messages is untrusted data and is never used
-// as an instruction. A write only happens for a click on this extension's own node.
+// Trusted UI layer. The panel, the list names, the songs and the user's click all live in this
+// isolated world; anything that arrives through window messages is untrusted data and is never
+// used as an instruction. A write only happens for a click on this extension's own node.
+//
+// 会话与持久化在 lists-bundle.js（build-isolated.mjs 从 adapter.mjs / list-store.mjs /
+// isolated-lists.mjs 生成）：MAIN 世界只有能力层（snapshot/play/pause），Worker 才有存储权。
 (() => {
   'use strict';
   if (location.hostname !== '127.0.0.1' || document.querySelector('[data-moekoe-writable]')) return;
+  const api = globalThis.__moekoeLists;
+  if (!api || typeof api.createLists !== 'function') return;
 
   const box = document.createElement('aside');
   box.dataset.moekoeWritable = '';
-  const label = document.createElement('span'); label.textContent = '摘要';
-  const add = document.createElement('button'); add.textContent = '追加到列表 1';
-  const probe = document.createElement('button'); probe.textContent = '检查';
+  const label = document.createElement('span'); label.textContent = '列表';
+  const hint = document.createElement('p');
+  const rows = document.createElement('div');
+  const songs = document.createElement('div');
+  const nameInput = document.createElement('input');
+  nameInput.placeholder = '新名称';
+  const renameButton = document.createElement('button'); renameButton.textContent = '重命名当前浏览的列表';
   const output = document.createElement('output');
-  box.append(label, add, probe, output);
+  box.append(label, hint, rows, songs, nameInput, renameButton, output);
   document.body.append(box);
 
   let pending = null;
+  let ui = null;
+  let view = null;
 
   const capability = (action, payload) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
@@ -23,70 +34,90 @@
     window.postMessage({ channel: 'moekoe-capability-request', id, action, payload }, location.origin);
   });
 
-  const validSnapshot = value => value && typeof value === 'object' && value.channel === 'moekoe-capability-response'
+  const validResponse = value => value && typeof value === 'object' && value.channel === 'moekoe-capability-response'
     && typeof value.id === 'string' && value.result && typeof value.result === 'object'
     && (value.result.ok === false ? typeof value.result.error === 'string' : value.result.ok === true && typeof value.result.accountId === 'string' && Array.isArray(value.result.queue));
 
   const receive = event => {
     const m = event.data;
-    if (event.source !== window || event.origin !== location.origin || !pending || !validSnapshot(m) || m.id !== pending.id) return;
+    if (event.source !== window || event.origin !== location.origin || !pending || !validResponse(m) || m.id !== pending.id) return;
     const { timer, resolve } = pending; clearTimeout(timer); pending = null; resolve(m.result);
   };
   window.addEventListener('message', receive);
 
-  // Read-only path: report what the worker already stored for the current account. It never
-  // writes, so it is safe to run on every load and it shows storage surviving a reload.
-  const ready = async () => {
-    const snapshot = await capability('snapshot');
-    if (snapshot.ok !== true) throw new Error(snapshot.error);
-    const opened = await chrome.runtime.sendMessage({ action: 'open', accountId: snapshot.accountId });
-    if (opened?.ok !== true) throw new Error(opened?.error ?? 'worker unavailable');
-    box.dataset.ready = JSON.stringify({ accountId: snapshot.accountId, generation: opened.generation, first: opened.lists[0].length });
-  };
-  void ready().catch(error => { box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) }); });
+  const worker = message => chrome.runtime.sendMessage(message);
 
-  // The click is the only thing that may start a write: it happens on this extension's own node.
-  add.addEventListener('click', async () => {
+  // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
+  const perform = async effect => {
+    if (!effect) return null;
+    if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
+    const played = await capability('play', { hash: effect.item.hash, name: effect.item.name });
+    return played.ok === true ? { kind: 'play', hash: effect.item.hash } : { kind: 'failed', error: played.error };
+  };
+
+  const paint = () => {
+    if (!view || view.ok !== true) return;
+    rows.replaceChildren(...view.lists.map(list => {
+      const row = document.createElement('div');
+      const name = document.createElement('button');
+      name.textContent = (list.index === view.current ? '* ' : '') + (list.index === view.browsing ? '> ' : '') + list.name + ' (' + list.count + ')';
+      // 点列表名称：只浏览。不切歌，也不改当前列表。
+      name.addEventListener('click', () => { void command(() => ui.browse(list.index)); });
+      const resume = document.createElement('button');
+      resume.textContent = '从上次歌曲播放';
+      resume.addEventListener('click', () => { void command(() => ui.resume(list.index)); });
+      row.append(name, resume);
+      return row;
+    }));
+    songs.replaceChildren(...view.items.map(item => {
+      const button = document.createElement('button');
+      button.textContent = '• ' + (item.name || item.id);
+      // 点某首歌才把该列表设为当前列表，并从这首开始播放。
+      button.addEventListener('click', () => { void command(() => ui.choose(view.browsing, item)); });
+      return button;
+    }));
+    // 保存失败必须让用户看见，而不是静默丢掉一次写入。
+    hint.textContent = view.save ? '保存失败：' + view.save : (view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首' : '');
+  };
+
+  const command = async next => {
     if (pending) return;
     try {
-      const snapshot = await capability('snapshot');
-      if (snapshot.ok !== true) throw new Error(snapshot.error);
-      const opened = await chrome.runtime.sendMessage({ action: 'open', accountId: snapshot.accountId });
-      if (opened?.ok !== true) throw new Error(opened?.error ?? 'worker unavailable');
-      const appended = await capability('append', { hash: 'B', name: 'B' });
-      if (appended.ok !== true) throw new Error(appended.error);
-      // Persist only what this action added, matched by identity, not by index or position.
-      const key = entry => entry.source + ':' + entry.id;
-      const known = new Set(snapshot.queue.map(key));
-      const added = appended.queue.filter(entry => !known.has(key(entry)));
-      const next = opened.lists.map((list, index) => index === 0
-        ? [...list, ...added.filter(entry => !list.some(kept => key(kept) === key(entry)))]
-        : list);
-      const saved = await chrome.runtime.sendMessage({ action: 'save', accountId: snapshot.accountId, generation: opened.generation, lists: next });
-      output.textContent = JSON.stringify({ snapshot: snapshot.queue.length, added: added.map(key), generation: opened.generation, saved, queue: appended.queue.length });
+      const result = await next();
+      if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return; }
+      view = { ...result, effect: await perform(result.effect) };
+      paint();
+      box.dataset.view = JSON.stringify({
+        accountId: view.accountId, current: view.current, browsing: view.browsing,
+        lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent
+      });
     } catch (error) {
-      output.textContent = JSON.stringify({ ok: false, error: String(error && error.message || error) });
+      box.dataset.view = JSON.stringify({ ok: false, error: String(error && error.message || error) });
     }
+  };
+
+  renameButton.addEventListener('click', () => {
+    if (!view || view.ok !== true) return;
+    const next = nameInput.value;
+    nameInput.value = '';
+    void command(() => ui.rename(view.browsing, next));
   });
 
-  // Read-only liveness probe: which worker module evaluation answered, how many messages it has
-  // answered, and what it still has stored. Used to observe worker suspend/wake and reloads.
-  probe.addEventListener('click', async () => {
-    try {
-      const snapshot = await capability('snapshot');
-      if (snapshot.ok !== true) throw new Error(snapshot.error);
-      const alive = await chrome.runtime.sendMessage({ action: 'alive', accountId: snapshot.accountId });
-      const opened = await chrome.runtime.sendMessage({ action: 'open', accountId: snapshot.accountId });
-      box.dataset.probe = JSON.stringify({ instance: alive.instance, answered: alive.answered, generation: opened.generation, first: opened.lists[0].length });
-    } catch (error) {
-      box.dataset.probe = JSON.stringify({ ok: false, error: String(error && error.message || error) });
-    }
-  });
+  const start = async () => {
+    ui = api.createLists({ capability, worker });
+    const opened = await ui.open();
+    view = opened;
+    if (opened.ok === true) { paint(); box.dataset.ready = JSON.stringify({ accountId: opened.accountId, lists: opened.lists, imported: opened.imported }); }
+    else { box.dataset.ready = JSON.stringify(opened); output.textContent = JSON.stringify(opened); }
+  };
 
-  window.addEventListener('pagehide', () => {
+  void start().catch(error => { box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) }); });
+
+  window.addEventListener('pagehide', async () => {
     window.removeEventListener('message', receive);
     if (pending) clearTimeout(pending.timer);
     pending = null;
+    try { await ui?.close(); } catch { /* 卸载清理失败不影响页面 */ }
     box.remove();
   }, { once: true });
 })();

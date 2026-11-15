@@ -338,6 +338,16 @@ export function accountLists(adapter, options = {}) {
   };
 }
 
+// 把持久化的来源描述还原成宿主能认的歌对象，只为让隔离内容脚本把它当作 rawQueue 的元素交给会话。
+// 三个分支的字段名与 describeSong 一一对应（local 用 cacheKey、cloud 用 fileid、online 用 hash），
+// 所以 describeSong(hostSong(entry)) 必须还原出同一个 entry；这不是伪造身份，是同一份描述的往返。
+export function hostSong(entry) {
+  if (!entry || typeof entry !== 'object') throw new Error('缺少可靠来源身份');
+  if (entry.source === 'local') return { isLocal: true, cacheKey: entry.id, hash: entry.hash, name: entry.name };
+  if (entry.source === 'cloud') return { isCloud: true, fileid: entry.id, hash: entry.hash, name: entry.name };
+  return { hash: entry.hash || entry.id, name: entry.name };
+}
+
 export function describeSong(song) {
   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
   const identity = source === 'local' ? song.cacheKey || song.hash : source === 'cloud' ? song.fileid || song.kv_id || song.hash : song.hash || song.FileHash;

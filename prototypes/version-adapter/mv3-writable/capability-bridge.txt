@@ -21,9 +21,18 @@ const song = value => {
   if (!text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
   return { hash: value.hash, name: value.name };
 };
+// `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
+// currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
+// （test/mv3-electron.cjs 的 current()/identity()/timeProbe()，证据见
+// docs/validation/ordinary-queue-file-fixture.md）。这里只读，不写、不包装、不订阅。
+const current = host => {
+  try { const song = unref(host.player.currentSong); return song ? describeSong(song) : null; } catch { return null; }
+};
 const summary = host => ({
   accountId: host.account().id,
-  queue: host.rawQueue().map(entry => describeSong(entry))
+  queue: host.rawQueue().map(entry => describeSong(entry)),
+  current: current(host),
+  playing: unref(host.player.playing) === true
 });
 
 async function perform(action, payload) {

@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createLists } from '../isolated-lists.mjs';
+import { accountFor, emptyRoot } from '../list-store.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const WORKER = pathToFileURL(path.join(here, '..', 'mv3-writable', 'worker.js')).href;
+const PANEL = await readFile(new URL('../mv3-writable/isolated.js', import.meta.url), 'utf8');
+
+// 最小 DOM：只提供面板真正用到的节点能力，点击回调就是用户点击。
+function node(tag) {
+  const made = {
+    tagName: tag, dataset: {}, textContent: '', value: '', children: [], removed: false,
+    append(...kids) { made.children.push(...kids); },
+    replaceChildren(...kids) { made.children = kids; },
+    addEventListener(name, fn) { made['on' + name] = fn; },
+    click() { return made.onclick?.({}); },
+    remove() { made.removed = true; }
+  };
+  return made;
+}
+const all = root => { const hits = []; const walk = item => { if (!item.children) return; hits.push(item); item.children.forEach(walk); }; walk(root); return hits; };
+const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
+
+// 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false } = {}) {
+  const key = 'moekoe-multi-playlist:lists';
+  const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
+  const listeners = [];
+  const plays = [];
+  const songs = (host?.queue ?? []).map(song => ({ ...song }));
+  let now = host?.current ? { ...host.current } : null;
+  globalThis.chrome = {
+    runtime: {
+      id,
+      onMessage: { addListener: fn => listeners.push(fn) },
+      sendMessage: message => new Promise(resolve => { listeners[0](message, { id }, resolve); })
+    },
+    storage: { local: {
+      get: async name => (name in store ? { [name]: structuredClone(store[name]) } : {}),
+      set: async value => { Object.assign(store, structuredClone(value)); }
+    } }
+  };
+  await import(`${WORKER}?v=${Math.random()}`);
+
+  const requests = [];
+  const panelListeners = {};
+  const box = node('aside');
+  const window = {
+    addEventListener: (name, fn) => { panelListeners[name] = fn; },
+    removeEventListener: name => { delete panelListeners[name]; },
+    postMessage: (message, origin) => requests.push({ message, origin })
+  };
+  const document = {
+    querySelector: () => null,
+    createElement: tag => (tag === 'aside' ? box : node(tag)),
+    body: { append() {} }
+  };
+  vm.runInNewContext(PANEL, {
+    window, document, location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
+    chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
+    setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
+  });
+
+  // MAIN 能力层只回答 snapshot/play，并把真实播放记录下来。
+  const answer = () => {
+    while (requests.length) {
+      const { message } = requests.shift();
+      const result = message.action === 'snapshot'
+        ? { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: now, playing: Boolean(now) }
+        : message.action === 'play'
+          ? (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: now, playing: true })
+          : { ok: false, error: 'unsupported action' };
+      panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
+    }
+  };
+  const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
+  await flush();
+  return { box, plays, flush, requests, doc: () => store[key], refuseSave };
+}
+
+const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
+const view = box => { try { return JSON.parse(box.dataset.view); } catch { return null; } };
+
+test('the panel lists five lists and shows the imported queue of the browsed one', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } } });
+  const ready = JSON.parse(ui.box.dataset.ready);
+  assert.deepEqual(ready.lists.map(list => list.count), [2, 0, 0, 0, 0]);
+  assert.equal(ready.imported.count, 2);
+  assert.equal(named(ui.box, '已把当前队列导入列表 1：2 首').length > 0, true, '首次导入要说明');
+  assert.deepEqual(ui.plays, [], '首次导入不得打断播放');
+});
+
+test('clicking a list name browses it without starting a song or changing the current list', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const [third] = named(ui.box, '列表 3');
+  await third.click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.equal(painted.browsing, 2);
+  assert.equal(painted.current, 0);
+  assert.equal(painted.effect, null);
+  assert.deepEqual(ui.plays, []);
+});
+
+test('clicking a song in the browsed list makes it current and actually starts that song', async () => {
+  // 既有账号：列表 2 里有一首歌，当前列表 0。
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('Z'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const [second] = named(ui.box, '列表 2');
+  await second.click(); await ui.flush();
+  const [song] = named(ui.box, 'Z', 'button');
+  await song.click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.equal(painted.current, 1, '点歌才把该列表设为当前列表');
+  assert.equal(painted.browsing, 1);
+  assert.deepEqual(ui.plays, [{ hash: 'Z', name: 'Z' }], '点歌要真的开播这一首');
+  assert.deepEqual(painted.effect, { kind: 'play', hash: 'Z' });
+  assert.equal(ui.doc().accounts['900000001'].current, 1);
+});
+
+test('a save the worker refuses is shown on the panel', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }] } });
+  const input = all(ui.box).find(item => item.tagName === 'input');
+  input.value = '通勤';
+  // 让 Worker 之后只回代次过期：模拟账号切换后旧菜单上下文的写入。
+  globalThis.chrome.runtime.sendMessage = message => Promise.resolve(message.action === 'save'
+    ? { ok: false, error: '代次已过期：拒绝写入' }
+    : { ok: true, accountId: '900000001', account: null, lists: null });
+  const [rename] = named(ui.box, '重命名当前浏览的列表');
+  await rename.click(); await ui.flush();
+  assert.equal(named(ui.box, '保存失败：代次已过期：拒绝写入').length > 0, true, '保存失败必须显示');
+  assert.equal(view(ui.box).save, '代次已过期：拒绝写入');
+});
