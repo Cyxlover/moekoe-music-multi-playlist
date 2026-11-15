@@ -226,7 +226,7 @@ git status --short
 
 **为什么必须分开写「git blob」与「工作树字节」**：仓库是 `core.autocrlf=true`，同一个文件在仓库里存 LF、在工作树里可能是 CRLF，两者字节数与 SHA-256 都不一样（`lists-bundle.js` 就差 289 B，正是它的行数）。判断「生成物是否等于源码」要用 git blob（跨检出稳定），判断「磁盘上这坨字节是什么」才用工作树字节。同一个数字换个语境就变成错的——#2 那轮已经踩过一次，这里显式分开。
 
-**本轮修掉的一处真实失配**：`aa207c8` 给 `list-store.mjs` 加了 6 行注释（`LIMITS.items` 的依据），但没有重跑 build，于是提交的 `worker.js`（16 024 B / `5387A4B6…`）和 `lists-bundle.js`（32 596 B / `1171B496…`）落后于源码。差异经 `git diff` 逐行核对**恰好是那 6 行注释**（两个文件各 +6 行、0 删除），属于**零行为差异**；重建后 `npm run test:all` 仍是 141 tests / 128 pass / 0 fail / 13 skip，与重建前一致，没有因为重建出现任何测试结果变化——这正是「零行为差异」的实证，而不是只看 diff 就宣布它无害。
+**本轮修掉的一处真实失配**：`aa207c8` 给 `list-store.mjs` 加了 6 行注释（`LIMITS.items` 的依据），但没有重跑 build，于是提交的 `worker.js`（16 024 B / `5387A4B6…`）和 `lists-bundle.js`（32 596 B / `1171B496…`）落后于源码。差异经 `git diff` 逐行核对**恰好是那 6 行注释**（两个文件各 +6 行、0 删除），属于**零行为差异**。重建前后各跑一次 `npm run test:all`，两次都是 **141 tests / 128 pass / 0 fail / 13 skip**（重建前 156 321.3 ms，重建后 155 515.6 ms，合并集成分支后再跑 164 208.1 ms）——项数与 pass/fail 一致，重建没有改变任何测试结果，这才是「零行为差异」的实证，而不是只看 diff 就宣布它无害。三次耗时差 8 s 说明毫秒只能当量级看。
 
 ## 复现
 
@@ -236,7 +236,7 @@ $env:MOEKOE_TEST_ELECTRON = '<复制运行时目录>\MoeKoe Music.exe'
 # 改了 test/mv3-electron.cjs 之后必须逐字节复制到副本入口
 Copy-Item -LiteralPath 'test\mv3-electron.cjs' -Destination '<复制运行时目录>\resources\app\index.cjs' -Force
 npm test                                              # 纯 Node 子集，82 项，约 0.9 s
-npm run test:all                                      # 全份，141 项（128 pass / 13 skip），约 156 s
+npm run test:all                                      # 全份，141 项（128 pass / 13 skip），约 155–165 s
 node --test --test-name-pattern='the first enable files the host queue' test/mv3-session.test.mjs
 node --test --test-name-pattern='browsing a list never starts|each account keeps its own|a signed-out enable|writable write needs' test/mv3-session.test.mjs
 ```
