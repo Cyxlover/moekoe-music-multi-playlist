@@ -163,6 +163,20 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 结论：**三条「具体代次数字」的端到端断言被删掉**（它们锚在 `generation === 1` 这种脆弱常量上），代次性质改为在 Worker 层用更直接的方式断言并新增了一条「同账号重复 open 不推进代次」的测试；一条「面板追加歌曲」的断言随该行为一起消失。没有把任何「必须成立」降级成「允许不成立」的现象——新增的空列表提示、浏览不起播、点歌真起播、账号隔离、保存失败可见都是原来没有或更弱的断言。
 
+## 守卫的变异验证
+
+「测试能挡住破坏」不能靠读代码断言，只能靠把守卫删掉看测试会不会红。下面三个变异都是我本地重做的（纯 Node，不需要 Electron）：每次从 `mv3-writable/worker.js` 删掉一整行守卫，跑 `node --test` 的八个纯 Node 测试文件，记录失败的测试名，然后把文件恢复。
+
+| 删除的守卫 | 行 | 结果 | 失败的测试名 |
+| --- | --- | --- | --- |
+| 代次校验 `if (root.active.generation !== message.generation) …` | `worker.js:288` | exit 1，77 pass / **3 fail** | `a save with a stale generation is refused and changes nothing`、`a new account id starts a fresh generation and does not inherit the old lists`、`a save the worker refuses is shown on the panel instead of disappearing` |
+| 扩展身份校验 `if (!sender \|\| sender.id !== chrome.runtime.id) return false;` | `worker.js:301` | exit 1，79 pass / **1 fail** | `a sender that is not this extension is ignored` |
+| 账号切换校验 `if (root.active.accountId !== message.accountId) …` | `worker.js:287` | exit 1，79 pass / **1 fail** | `a save for another account is refused` |
+
+基线（不改任何东西）同一命令是 80 pass / 0 fail。三次都恢复原文后校验 `git status` 干净，且文件与 `git cat-file -p HEAD:prototypes/version-adapter/mv3-writable/worker.js` 逐字节相同（16 024 B）。
+
+读法：这三条守卫各自至少有一条测试**直接**钉住（删掉就红），没有一条是靠别的测试「顺带」覆盖。代次那条红三处，是因为它的语义同时被 Worker 单元测试、会话测试和面板测试各观察了一遍。
+
 ## 复现
 
 ```powershell
