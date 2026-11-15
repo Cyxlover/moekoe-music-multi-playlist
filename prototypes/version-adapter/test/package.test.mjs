@@ -8,13 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {
-  buildZip,
-  createPackage,
-  PACKAGE_DIR_NAME,
-  PACKAGE_ENTRIES,
-} from '../build-package.mjs';
-import { EXPECTED, verifyPackage } from '../verify-package.mjs';
+import { buildZip, createPackage } from '../build-package.mjs';
+import { EXPECTED, PACKAGE_DIR_NAME, PACKAGE_ENTRIES, verifyPackage } from '../verify-package.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const writable = path.join(root, 'mv3-writable');

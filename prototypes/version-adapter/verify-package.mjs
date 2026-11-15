@@ -9,7 +9,19 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { PACKAGE_ENTRIES } from './build-package.mjs';
+
+// 顶层目录名：宿主用它当 extensions/ 下的目录名，并且会执行 replace(/-main$/, '')，
+// 所以不能以 -main 结尾。它与 manifest 的 plugin_id 解耦：plugin_id 是插件身份，目录名只是落盘位置。
+export const PACKAGE_DIR_NAME = 'moekoe-multi-playlist';
+
+// ZIP 里允许出现的文件，正好是运行时需要的五个。构建脚本、桥接模板、测试与文档一律不进包。
+export const PACKAGE_ENTRIES = [
+  'manifest.json',
+  'worker.js',
+  'lists-bundle.js',
+  'isolated.js',
+  'capability-main.js',
+];
 
 /** 票面写死的元数据。校验脚本和测试共用同一份，避免各写各的。 */
 export const EXPECTED = {
@@ -53,6 +65,23 @@ const REMOTE_URL = /https?:\/\//i;
 
 function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let value = i;
+    for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    table[i] = value;
+  }
+  return table;
+})();
+
+/** 打包脚本写头、校验脚本核对头，用的是同一份实现。 */
+export function crc32(buffer) {
+  let crc = -1;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ -1) >>> 0;
 }
 
 /** 从尾巴往前找 EOCD；找不到说明这根本不是 ZIP。 */
@@ -124,7 +153,7 @@ function readZip(buffer, errors) {
       errors.push(`ZIP 结构损坏：${name} 的 CRC/解压校验失败（解出 ${data.length} 字节，声明 ${size} 字节）`);
       continue;
     }
-    if (crc32Of(data) !== crc) {
+    if (crc32(data) !== crc) {
       errors.push(`ZIP 结构损坏：${name} 的 CRC/解压校验失败（CRC 不匹配）`);
       continue;
     }
@@ -134,22 +163,6 @@ function readZip(buffer, errors) {
     errors.push(`ZIP 结构损坏：中央目录声明 ${count} 个条目，实际解出 ${entries.length} 个`);
   }
   return entries;
-}
-
-const CRC_TABLE = (() => {
-  const table = new Int32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let value = i;
-    for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    table[i] = value;
-  }
-  return table;
-})();
-
-function crc32Of(buffer) {
-  let crc = -1;
-  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ -1) >>> 0;
 }
 
 /** 校验一个 ZIP（Buffer 或路径）。返回全部错误，不只报第一条。 */

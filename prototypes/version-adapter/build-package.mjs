@@ -13,21 +13,11 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+// 允许清单与期望元数据以校验脚本为准（它才是「什么叫合格包」的定义），打包脚本负责满足它。
+// 依赖方向只有 build -> verify 一条，避免两个入口互相 import 卡在顶层 await 上。
+import { PACKAGE_DIR_NAME, PACKAGE_ENTRIES, crc32, verifyPackage } from './verify-package.mjs';
 
 const ownDir = path.dirname(fileURLToPath(import.meta.url));
-
-// 顶层目录名：宿主用它当 extensions/ 下的目录名，并且会执行 replace(/-main$/, '')，
-// 所以这里不能以 -main 结尾。它与 manifest 的 plugin_id 解耦：plugin_id 是插件身份，目录名只是落盘位置。
-export const PACKAGE_DIR_NAME = 'moekoe-multi-playlist';
-
-// ZIP 里允许出现的文件，正好是运行时需要的五个。构建脚本、桥接模板、测试与文档一律不进包。
-export const PACKAGE_ENTRIES = [
-  'manifest.json',
-  'worker.js',
-  'lists-bundle.js',
-  'isolated.js',
-  'capability-main.js',
-];
 
 // 固定时间戳：2026-01-01 00:00:00（DOS 时间格式），只为让输出可复现，不代表真实构建时间。
 const DOS_TIME = 0;
@@ -35,22 +25,6 @@ const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 const VERSION_NEEDED = 20;
 const VERSION_MADE_BY = (3 << 8) | 20; // unix + 2.0
 const EXTERNAL_ATTRS = (0o100644 << 16) >>> 0;
-
-const CRC_TABLE = (() => {
-  const table = new Int32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let value = i;
-    for (let bit = 0; bit < 8; bit++) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    table[i] = value;
-  }
-  return table;
-})();
-
-export function crc32(buffer) {
-  let crc = -1;
-  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ -1) >>> 0;
-}
 
 /**
  * 把 [{ name, data }] 打成 ZIP。name 必须已经是「顶层目录/文件名」的完整条目名。
@@ -201,7 +175,6 @@ async function main() {
 
   const pkg = createPackage({ root: ownDir });
   // 自检：构建出来的包必须能过校验，否则不写盘。
-  const { verifyPackage } = await import('./verify-package.mjs');
   const check = verifyPackage(pkg.buffer);
   if (!check.ok) {
     console.error(JSON.stringify({ ok: false, errors: check.errors }, null, 2));
