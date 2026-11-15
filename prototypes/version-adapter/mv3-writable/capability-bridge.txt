@@ -70,13 +70,37 @@ async function perform(action, payload) {
     // 这一首（test/mv3-electron.cjs 的 selectD/start/playRestored 都走它，证据见
     // docs/validation/ordinary-queue-file-fixture.md 的 ordinary-select-start / ordinary-restore）。
     // 云盘用 `addCloudMusicToQueue(hash, name, author, timelen, album)`，见同文件的 startCloud。
+    // 本地用 `addLocalMusicToQueue(song)`，宿主自己按 hash 找到文件（见 docs/validation/ticket-5-*.md）。
     const chosen = entry(payload);
     if (!chosen) return { ok: false, error: 'unsupported payload' };
-    if (chosen.source === 'online') await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture');
-    else if (chosen.source === 'cloud') await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, 'fixture', 0, '');
-    // 本地歌靠 File 播放（addLocalMusicToQueue 需要 File 对象），而插件只存可重建的描述、不存文件，
-    // 所以这里明确拒绝，而不是假装开始播放（规格 11 与 16）。
-    else return { ok: false, error: '本地歌曲需要文件，插件不持有文件：无法从这里开始播放' };
+    if (chosen.source === 'online') { await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture'); return { ok: true, ...summary(host) }; }
+    if (chosen.source === 'local') {
+      // 先判定再调用：宿主的本地分支解析不出文件时会先 pause、把曲名改成「获取本地音乐失败」
+      // 再在 3 秒后自动切下一首（源码核对见本票证据文档）。那条路径会毁掉用户正在听的东西，
+      // 所以没拿到合法文件就不许碰宿主。
+      const fact = await localSourceFact(chosen.hash, host.rawQueue());
+      const decision = localPlayGuard(fact);
+      if (!decision.play) return { ok: false, kind: decision.kind, error: decision.error };
+      // 交回宿主的只有它自己已经有的东西：内存里的活条目（含它的 File），或者刚验过权限的句柄。
+      // 插件不新建文件、不造 URL、不序列化任何句柄。
+      const target = fact.state === 'file'
+        ? { ...fact.live, isLocal: true, hash: chosen.hash }
+        : { isLocal: true, hash: chosen.hash, name: chosen.name, handle: fact.handle };
+      const outcome = await host.player.addLocalMusicToQueue(target);
+      if (outcome && outcome.error === true) return { ok: false, kind: 'host-failed', error: LOCAL_FAILURES['host-failed'] };
+      // 只认可观察结果：宿主真的切到这首歌，而且来源确实是本地（不许落到在线版本上）。
+      const landed = current(host);
+      if (!landed || landed.source !== 'local' || landed.hash !== chosen.hash) return { ok: false, kind: 'not-started', error: LOCAL_FAILURES['not-started'] };
+      return { ok: true, ...summary(host) };
+    }
+    // 云盘：解析是异步的，而宿主没有给云盘分支做 stale 守卫（在线分支有自增序号守卫）。
+    // 所以把发起时的账号代次与返回后的代次比一次，代次变了就如实报告作废，不当成成功。
+    const before = host.account();
+    await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, '', 0, '');
+    const after = host.account();
+    if (!isSameAccount(before, after)) return { ok: false, kind: 'stale-account', error: CLOUD_FAILURES['stale-account'] };
+    const cloud = current(host);
+    if (!cloud || cloud.source !== 'cloud' || cloud.hash !== chosen.hash) return { ok: false, kind: 'not-started', error: CLOUD_FAILURES['not-started'] };
     return { ok: true, ...summary(host) };
   } catch (error) {
     return { ok: false, error: String(error && error.message || error) };

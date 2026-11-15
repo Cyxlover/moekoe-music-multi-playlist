@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu', 'lists-sources', 'lists-cloud-account'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -150,7 +150,31 @@ app.whenReady().then(async () => {
         playing: () => m.unref(host.player.playing) === true,
         queue: () => host.rawQueue().map(song => song.hash || song.cacheKey || song.fileid || ''),
         play: hash => host.player.addSongToQueue(hash, hash, '', 'fixture'),
-        switchAccount: userid => host.auth.setData({ UserInfo: { userid, nickname: 'synthetic ' + userid } })
+        switchAccount: userid => host.auth.setData({ UserInfo: { userid, nickname: 'synthetic ' + userid } }),
+        account: () => host.account(),
+        setQueue: items => host.queue.setQueue(items),
+        // 混合队列：三种来源一次摆进真实宿主队列。本地条目的 File 是夹具合成载荷（页面自己
+        // 取 fixture 音频字节再造），不是真实文件系统授权。
+        setMixedQueue: async () => {
+          const data = await bytes('/fixture-tone.wav?track=A');
+          host.queue.setQueue([
+            { id: 'q1', hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
+            { id: 'q2', hash: 'local_FIXTURE', name: '本地条目', author: 'fixture', isLocal: true, timeLength: 1200, file: new File([data], 'fixture.wav', { type: 'audio/wav' }) },
+            { id: 'q3', hash: 'CLOUD_X', name: '云盘 X', author: 'fixture', isCloud: true, timeLength: 1200 },
+            { id: 'q4', hash: 'A', name: '云盘 A', author: 'fixture', isCloud: true, timeLength: 1200 }
+          ]);
+          return host.rawQueue().length;
+        },
+        identity: () => { const song = m.unref(host.player.currentSong); return song ? { hash: song.hash || '', source: song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online' } : null; },
+        // 权限失效的本地条目：句柄还在，但读权限不是 granted。句柄是**合成载荷**（夹具自己造的对象），
+        // 真实文件系统权限仍属未验证能力；这里证明的是插件在发宿主调用前的预检会挡住它。
+        setDeniedLocal: () => {
+          const queue = host.rawQueue();
+          host.queue.setQueue([...queue, { id: 'q5', hash: 'LOCAL_DENIED', name: '本地无权限', author: 'fixture', isLocal: true, timeLength: 1200, handle: { getFile: async () => null, queryPermission: async () => 'prompt' } }]);
+          return host.rawQueue().length;
+        },
+        // 真实媒体元素的播放位置：用来观察「从这一首的开头开始」，而不是拿包装函数返回值当成功。
+        timeProbe: () => (window.__prototypeSandbox.mediaElements || []).map(element => ({ time: Math.round(element.currentTime * 100) / 100, duration: Math.round((element.duration || 0) * 10) / 10, paused: element.paused }))
       };
       return true;
     })()`);
@@ -395,6 +419,105 @@ app.whenReady().then(async () => {
       win.destroy(); app.quit(); return;
     }
     const ready = await waitFor(panelReady);
+    if (scenarioName === 'lists-cloud-account') {
+      // 云盘异步解析绑定账号代次：解析请求在途时切换账号，旧账号的结果回来了。
+      // 观察两件事：(1) 能力层必须报 stale-account 且不把这一条当成新账号的播放成功；
+      // (2) 宿主自己那笔在途请求会不会开播 —— 这一条是宿主行为，如实记录，不当成插件保证。
+      const seeded = await run('window.__listsProbe.setMixedQueue()');
+      const currentBefore = await run('window.__listsProbe.identity()');
+      const playingBefore = await run('window.__listsProbe.playing()');
+      const startedBefore = started.length;
+      const queueBefore = await run('window.__listsProbe.queue()');
+      await run("window.__prototypeSandbox.holdCloudHash = 'CLOUD_X'; true");
+      await run(`window.__staleCloudPlay = ${call('play', { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' })}; true`);
+      await waitFor(() => run('window.__prototypeSandbox.cloudRequestHeld === true'));
+      const switched = await run('window.__listsProbe.switchAccount(900000002)');
+      await waitFor(() => run("JSON.parse(localStorage.getItem('MoeData')).UserInfo?.userid === 900000002"));
+      await run('window.__prototypeSandbox.releaseHeldCloud(); true');
+      const stale = await run('window.__staleCloudPlay');
+      await delay(900);
+      const startedAfter = (await startedHashes()).slice(startedBefore);
+      const currentAfter = await run('window.__listsProbe.identity()');
+      const playingAfter = await run('window.__listsProbe.playing()');
+      const queueAfter = await run('window.__listsProbe.queue()');
+      const accountAfter = await run('window.__listsProbe.account()');
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+        lists: {
+          scenario: scenarioName,
+          ready: ready.accountId,
+          cloudAccount: { seeded, switched, stale, currentBefore, playingBefore, currentAfter, playingAfter, queueBefore, queueAfter, started: startedAfter, accountAfter }
+        },
+        blockedRequests,
+        runtime: { electron: process.versions.electron, appPath: app.getAppPath(), userData: app.getPath('userData'), loadedName: loaded.name }
+      }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
+    if (scenarioName === 'lists-sources') {
+      // 三类来源同处一个**真实宿主队列**：在线 A、带真 File 的本地条目、云盘 CLOUD_X，
+      // 外加一条与在线 A 同 hash 的云盘 A（用来证明云盘点播不会落到在线版本上）。
+      // 本地条目里的 File 是**合成载荷**：夹具页面用 XHR 取本地 fixture 音频的字节再造 File，
+      // 这不是真实文件系统授权，真实本地文件访问仍属未验证能力（见证据文档的移交项）。
+      const seeded = await run('window.__listsProbe.setMixedQueue()');
+      // 1) 本地条目没有文件也没有句柄记录（等同重装/授权丢失后的形状）：必须一个宿主调用都不发。
+      const queueBeforeMissing = await run('window.__listsProbe.queue()');
+      const startedBeforeMissing = started.length;
+      const currentBeforeMissing = await run('window.__listsProbe.identity()');
+      const playingBeforeMissing = await run('window.__listsProbe.playing()');
+      const missing = await run(call('play', { source: 'local', id: 'LOCAL_MISSING', hash: 'LOCAL_MISSING', name: '本地失踪' }));
+      await delay(600);
+      const startedAfterMissing = started.length;
+      const currentAfterMissing = await run('window.__listsProbe.identity()');
+      const playingAfterMissing = await run('window.__listsProbe.playing()');
+      const queueAfterMissing = await run('window.__listsProbe.queue()');
+      // 2) 本地条目有活 File：走宿主的本地路径从头发声，当前曲来源是 local。
+      const startedBeforeLocal = started.length;
+      const local = await run(call('play', { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' }));
+      await waitFor(() => started.length > startedBeforeLocal);
+      const startedLocal = (await startedHashes()).slice(startedBeforeLocal);
+      const currentAfterLocal = await run('window.__listsProbe.identity()');
+      const probeLocal = await run('window.__listsProbe.timeProbe()');
+      // 3) 云盘条目与在线条目同 hash：宿主的云盘入口按 hash 解析，当前曲必须是云盘来源。
+      const startedBeforeSameHash = started.length;
+      const sameHash = await run(call('play', { source: 'cloud', id: 'A', hash: 'A', name: '云盘 A' }));
+      await waitFor(() => started.length > startedBeforeSameHash);
+      const startedSameHash = (await startedHashes()).slice(startedBeforeSameHash);
+      const currentAfterSameHash = await run('window.__listsProbe.identity()');
+      // 4) 普通云盘条目：真实云盘解析端点（/user/cloud/url）→ 真的起播。
+      const startedBeforeCloud = started.length;
+      const cloud = await run(call('play', { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' }));
+      await waitFor(() => started.length > startedBeforeCloud);
+      const startedCloud = (await startedHashes()).slice(startedBeforeCloud);
+      const currentAfterCloud = await run('window.__listsProbe.identity()');
+      const queueAfterAll = await run('window.__listsProbe.queue()');
+      // 5) 句柄还在但读权限不是 granted：预检拒绝，不发宿主调用，条目留在队列里。
+      const deniedSeeded = await run('window.__listsProbe.setDeniedLocal()');
+      const deniedQueueBefore = await run('window.__listsProbe.queue()');
+      const deniedStartedBefore = started.length;
+      const deniedCurrentBefore = await run('window.__listsProbe.identity()');
+      const denied = await run(call('play', { source: 'local', id: 'LOCAL_DENIED', hash: 'LOCAL_DENIED', name: '本地无权限' }));
+      await delay(600);
+      const deniedStartedAfter = started.length;
+      const deniedCurrentAfter = await run('window.__listsProbe.identity()');
+      const deniedQueueAfter = await run('window.__listsProbe.queue()');
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+        lists: {
+          scenario: scenarioName,
+          ready: ready.accountId,
+          sources: {
+            seeded,
+            missing: { result: missing, startedBefore: startedBeforeMissing, startedAfter: startedAfterMissing, currentBefore: currentBeforeMissing, currentAfter: currentAfterMissing, playingBefore: playingBeforeMissing, playingAfter: playingAfterMissing, queueBefore: queueBeforeMissing, queueAfter: queueAfterMissing },
+            local: { result: local, started: startedLocal, currentAfter: currentAfterLocal, probe: probeLocal },
+            sameHash: { result: sameHash, started: startedSameHash, currentAfter: currentAfterSameHash },
+            cloud: { result: cloud, started: startedCloud, currentAfter: currentAfterCloud },
+            denied: { seeded: deniedSeeded, result: denied, startedBefore: deniedStartedBefore, startedAfter: deniedStartedAfter, currentBefore: deniedCurrentBefore, currentAfter: deniedCurrentAfter, queueBefore: deniedQueueBefore, queueAfter: deniedQueueAfter },
+            queueAfterAll
+          }
+        },
+        blockedRequests,
+        runtime: { electron: process.versions.electron, appPath: app.getAppPath(), userData: app.getPath('userData'), loadedName: loaded.name }
+      }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
     // 首次导入就发生在面板打开时：先把这一刻的播放状态拍下来，后面每一步都跟它比。
     const startedAfterOpen = started.length;
     const currentAfterOpen = await run('window.__listsProbe.current()');

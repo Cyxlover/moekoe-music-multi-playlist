@@ -70,12 +70,14 @@
 
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
   // 交出去的是持久化描述本身（不猜来源、不带 File），能力层按 source 决定走哪个宿主入口。
+  // 失败原因（本地文件没了、权限失效、账号已切换……）原样带回来给用户看，不吞成一句「失败」。
   const perform = async effect => {
     if (!effect) return null;
     if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
     const item = effect.item;
     const played = await capability('play', { source: item.source, id: item.id, hash: item.hash, name: item.name });
-    return played.ok === true ? { kind: 'play', hash: item.hash } : { kind: 'failed', error: played.error };
+    if (played.ok === true) return { kind: 'play', hash: item.hash };
+    return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
   };
 
   // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。
@@ -143,8 +145,13 @@
       }
       return row;
     }));
-    // 保存失败必须让用户看见，而不是静默丢掉一次写入。
-    hint.textContent = view.save ? '保存失败：' + view.save : (view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首' : '');
+    // 保存失败与播放失败都必须让用户看见理由，而不是静默丢掉一次写入或一次点击。
+    // 失败时条目照旧留在列表里（本层从不在失败路径删条目），用户可以从头再来。
+    const failed = view.effect && view.effect.kind === 'failed';
+    hint.textContent = failed ? '播放失败：' + view.effect.error
+      : view.save ? '保存失败：' + view.save
+        : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
+          : '';
   };
 
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
@@ -156,6 +163,12 @@
         const result = await next();
         if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
         view = { ...result, effect: await perform(result.effect) };
+        // 记录只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）都不改记录，
+        // 这样“旧账号迟到的云盘结果”既不会写进新账号，也不会顶掉用户原本的记录（验收 3/5/7）。
+        if (view.effect && view.effect.kind === 'play' && result.effect && typeof result.effect.token === 'string') {
+          const committed = await ui.commitPlayEffect(result.effect.token);
+          if (committed && committed.ok === true && Array.isArray(committed.lists)) view = { ...view, lists: committed.lists };
+        }
         paint();
         box.dataset.view = JSON.stringify({
           accountId: view.accountId, current: view.current, browsing: view.browsing,

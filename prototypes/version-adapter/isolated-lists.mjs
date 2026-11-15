@@ -116,13 +116,14 @@ export function createLists({ capability, worker }) {
     },
     // 点某首歌：该列表成为当前列表，并把这首歌交回调用方去从头播放。
     // 本层不调用宿主播放方法，所以“返回了歌曲对象”与“真的开播”不会混为一谈（规格 16）。
+    // 记录不在这里写：先取播放令牌，等宿主真的开播后由 commitPlayEffect 落记录（规格 5/7/12）。
     async choose(index, item) {
       try {
         const snapshot = await sync();
         const chosen = session.selectSong(index, item, session.lease());
-        session.note(index, chosen.item, session.lease());
+        const started = session.beginPlay(index, session.lease(), chosen.item);
         await session.settled();
-        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item, token: started.token } };
       } catch (error) { return failed(error); }
     },
     // 从上次歌曲播放：记录曲 → 第一首 → 空列表只提示。
@@ -132,9 +133,20 @@ export function createLists({ capability, worker }) {
         const plan = session.restore(index);
         if (plan.kind === 'empty') return { ...view(snapshot), effect: { kind: 'hint', hint: plan.hint } };
         session.activate(index, session.lease());
-        session.note(index, plan.item, session.lease());
+        const started = session.beginPlay(index, session.lease(), plan.item);
         await session.settled();
-        return { ...view(snapshot), effect: { kind: 'play', item: plan.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: plan.item, token: started.token } };
+      } catch (error) { return failed(error); }
+    },
+    // 宿主真的开播之后才落记录；令牌过期（账号换了、列表被清空）就一个字段都不写。
+    // 先取一次快照：账号若在播放期间换了，attach 会推进代次，旧代次的令牌随即失效，
+    // 于是旧账号的结果不可能写进新账号的列表，也不会改写旧账号的记录。
+    async commitPlayEffect(token) {
+      try {
+        const snapshot = await attach();
+        session.commitPlay(token, session.lease());
+        await session.settled();
+        return { ok: true, lists: view(snapshot).lists };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {

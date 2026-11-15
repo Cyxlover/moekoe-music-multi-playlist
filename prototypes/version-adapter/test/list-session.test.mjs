@@ -267,7 +267,9 @@ test('a stored entry never carries a file, a handle or a temporary audio address
   const worker = await workerStore();
   const host = hostStub({
     queue: [
-      { hash: 'LOCAL_A', cacheKey: 'folder/a.mp3', name: 'local A', isLocal: true, file: { name: 'a.mp3' }, url: 'blob:http://127.0.0.1/temporary' },
+      // 队列条目的真实形状：本地带 file/handle、云盘带临时 url 与 path。身份只取 hash
+      // （本地 hash 同时是宿主 IndexedDB 里 `localSong:<hash>` 的键，见本票证据文档的源码核对）。
+      { hash: 'LOCAL_A', cacheKey: 'folder/a.mp3', name: 'local A', isLocal: true, file: { name: 'a.mp3' }, handle: { name: 'handle' }, url: 'blob:http://127.0.0.1/temporary' },
       { hash: 'CLOUD_B', fileid: 'cloud-b', name: 'cloud B', isCloud: true, path: 'C:/music/b.flac' }
     ]
   });
@@ -276,8 +278,8 @@ test('a stored entry never carries a file, a handle or a temporary audio address
   await lists.settled();
   const stored = worker.stored().accounts['900000001'].lists[0].items;
   assert.deepEqual(stored, [
-    { source: 'local', id: 'folder/a.mp3', hash: 'LOCAL_A', name: 'local A' },
-    { source: 'cloud', id: 'cloud-b', hash: 'CLOUD_B', name: 'cloud B' }
+    { source: 'local', id: 'LOCAL_A', hash: 'LOCAL_A', name: 'local A' },
+    { source: 'cloud', id: 'CLOUD_B', hash: 'CLOUD_B', name: 'cloud B' }
   ]);
   for (const item of stored) assert.deepEqual(Object.keys(item).sort(), ['hash', 'id', 'name', 'source']);
   assert.equal(JSON.stringify(worker.stored()).includes('blob:'), false);

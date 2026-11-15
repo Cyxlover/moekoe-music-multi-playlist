@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLists } from '../isolated-lists.mjs';
+import { describeSong } from '../adapter.mjs';
 import { accountFor, emptyRoot } from '../list-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -27,7 +28,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
@@ -68,15 +69,18 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   });
 
   // MAIN 能力层只回答 snapshot/play/pause，并把真实播放记录下来。
-  // `current` 与真实能力层一样是 describeSong 出的来源描述（source/id/hash/name），不是宿主原对象。
-  const described = song => song ? { source: 'online', id: song.hash, hash: song.hash, name: song.name } : null;
+  // `current` 与真实能力层一样是 describeSong 出的来源描述（source/id/hash/name），不是宿主原对象；
+  // 来源判定直接用被测代码本身，桩里不另写一份，否则本地/云盘的来源就测不出来了。
+  const described = song => !song ? null : song.source ? { ...song } : describeSong(song);
   const answer = () => {
     while (requests.length) {
       const { message } = requests.shift();
       const result = message.action === 'snapshot'
         ? { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: Boolean(now) }
         : message.action === 'play'
-          ? (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: true })
+          ? (failPlay
+            ? { ok: false, ...failPlay }
+            : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: true }))
           : message.action === 'pause'
             ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: null, playing: false })
             : { ok: false, error: 'unsupported action' };
@@ -89,6 +93,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
 }
 
 const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
+const local = (hash, name = hash) => ({ source: 'local', id: hash, hash, name });
+const cloud = (hash, name = hash) => ({ source: 'cloud', id: hash, hash, name });
 const view = box => { try { return JSON.parse(box.dataset.view); } catch { return null; } };
 
 test('the panel lists five lists and shows the imported queue of the browsed one', async () => {
@@ -233,4 +239,64 @@ test('clearing another list leaves the current music untouched', async () => {
   assert.equal(ui.doc().accounts['900000001'].records[0].id, 'A');
   assert.deepEqual(ui.pauses, [], '清空其他列表不影响当前音乐');
   assert.equal(view(ui.box).playing, true);
+});
+
+// ---- 本票（#5）：队列里的本地与云盘条目 ----
+
+test('a local entry is played through the local source, never through the online one', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(local('LOCAL_A', '本地 A'));
+  account.records[1] = local('LOCAL_A', '本地 A');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  await named(songRows(ui.box)[0], '• 本地 A', 'button')[0].click(); await ui.flush();
+  // 交给能力层的是来源描述，source 必须是 local：能力层据此选宿主入口，不靠歌名猜。
+  assert.deepEqual(ui.plays, [{ source: 'local', id: 'LOCAL_A', hash: 'LOCAL_A', name: '本地 A' }]);
+  assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'LOCAL_A' });
+  assert.equal(view(ui.box).current, 1, '点歌才把该列表设为当前列表');
+});
+
+test('a cloud entry is played through the cloud source and stays distinct from the same online hash', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(cloud('X', 'X 云盘'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  // 宿主队列里同 hash 的在线歌还在，点云盘条目也不许落到在线来源上。
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'X', name: 'X online' }], current: { hash: 'X', name: 'X online' } } });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  await named(songRows(ui.box)[0], '• X 云盘', 'button')[0].click(); await ui.flush();
+  assert.deepEqual(ui.plays, [{ source: 'cloud', id: 'X', hash: 'X', name: 'X 云盘' }]);
+  assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'X' });
+});
+
+test('a local entry whose file is gone keeps its place and the panel says why it did not play', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(local('LOCAL_MISSING', '丢了的本地歌'), online('B', 'B'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    // 能力层真的这么回：预检没过就不会碰宿主（见 capability-bridge.txt 的 local 分支）。
+    failPlay: { kind: 'no-record', error: '本地文件记录已不存在：宿主找不到这首歌的文件，请从本地音乐重新加入队列' }
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  await named(songRows(ui.box)[0], '• 丢了的本地歌', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.equal(painted.effect.kind, 'failed');
+  assert.equal(painted.effect.error.includes('本地文件记录已不存在'), true, '失败原因要原样带给用户');
+  assert.equal(painted.hint.startsWith('播放失败：'), true, '面板要把原因显示出来');
+  assert.deepEqual(ui.plays, [], '预检没过就一个宿主调用都不发');
+  // 条目必须原地保留，不能因为播放失败被删掉。
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[1].items.map(item => item.id), ['LOCAL_MISSING', 'B']);
+  assert.equal(view(ui.box).playing, true, '当前音乐没有被这次失败打断（桩里没收到 pause）');
+  assert.deepEqual(ui.pauses, []);
 });

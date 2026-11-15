@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'lists-sources', 'lists-cloud-account', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -228,6 +228,72 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.blockedRequests, 0);
       return;
     }
+    if (scenario === 'lists-cloud-account') {
+      const observed = result.lists.cloudAccount;
+      const detail = JSON.stringify(observed);
+      assert.equal(observed.seeded, 4, detail);
+      // 账号在云盘解析在途时切换：能力层必须判定这笔结果是旧账号的，不改说成播放成功。
+      assert.equal(observed.stale.ok, false, detail);
+      assert.equal(observed.stale.kind, 'stale-account', detail);
+      assert.match(observed.stale.error, /账号已切换/);
+      // 新账号是活动账号，队列本身没被改写（旧结果既不写入也不篡改队列）。
+      assert.equal(observed.accountAfter.id, '900000002', detail);
+      assert.deepEqual(observed.queueAfter, observed.queueBefore, detail);
+      assert.equal(observed.queueAfter.length, 4, detail);
+      // 宿主自己那笔在途解析在账号切换后仍然开播了：这是宿主行为（#2 的 ordinary-account-stale
+      // 已记录同一事实），插件不能取消它，也不把它当成自己的播放保证 —— 如实断言，供证据文档引用。
+      assert.equal(observed.started.length, 1, detail);
+      assert.deepEqual(observed.currentAfter, { hash: 'CLOUD_X', source: 'cloud' }, detail);
+      assert.equal(observed.playingAfter, true, detail);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
+    if (scenario === 'lists-sources') {
+      const observed = result.lists.sources;
+      const queues = JSON.stringify(observed);
+      // 队列是真实的：四行都在，同 hash 的在线 A 与云盘 A 也共存（宿主自己允许，插件只按来源区分）。
+      assert.equal(observed.seeded, 4, queues);
+      // 本地条目没有文件、也没有句柄记录：一个宿主调用都不许发。宿主的本地失败路径会先 pause、
+      // 把曲名改成「获取本地音乐失败」再在 3 秒后自动切下一首，所以这里断言的是「宿主毫无动静」。
+      assert.equal(observed.missing.result.ok, false, queues);
+      assert.equal(observed.missing.result.kind, 'no-record', queues);
+      assert.match(observed.missing.result.error, /本地文件记录已不存在/);
+      assert.equal(observed.missing.startedAfter, observed.missing.startedBefore, queues);
+      assert.deepEqual(observed.missing.currentAfter, observed.missing.currentBefore, queues);
+      assert.equal(observed.missing.playingAfter, observed.missing.playingBefore, queues);
+      // 条目没有被删、也没有被改写：队列原样留着四行。
+      assert.deepEqual(observed.missing.queueAfter, observed.missing.queueBefore, queues);
+      assert.equal(observed.missing.queueAfter.length, 4, queues);
+      // 本地条目带活文件：走宿主本地路径真的起播，当前曲来源是 local。
+      assert.equal(observed.local.result.ok, true, queues);
+      assert.deepEqual(observed.local.currentAfter, { hash: 'local_FIXTURE', source: 'local' }, queues);
+      assert.equal(observed.local.started.length, 1, queues);
+      // 从这一首的开头开始：真实媒体元素的位置在开头附近（宿主 addLocalMusicToQueue 会把
+      // player_progress 写 0，见源码核对），而不是接着上一首的位置。
+      assert.ok(observed.local.probe.length >= 1, queues);
+      assert.ok(observed.local.probe[0].time < 0.6, 'local playback did not start from the beginning: ' + queues);
+      assert.equal(observed.local.probe[0].duration, 1.2, queues);
+      // 云盘条目与在线条目同 hash：走云盘解析路径，当前曲来源必须是 cloud（不误播在线版本）。
+      assert.equal(observed.sameHash.result.ok, true, queues);
+      assert.deepEqual(observed.sameHash.currentAfter, { hash: 'A', source: 'cloud' }, queues);
+      assert.equal(observed.sameHash.started.length, 1, queues);
+      // 普通云盘条目：真实云盘解析端点起播。
+      assert.equal(observed.cloud.result.ok, true, queues);
+      assert.deepEqual(observed.cloud.currentAfter, { hash: 'CLOUD_X', source: 'cloud' }, queues);
+      assert.equal(observed.cloud.started.length, 1, queues);
+      // 句柄在、读权限不是 granted：预检回 no-permission 并说明原因，一个宿主调用都不发，
+      // 条目原样留在队列里（不移除、不改写、不复制）。
+      assert.equal(observed.denied.seeded, 5, queues);
+      assert.equal(observed.denied.result.ok, false, queues);
+      assert.equal(observed.denied.result.kind, 'no-permission', queues);
+      assert.match(observed.denied.result.error, /权限/);
+      assert.equal(observed.denied.startedAfter, observed.denied.startedBefore, queues);
+      assert.deepEqual(observed.denied.currentAfter, observed.denied.currentBefore, queues);
+      assert.deepEqual(observed.denied.queueAfter, observed.denied.queueBefore, queues);
+      assert.equal(observed.denied.queueAfter.length, 5, queues);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
     if (writable) {
       const observed = result.lists;
       assert.equal(observed.ready.accountId, '900000001');
@@ -392,8 +458,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
     }
     if (scenario === 'ordinary-append') {
-      assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a']);
-      assert.deepEqual(result.ordinary.after, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a', 'online:FIXTURE_ADDED']);
+      // Identity follows the host hash for every source: the queue entry the host really keeps carries
+      // `hash` and nothing else stable, and `localSong:<hash>` is the key of the host file-handle record.
+      // The fixture also carries cacheKey/fileid, which belong to the local/cloud page objects, not to queue entries.
+      assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:PROTO_LOCAL_A', 'cloud:PROTO_CLOUD_A']);
+      assert.deepEqual(result.ordinary.after, ['online:PROTO_ONLINE_A', 'local:PROTO_LOCAL_A', 'cloud:PROTO_CLOUD_A', 'online:FIXTURE_ADDED']);
       assert.equal(result.ordinary.accountBefore, '900000001');
       assert.equal(result.ordinary.accountAfter, '900000001');
       assert.equal(result.ordinary.playingBefore, false);
@@ -775,4 +844,6 @@ test('browsing a list never starts a song while clicking a song really starts it
 test('each account keeps its own five lists across an account switch and a reload', { timeout: 120000 }, () => sessionTest('lists-account'));
 test('a signed-out enable shows no lists and leaves the host playing, then the first sign-in files the queue once', { timeout: 120000 }, () => sessionTest('lists-signed-out'));
 test('the hosting online menu gets one appended item, five real list names and never leaks a key to the player', { timeout: 150000 }, () => sessionTest('lists-online-menu'));
+test('a queue with local and cloud entries keeps their sources, refuses a missing local file without dropping it, and plays the cloud one', { timeout: 150000 }, () => sessionTest('lists-sources'));
+test('a cloud resolve still in flight when the account switches is rejected as stale and does not repaint the record', { timeout: 150000 }, () => sessionTest('lists-cloud-account'));
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));

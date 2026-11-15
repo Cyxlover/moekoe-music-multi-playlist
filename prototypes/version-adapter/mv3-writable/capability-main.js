@@ -68,9 +68,113 @@ function connectHost(document, proof) {
   };
 }
 
+// ---- 本地 / 云盘来源解析（规格 10：本文件是唯一允许读宿主私有对象与宿主存储的地方） ----
+// 本地条目能不能开播，只取决于两件宿主事实：那条队列里还有没有可以用的文件/句柄，以及
+// `LocalMusicDB / folderHandles` 里 `localSong:<hash>` 这条记录的读权限是否仍然有效。
+// 这与宿主自己的解析顺序一致（源码核对见 docs/validation/ticket-5-local-and-cloud-restore.md）：
+// 宿主 `SongQueue` 的 `rk(song, hash)` 依次试 `song.file` → `song.handle` → IndexedDB 记录里的 handle，
+// 三次都拿不到就返回 `{error:true, shouldPlayNext:true}`，并在返回前已经 pause、把曲名改成
+// 「获取本地音乐失败」、3 秒后自动切下一首。那条路径是破坏性的，所以插件必须在调用前预检。
+const LOCAL_DB = 'LocalMusicDB';
+const LOCAL_STORE = 'folderHandles';
+const LOCAL_KEY = 'localSong:';
+const LOCAL_FAILURES = Object.freeze({
+  'no-record': '本地文件记录已不存在：宿主找不到这首歌的文件，请从本地音乐重新加入队列',
+  'no-permission': '本地文件读取权限已失效：请到宿主的本地音乐页重新授权该文件夹后重试',
+  'host-failed': '宿主没有解析出本地文件，未开始播放',
+  'not-started': '宿主没有切到这一首，未开始播放'
+});
+const CLOUD_FAILURES = Object.freeze({
+  'stale-account': '账号已切换：这次云盘解析结果作废，未记录也未开播',
+  'not-started': '宿主没有切到这一首云盘歌曲，未开始播放'
+});
+
+// 纯策略：只根据事实决定放不放行，不碰宿主，便于用真值表把行为锁死。
+function localPlayGuard(fact) {
+  if (!fact || typeof fact !== 'object') return { play: false, kind: 'no-record', error: LOCAL_FAILURES['no-record'] };
+  if (fact.state === 'file') return { play: true, kind: 'file' };
+  if (fact.state === 'handle' && fact.permission === 'granted') return { play: true, kind: 'handle' };
+  if (fact.state === 'handle') return { play: false, kind: 'no-permission', error: LOCAL_FAILURES['no-permission'] };
+  return { play: false, kind: 'no-record', error: LOCAL_FAILURES['no-record'] };
+}
+
+// 云盘解析是异步的：结果只对发起时的那个账号代次有效。宿主没有为云盘分支做 stale 守卫
+// （在线的 addSongToQueue 有自增序号守卫，云盘/本地没有），所以这层比较必须由插件自己做。
+function isSameAccount(before, after) {
+  if (!before || !after || typeof before !== 'object' || typeof after !== 'object') return false;
+  return before.id === after.id && before.generation === after.generation;
+}
+
+async function permissionOf(handle) {
+  if (!handle || typeof handle.getFile !== 'function') return 'denied';
+  // 没有 queryPermission 的旧实现只能让 getFile 自己判定，这里按放行处理，失败由调用结果说话。
+  if (typeof handle.queryPermission !== 'function') return 'granted';
+  try { return await handle.queryPermission({ mode: 'read' }); } catch { return 'denied'; }
+}
+
+async function openLocalDb() {
+  if (typeof indexedDB === 'undefined') return null;
+  // 只读用途：宿主还没建过这个库时不要顺手替它建一个空库。
+  try {
+    if (typeof indexedDB.databases === 'function') {
+      const names = (await indexedDB.databases()).map(entry => entry && entry.name);
+      if (!names.includes(LOCAL_DB)) return null;
+    }
+  } catch { /* 查不到库清单就照常打开，下面的读取失败自有兜底 */ }
+  return new Promise(resolve => {
+    let request;
+    try { request = indexedDB.open(LOCAL_DB); } catch { resolve(null); return; }
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+}
+
+// 读宿主给本地歌曲存的文件句柄记录。参数与对象仓都来自源码核对，不是猜的。
+async function localHandleRecord(hash) {
+  const db = await openLocalDb();
+  if (!db) return null;
+  try {
+    return await new Promise(resolve => {
+      let request;
+      try { request = db.transaction(LOCAL_STORE, 'readonly').objectStore(LOCAL_STORE).get(LOCAL_KEY + hash); } catch { resolve(null); return; }
+      request.onsuccess = () => { const row = request.result; const found = row && row.handle; resolve(found && typeof found.getFile === 'function' ? found : null); };
+      request.onerror = () => resolve(null);
+    });
+  } catch { return null; } finally { try { db.close(); } catch { /* 关不掉也不影响结论 */ } }
+}
+
+// 汇总成一条可判定的事实。队列里的活对象优先（同一会话里宿主手里就握着 File/句柄），
+// 其次是宿主自己存的句柄记录 —— 两条都不改写、不复制，只读来判定。
+async function localSourceFact(hash, queue = []) {
+  const list = Array.isArray(queue) ? queue : [];
+  const live = list.find(song => song && song.isLocal === true && String(song.hash || '') === hash) || null;
+  const file = live && live.file && typeof live.file === 'object' && typeof live.file.size === 'number' ? live.file : null;
+  if (file) return { state: 'file', live, file };
+  const liveHandle = live && live.handle && typeof live.handle.getFile === 'function' ? live.handle : null;
+  let handle = liveHandle;
+  let permission = liveHandle ? await permissionOf(liveHandle) : null;
+  // 活对象的句柄没权限时，记录里可能存着一个更新的句柄：再读一次记录，拿到了就以记录为准。
+  if (!handle || permission !== 'granted') {
+    const record = await localHandleRecord(hash);
+    if (record && record !== handle) { handle = record; permission = await permissionOf(record); }
+  }
+  if (!handle) return { state: 'none' };
+  return { state: 'handle', live, handle, permission };
+}
+
 function describeSong(song) {
+  if (!song || typeof song !== 'object') throw new Error('缺少可靠来源身份');
+  // 已经是来源描述就直接归一返回：会话里存的条目就是这个形状。
+  // 持久化条目没有 isLocal/isCloud 标记，若再按宿主字段推断，本地条目会被当成在线歌，
+  // 于是「点自己列表里的本地歌」找不到条目、更会走错播放入口。
+  if ((song.source === 'online' || song.source === 'local' || song.source === 'cloud') && song.id) {
+    return { source: song.source, id: String(song.id), hash: song.hash || '', name: song.name || '' };
+  }
   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
-  const identity = source === 'local' ? song.cacheKey || song.hash : source === 'cloud' ? song.fileid || song.kv_id || song.hash : song.hash || song.FileHash;
+  const identity = source === 'local' ? song.hash || song.cacheKey
+    : source === 'cloud' ? song.hash || song.fileid || song.kv_id
+      : song.hash || song.FileHash;
   if (!identity) throw new Error('缺少可靠来源身份');
   return { source, id: String(identity), hash: song.hash || song.FileHash || '', name: song.name || song.OriSongName || '' };
 }
@@ -147,13 +251,37 @@ async function perform(action, payload) {
     // 这一首（test/mv3-electron.cjs 的 selectD/start/playRestored 都走它，证据见
     // docs/validation/ordinary-queue-file-fixture.md 的 ordinary-select-start / ordinary-restore）。
     // 云盘用 `addCloudMusicToQueue(hash, name, author, timelen, album)`，见同文件的 startCloud。
+    // 本地用 `addLocalMusicToQueue(song)`，宿主自己按 hash 找到文件（见 docs/validation/ticket-5-*.md）。
     const chosen = entry(payload);
     if (!chosen) return { ok: false, error: 'unsupported payload' };
-    if (chosen.source === 'online') await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture');
-    else if (chosen.source === 'cloud') await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, 'fixture', 0, '');
-    // 本地歌靠 File 播放（addLocalMusicToQueue 需要 File 对象），而插件只存可重建的描述、不存文件，
-    // 所以这里明确拒绝，而不是假装开始播放（规格 11 与 16）。
-    else return { ok: false, error: '本地歌曲需要文件，插件不持有文件：无法从这里开始播放' };
+    if (chosen.source === 'online') { await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture'); return { ok: true, ...summary(host) }; }
+    if (chosen.source === 'local') {
+      // 先判定再调用：宿主的本地分支解析不出文件时会先 pause、把曲名改成「获取本地音乐失败」
+      // 再在 3 秒后自动切下一首（源码核对见本票证据文档）。那条路径会毁掉用户正在听的东西，
+      // 所以没拿到合法文件就不许碰宿主。
+      const fact = await localSourceFact(chosen.hash, host.rawQueue());
+      const decision = localPlayGuard(fact);
+      if (!decision.play) return { ok: false, kind: decision.kind, error: decision.error };
+      // 交回宿主的只有它自己已经有的东西：内存里的活条目（含它的 File），或者刚验过权限的句柄。
+      // 插件不新建文件、不造 URL、不序列化任何句柄。
+      const target = fact.state === 'file'
+        ? { ...fact.live, isLocal: true, hash: chosen.hash }
+        : { isLocal: true, hash: chosen.hash, name: chosen.name, handle: fact.handle };
+      const outcome = await host.player.addLocalMusicToQueue(target);
+      if (outcome && outcome.error === true) return { ok: false, kind: 'host-failed', error: LOCAL_FAILURES['host-failed'] };
+      // 只认可观察结果：宿主真的切到这首歌，而且来源确实是本地（不许落到在线版本上）。
+      const landed = current(host);
+      if (!landed || landed.source !== 'local' || landed.hash !== chosen.hash) return { ok: false, kind: 'not-started', error: LOCAL_FAILURES['not-started'] };
+      return { ok: true, ...summary(host) };
+    }
+    // 云盘：解析是异步的，而宿主没有给云盘分支做 stale 守卫（在线分支有自增序号守卫）。
+    // 所以把发起时的账号代次与返回后的代次比一次，代次变了就如实报告作废，不当成成功。
+    const before = host.account();
+    await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, '', 0, '');
+    const after = host.account();
+    if (!isSameAccount(before, after)) return { ok: false, kind: 'stale-account', error: CLOUD_FAILURES['stale-account'] };
+    const cloud = current(host);
+    if (!cloud || cloud.source !== 'cloud' || cloud.hash !== chosen.hash) return { ok: false, kind: 'not-started', error: CLOUD_FAILURES['not-started'] };
     return { ok: true, ...summary(host) };
   } catch (error) {
     return { ok: false, error: String(error && error.message || error) };

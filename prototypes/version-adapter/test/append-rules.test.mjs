@@ -139,10 +139,13 @@ test('resolving a conflict with replace keeps the position and moves the record 
   lists.add(0, { hash: 'B' }, lists.lease());
   lists.note(0, { hash: 'A' }, lists.lease());
 
+  // 云盘身份取 hash：#2 的源码核对显示队列里的云盘条目只有 `{id,hash,name,author,img,timeLength,url,isCloud}`
+  // （没有 fileid/kv_id，那两个字段只出现在云盘页列表对象），而宿主播放云盘正是按 hash 走 `/user/cloud/url`。
+  // 所以这里即使给了一个 fileid，身份仍然是 hash —— 见 docs/validation/ticket-5-local-and-cloud-restore.md。
   const outcome = lists.resolve(0, { isCloud: true, fileid: 'cloud-a', hash: 'A' }, lists.lease(), 'replace');
   assert.equal(outcome.status, 'replaced');
-  assert.deepEqual(lists.items(0).map(item => item.source + ':' + item.id), ['cloud:cloud-a', 'online:B']);
-  assert.deepEqual(lists.recordOf(0), { source: 'cloud', id: 'cloud-a', hash: 'A', name: '' }, '记录跟着同一首歌的新身份');
+  assert.deepEqual(lists.items(0).map(item => item.source + ':' + item.id), ['cloud:A', 'online:B']);
+  assert.deepEqual(lists.recordOf(0), { source: 'cloud', id: 'A', hash: 'A', name: '' }, '记录跟着同一首歌的新身份');
 });
 
 test('resolving with keep or cancel leaves the list and the record untouched', () => {

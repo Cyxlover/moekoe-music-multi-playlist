@@ -59,6 +59,11 @@
       state.requests.push(String(route).split('?')[0]);
       if (location.protocol === 'file:' && ['/privilege/lite', '/song/url'].includes(String(route).split('?')[0]) && ['TARGET_D', 'OLD_B'].includes(payload?.params?.hash)) state.fixturePreparedHashes.push(payload.params.hash);
       if (playback && String(route).split('?')[0] === '/user/cloud/url' && ['CLOUD_X', 'A'].includes(payload?.params?.hash)) {
+        // 云盘解析可以被夹具挂住，好在「请求在途」的窗口里切换账号：这是云盘代次绑定的唯一观察方式。
+        if (state.holdCloudHash === payload.params.hash) {
+          state.cloudRequestHeld = true;
+          await new Promise(resolve => { state.releaseHeldCloud = resolve; });
+        }
         return { status: 200, body: { status: 1, data: { url: `${location.origin}/fixture-tone.wav?track=${payload.params.hash}${toneSuffix}` } }, cookie: [], headers: {} };
       }
       if (playback && String(route).split('?')[0] === '/song/url') {

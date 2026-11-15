@@ -259,19 +259,34 @@ function renameList(lists, index, name) {
 }
 
 // 把持久化的来源描述还原成宿主能认的歌对象，只为让隔离内容脚本把它当作 rawQueue 的元素交给会话。
-// 三个分支的字段名与 describeSong 一一对应（local 用 cacheKey、cloud 用 fileid、online 用 hash），
+// 三个分支的字段名与 describeSong 一一对应（local/cloud/online 都以 hash 为身份），
 // 所以 describeSong(hostSong(entry)) 必须还原出同一个 entry；这不是伪造身份，是同一份描述的往返。
+// 本地条目刻意只给 hash：宿主的 `rk()` 会自己到 `localSong:<hash>` 记录里取句柄，
+// 这正是「重启后不靠 File 也能恢复」的宿主原生路径（源码核对见本票证据文档）。
 function hostSong(entry) {
   if (!entry || typeof entry !== 'object') throw new Error('缺少可靠来源身份');
-  if (entry.source === 'local') return { isLocal: true, cacheKey: entry.id, hash: entry.hash, name: entry.name };
-  if (entry.source === 'cloud') return { isCloud: true, fileid: entry.id, hash: entry.hash, name: entry.name };
+  if (entry.source === 'local') return { isLocal: true, hash: entry.hash || entry.id, name: entry.name };
+  if (entry.source === 'cloud') return { isCloud: true, hash: entry.hash || entry.id, name: entry.name };
   return { hash: entry.hash || entry.id, name: entry.name };
 }
 
+// 来源与身份：只认宿主自己的标记与标识，不按歌名合并、不按数组下标当身份、不伪造 hash。
+// 本地身份就是宿主自己的 hash（同样是 IndexedDB 句柄记录的键，见 `KO` 与 `tk` 的源码核对）；
+// 队列里的云盘条目只有 hash（没有 fileid/kv_id，那两个字段只存在于云盘页列表对象），
+// 所以云的 fileid 只作为没有 hash 时的兜底。
 
 function describeSong(song) {
+  if (!song || typeof song !== 'object') throw new Error('缺少可靠来源身份');
+  // 已经是来源描述就直接归一返回：会话里存的条目就是这个形状。
+  // 持久化条目没有 isLocal/isCloud 标记，若再按宿主字段推断，本地条目会被当成在线歌，
+  // 于是「点自己列表里的本地歌」找不到条目、更会走错播放入口。
+  if ((song.source === 'online' || song.source === 'local' || song.source === 'cloud') && song.id) {
+    return { source: song.source, id: String(song.id), hash: song.hash || '', name: song.name || '' };
+  }
   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
-  const identity = source === 'local' ? song.cacheKey || song.hash : source === 'cloud' ? song.fileid || song.kv_id || song.hash : song.hash || song.FileHash;
+  const identity = source === 'local' ? song.hash || song.cacheKey
+    : source === 'cloud' ? song.hash || song.fileid || song.kv_id
+      : song.hash || song.FileHash;
   if (!identity) throw new Error('缺少可靠来源身份');
   return { source, id: String(identity), hash: song.hash || song.FileHash || '', name: song.name || song.OriSongName || '' };
 }
@@ -529,13 +544,22 @@ function accountLists(adapter, options = {}) {
     },
     // 播放意图：插件先取令牌，真正调用宿主前再提交。确认清空或账号切换后令牌作废，
     // 迟到的结果在碰到宿主之前就被拒（规格 17；宿主的 clearQueue 不会撤回已解析的请求）。
-    beginPlay(index, lease) {
-      const { account } = selected();
+    // 带 song 时把这首歌的身份一起记下：只有宿主真的开始播放之后，调用方才用 commitPlay 落记录。
+    // 记录跟身份不跟索引，也不保存秒数（规格 10/12）；播放失败或账号换了，记录就停在原处不动。
+    beginPlay(index, lease, song) {
+      const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
+      let item = null;
+      if (song !== undefined && song !== null) {
+        const wanted = describeSong(song);
+        const at = indexOfItem(doc.lists[index].items, wanted);
+        if (at < 0) throw new Error('记录歌曲不在列表中');
+        item = { ...doc.lists[index].items[at] };
+      }
       const token = `play-${++playToken}`;
-      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index] });
-      return { token, index };
+      intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
+      return { token, index, item };
     },
     commitPlay(token, lease) {
       const { account } = selected();
@@ -543,6 +567,10 @@ function accountLists(adapter, options = {}) {
       const intent = intents.get(token);
       if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
       intents.delete(token);
+      if (intent.item) {
+        selected().doc.records[intent.index] = { ...intent.item };
+        persist(account.id);
+      }
       return true;
     },
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；
@@ -701,13 +729,14 @@ function createLists({ capability, worker }) {
     },
     // 点某首歌：该列表成为当前列表，并把这首歌交回调用方去从头播放。
     // 本层不调用宿主播放方法，所以“返回了歌曲对象”与“真的开播”不会混为一谈（规格 16）。
+    // 记录不在这里写：先取播放令牌，等宿主真的开播后由 commitPlayEffect 落记录（规格 5/7/12）。
     async choose(index, item) {
       try {
         const snapshot = await sync();
         const chosen = session.selectSong(index, item, session.lease());
-        session.note(index, chosen.item, session.lease());
+        const started = session.beginPlay(index, session.lease(), chosen.item);
         await session.settled();
-        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: chosen.item, token: started.token } };
       } catch (error) { return failed(error); }
     },
     // 从上次歌曲播放：记录曲 → 第一首 → 空列表只提示。
@@ -717,9 +746,20 @@ function createLists({ capability, worker }) {
         const plan = session.restore(index);
         if (plan.kind === 'empty') return { ...view(snapshot), effect: { kind: 'hint', hint: plan.hint } };
         session.activate(index, session.lease());
-        session.note(index, plan.item, session.lease());
+        const started = session.beginPlay(index, session.lease(), plan.item);
         await session.settled();
-        return { ...view(snapshot), effect: { kind: 'play', item: plan.item } };
+        return { ...view(snapshot), effect: { kind: 'play', item: plan.item, token: started.token } };
+      } catch (error) { return failed(error); }
+    },
+    // 宿主真的开播之后才落记录；令牌过期（账号换了、列表被清空）就一个字段都不写。
+    // 先取一次快照：账号若在播放期间换了，attach 会推进代次，旧代次的令牌随即失效，
+    // 于是旧账号的结果不可能写进新账号的列表，也不会改写旧账号的记录。
+    async commitPlayEffect(token) {
+      try {
+        const snapshot = await attach();
+        session.commitPlay(token, session.lease());
+        await session.settled();
+        return { ok: true, lists: view(snapshot).lists };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {
