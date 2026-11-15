@@ -79,6 +79,22 @@ test('the first enable imports the whole host queue into list one without touchi
   await lists.close();
 });
 
+test('a signed-out host enables nothing, writes nothing and leaves playback alone', async () => {
+  const worker = await workerStore();
+  const host = hostStub({ queue: songs('A'), id: null });
+  const lists = accountLists(host, { store: worker.port });
+  const ready = await lists.ready();
+
+  // 未登录：列表功能不启用（规格 7），宿主原播放器照常工作。
+  assert.equal(ready.ok, false);
+  assert.equal(ready.kind, 'signed-out');
+  assert.throws(() => lists.items(0), /未登录/);
+  assert.deepEqual(host.calls, [], 'no player method may be called while signed out');
+  await lists.settled();
+  assert.deepEqual(worker.writes, [], 'a signed-out host must not write anything to storage');
+  await lists.close();
+});
+
 test('the import marker is persisted, so a reload never imports the queue a second time', async () => {
   const worker = await workerStore();
   const first = hostStub({ queue: songs('A', 'B') });

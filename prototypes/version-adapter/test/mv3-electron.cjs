@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -61,7 +61,9 @@ app.whenReady().then(async () => {
 
   if (path.resolve(manager.getExtensionsDirectory()) !== path.resolve(profile, 'extensions')) throw new Error('Manager directory escaped isolated profile');
   await manager.loadChromeExtensions();
-  const loaded = manager.getLoadedExtensions().find(item => item.name === (process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-') ? 'MoeKoe writable bridge prototype' : 'MoeKoe isolated diagnostic prototype');
+  // 只装了一个原型扩展；名单按场景选期望名字，用于报告里核对装的是哪一份。
+  const expectedName = ['writable-', 'lists-'].some(prefix => (process.env.MOEKOE_TEST_SCENARIO || '').startsWith(prefix)) ? 'MoeKoe writable bridge prototype' : 'MoeKoe isolated diagnostic prototype';
+  const loaded = manager.getLoadedExtensions().find(item => item.name === expectedName) ?? manager.getLoadedExtensions()[0];
   if (!loaded) throw new Error('Manager did not load the prototype extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
@@ -95,7 +97,8 @@ app.whenReady().then(async () => {
     }) + '\n');
     win.destroy(); app.quit(); return;
   }
-  if ((process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-')) {
+  const scenarioName = process.env.MOEKOE_TEST_SCENARIO || '';
+  if (scenarioName.startsWith('writable-') || scenarioName.startsWith('lists-')) {
     const call = (action, payload) => `new Promise(resolve => {
       const id = crypto.randomUUID();
       const receive = event => { if (event.data?.channel === 'moekoe-capability-response' && event.data.id === id) { window.removeEventListener('message', receive); resolve(event.data.result); } };
@@ -103,13 +106,63 @@ app.whenReady().then(async () => {
       window.postMessage({ channel: 'moekoe-capability-request', id, action: ${JSON.stringify(action)}, payload: ${JSON.stringify(payload)} }, location.origin);
       setTimeout(() => { window.removeEventListener('message', receive); resolve({ ok: false, error: 'page timeout' }); }, 5000);
     })`;
-    const panelReady = () => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-writable]').dataset.ready); } catch { return null; } })()");
+    const panel = "document.querySelector('[data-moekoe-writable]')";
+    const asJson = expression => `(() => { try { return JSON.parse(${expression}); } catch { return null; } })()`;
+    const panelReady = () => run(asJson(`${panel}.dataset.ready`));
+    const panelView = () => run(asJson(`${panel}.dataset.view`));
+    const panelProbe = () => run(asJson(`${panel}.dataset.probe`));
+    const viewWhen = async pick => {
+      try { return await waitFor(async () => { const value = await panelView(); return value && pick(value) ? value : null; }); }
+      catch { throw new Error('panel view never matched; last view ' + JSON.stringify(await panelView()) + ' clicks ' + JSON.stringify(await run('window.__clickLog')) + ' row0 ' + JSON.stringify(await run("(document.querySelectorAll('[data-moekoe-writable] > div')[0].children[0] || {}).textContent")) + ' dropped ' + (await run("document.querySelector('[data-moekoe-writable]').dataset.dropped")) + ' last output ' + (await run(`${panel} && ${panel}.querySelector('output').textContent`))); }
+    };
+    const clickName = index => run(`(() => {
+      const row = document.querySelectorAll('[data-moekoe-writable] > div')[0].children[${index}];
+      const node = [...row.querySelectorAll('button')].find(item => item.textContent.includes('列表'));
+      if (!node) throw new Error('row ${index} has no list name button');
+      node.click(); return true;
+    })()`);
+    const clickRowAction = (index, text) => run(`(() => {
+      const row = document.querySelectorAll('[data-moekoe-writable] > div')[0].children[${index}];
+      const node = [...row.querySelectorAll('button')].find(item => item.textContent.includes(${JSON.stringify(text)}));
+      if (!node) throw new Error('row ${index} has no ' + ${JSON.stringify(text)});
+      node.click(); return true;
+    })()`);
+    const panelSongs = () => run("[...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].map(function (node) { return node.textContent; })");
+    const clickSong = name => run(`(() => {
+      const node = [...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].find(item => item.textContent === ${JSON.stringify('• ' + name)});
+      if (!node) throw new Error('browsed list has no song ' + ${JSON.stringify(name)});
+      node.click(); return true;
+    })()`);
+    // 页面世界自己的读法：与 #2 的 current()/playing() 同一读法（adapter 的 player 字段是 ref，要 unref）。
+    await run(`(async () => {
+      const m = await import('/adapter.mjs');
+      const bytes = url => new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest(); request.open('GET', url); request.responseType = 'arraybuffer';
+        request.onload = () => (request.status === 200 ? resolve(request.response) : reject(new Error('script')));
+        request.onerror = reject; request.send();
+      });
+      const host = m.connectHost(document, await m.verifyBuild(document, bytes));
+      window.__listsProbe = {
+        current: () => (m.unref(host.player.currentSong) || {}).hash || null,
+        playing: () => m.unref(host.player.playing) === true,
+        queue: () => host.rawQueue().map(song => song.hash || song.cacheKey || song.fileid || ''),
+        play: hash => host.player.addSongToQueue(hash, hash, '', 'fixture'),
+        switchAccount: userid => host.auth.setData({ UserInfo: { userid, nickname: 'synthetic ' + userid } })
+      };
+      return true;
+    })()`);
+    const started = [];
+    win.webContents.on('media-started-playing', () => { started.push(run('window.__listsProbe ? window.__listsProbe.current() : null')); });
+    const startedHashes = () => Promise.all(started);
+    await run("window.__clickLog = []; document.addEventListener('click', function (event) { window.__clickLog.push(String(event.target.textContent).slice(0, 40)); }, true); true");
     const ready = await waitFor(panelReady);
-    // What the page world can reach on its own. The capability layer is pure ability, so a
-    // same-page script can talk to it; the point is that it cannot reach the worker or bend the
-    // message shape, so it cannot write this plugin's namespace.
+    // 首次导入就发生在面板打开时：先把这一刻的播放状态拍下来，后面每一步都跟它比。
+    const startedAfterOpen = started.length;
+    const currentAfterOpen = await run('window.__listsProbe.current()');
+    const playingAfterOpen = await run('window.__listsProbe.playing()');
     const pageRuntime = await run("typeof chrome !== 'undefined' && Boolean(chrome.runtime)");
-    const beforeForgery = await run(call('snapshot', null));
+    // 同一页面里的脚本能直连能力层，所以能力层只给宿主能力；它不能弯折消息形状，也不能代替面板写列表。
+    const queueBeforeForgery = await run('window.__listsProbe.queue()');
     const forgedAppend = await run(call('append', { hash: 'C', name: 'C' }));
     const forgedMalformedAnswered = await run(`new Promise(resolve => {
       const id = crypto.randomUUID();
@@ -119,35 +172,98 @@ app.whenReady().then(async () => {
       window.postMessage({ channel: 'moekoe-capability-request', id, action: 'append', payload: { hash: 'Z', name: 'Z' }, extra: 'forbidden' }, location.origin);
       setTimeout(() => { window.removeEventListener('message', receive); resolve(answered); }, 700);
     })`);
-    const afterForgery = await run(call('snapshot', null));
-    await run("document.querySelector('[data-moekoe-writable] button').click()");
-    const clicked = await waitFor(() => run("(() => { try { const r = JSON.parse(document.querySelector('[data-moekoe-writable] output').textContent); return r && r.saved ? r : null; } catch { return null; } })()"));
-    // Task 5: leave the worker alone and ask again, so a fresh instance token would show a real
-    // suspend/wake cycle while the stored lists survive it.
-    let idle;
-    if (process.env.MOEKOE_TEST_SCENARIO === 'writable-lifecycle') {
+    const queueAfterForgery = await run('window.__listsProbe.queue()');
+    // 点列表名称：只浏览。不切歌，不改当前列表。
+    const startedBeforeBrowse = started.length;
+    await clickName(2);
+    const browsed = await viewWhen(value => value.browsing === 2);
+    const startedAfterBrowse = started.length;
+    const playingAfterBrowse = await run('window.__listsProbe.playing()');
+    // 空列表只能提示，不能开播。
+    const startedBeforeEmptyHint = started.length;
+    await clickRowAction(2, '从上次歌曲播放');
+    const emptyHint = await viewWhen(value => value.effect && value.effect.kind === 'hint');
+    const startedAfterEmptyHint = started.length;
+    // 点歌：把该列表设为当前列表，并从这首从头播。
+    await clickName(0);
+    await viewWhen(value => value.browsing === 0);
+    const browsedSongs = await panelSongs();
+    const chooseTarget = browsedSongs.length > 1 ? browsedSongs[browsedSongs.length - 1].slice(2) : (browsedSongs[0] || '').slice(2);
+    const startedBeforeChoose = started.length;
+    await clickSong(chooseTarget);
+    const chosen = await viewWhen(value => value.effect && value.effect.kind === 'play');
+    await waitFor(() => started.length > startedAfterBrowse);
+    const startedAfterChoose = (await startedHashes()).slice(startedBeforeChoose);
+    const startedCountAfterChoose = started.length;
+    const currentAfterChoose = await run('window.__listsProbe.current()');
+    // 宿主自己播一首列表里的歌：当前列表的记录跟着走，浏览列表不能被覆盖。
+    await clickName(1);
+    await viewWhen(value => value.browsing === 1);
+    const nativeTarget = chooseTarget === 'A' ? 'D' : 'A';
+    await run(`window.__listsProbe.play(${JSON.stringify(nativeTarget)})`);
+    await waitFor(() => started.length > startedCountAfterChoose);
+    await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+    const afterNative = await viewWhen(value => value.lists[0].record === nativeTarget);
+    // 重命名 + 账号切换：老账号恢复自己的文档，新账号拿到五个空列表。
+    await run("document.querySelectorAll('[data-moekoe-writable] input')[0].value = '通勤'");
+    await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '重命名当前浏览的列表') node.click(); })");
+    const renamed = await viewWhen(value => value.lists[1].name === '通勤');
+    let account = null;
+    if (scenarioName === 'lists-account') {
+      await run('window.__listsProbe.switchAccount(900000002)');
+      await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+      const other = await viewWhen(value => value.accountId === '900000002');
+      await run('window.__listsProbe.switchAccount(900000001)');
+      await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+      const back = await viewWhen(value => value.accountId === '900000001');
+      account = {
+        other: { accountId: other.accountId, counts: other.lists.map(list => list.count), current: other.current, browsing: other.browsing },
+        back: { accountId: back.accountId, counts: back.lists.map(list => list.count), name: back.lists[1].name }
+      };
+    }
+    // 空闲让 Worker 被回收：实例令牌变化但持久化列表原样回来。
+    let idle = null;
+    if (scenarioName === 'writable-lifecycle') {
       const probeNow = async () => {
-        await run("document.querySelector('[data-moekoe-writable]').dataset.probe = ''");
-        await run("document.querySelectorAll('[data-moekoe-writable] button')[1].click()");
-        return waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-writable]').dataset.probe); } catch { return null; } })()"));
+        await run(`${panel}.dataset.probe = ''`);
+        await run("document.querySelectorAll('[data-moekoe-writable] button').forEach(function (node) { if (node.textContent === '刷新') node.click(); })");
+        return waitFor(panelProbe);
       };
       const before = await probeNow();
       await delay(45000);
       const after = await probeNow();
       idle = { before, after, seconds: 45 };
     }
+    // 重载前换掉宿主队列：若插件重复导入，列表 1 会变成三首；不重复则只有首次导入的那两首。
+    await run(`localStorage.setItem('MusicQueue', JSON.stringify({ queue: [
+      { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
+      { id: 2, hash: 'B', name: 'B', author: 'fixture', timeLength: 1200 },
+      { id: 3, hash: 'C', name: 'C', author: 'fixture', timeLength: 1200 }
+    ] })); sessionStorage.setItem('moekoe-fixture-reloaded', 'yes'); true`);
     await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1`);
     await waitFor(() => run("document.querySelectorAll('[data-moekoe-writable]').length === 1 && Boolean(document.querySelector('[data-moekoe-writable]')?.dataset.ready)"));
     const afterReload = await waitFor(panelReady);
     process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
-      writable: {
+      lists: {
+        scenario: scenarioName,
         ready,
         pageRuntime,
-        beforeForgery: beforeForgery.queue?.length,
-        forgedAppend: { ok: forgedAppend.ok, queue: forgedAppend.queue?.length, error: forgedAppend.error },
-        forgedMalformedAnswered,
-        afterForgery: afterForgery.queue?.length,
-        clicked,
+        forgery: {
+          queueBefore: queueBeforeForgery,
+          append: { ok: forgedAppend.ok, error: forgedAppend.error, queue: forgedAppend.queue?.length },
+          malformedAnswered: forgedMalformedAnswered,
+          queueAfter: queueAfterForgery
+        },
+        // 每段都给出动作前后的真实媒体启动次数：这样「导入/浏览有没有起播」是可判定的，
+        // 而不是靠包装函数的返回值或队列数组顺序去猜。
+        open: { started: startedAfterOpen, current: currentAfterOpen, playing: playingAfterOpen },
+        browse: { browsing: browsed.browsing, current: browsed.current, effect: browsed.effect, startedBefore: startedBeforeBrowse, startedAfter: startedAfterBrowse, playing: playingAfterBrowse },
+        emptyHint: { effect: emptyHint.effect, startedBefore: startedBeforeEmptyHint, startedAfter: startedAfterEmptyHint },
+        browsedSongs,
+        choose: { target: chooseTarget, effect: chosen.effect, current: chosen.current, started: startedAfterChoose, hostCurrent: currentAfterChoose },
+        afterNative: { played: nativeTarget, record: afterNative.lists[0].record, browsing: afterNative.browsing, current: afterNative.current },
+        renamed: { name: renamed.lists[1].name, browsing: renamed.browsing },
+        account,
         idle,
         afterReload,
         panelsAfterReload: await run("document.querySelectorAll('[data-moekoe-writable]').length")
