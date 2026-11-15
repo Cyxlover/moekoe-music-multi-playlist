@@ -252,6 +252,8 @@ Worker 往返本身在场景里通过（`probe.ok === true`、`probe.instance` �
    （`file-adapted`/`file-narrow`/`file-reload`/`file-clear`/`asar-*`），对 `mv3-writable` 产品路径已无用；
    它的 `replaceOnce` 一旦在源文件里找不到目标串就抛 `Unexpected diagnostic source`（`worker.js` 的
    `sender.url` 改写就属于这类脆弱点，只是当前只作用于 `mv3-diagnostic/worker.js`，那里该串还在）。
+   已在该文件顶部加历史工具标注（写明只服务 `mv3-diagnostic` 老场景、`mv3-writable` 已自身 file 可用、
+   `replaceOnce` 的 `Unexpected diagnostic source` 脆弱点），让代码与本节对得上。
    清理它属于后续票的范围，本票不动，以免削弱历史证据。
 8. **没有新增任何产品功能。** 本票只做注入适配：面板、五列表、能力层、Worker 都是既有实现，
    新场景把它们搬到 file 页上跑一遍。

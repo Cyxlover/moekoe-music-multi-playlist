@@ -1,4 +1,15 @@
 // Builds a file-only diagnostic inside the disposable fixture profile, never an installable package.
+//
+// 历史工具，不是产品代码。三件事必须说清楚：
+//
+// 1. 它服务的是 `mv3-diagnostic` 那套 #2 时代的老场景（`file-adapted`/`file-narrow`/`file-reload`/
+//    `file-clear`/`asar-*`）：把诊断扩展的 manifest 与守卫在夹具里改写成只认 file 页的变体。
+// 2. 它不再掩盖任何产品缺陷。`mv3-writable` 产品文件已经自身 file 可用 —— 场景 `lists-file-host`
+//    装进生产同形的 `<profile>/renderer/target/resources/app.asar/dist/index.html`，**完全不经过本模块的
+//    任何运行时改写**就注入并跑通。这里的一次性改写因此只是历史证据的复现手段，不是产品能力的证据。
+// 3. 脆弱点：下面 `replaceOnce` 要求目标串在源文件里恰好出现一次，找不到或出现多次就抛
+//    `Unexpected diagnostic source`（`mv3-diagnostic/worker.js` 的 `sender.url` 改写属于这类）。
+//    源文件一旦改写这些串，这里会立刻失败，而不是静默失效。
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
