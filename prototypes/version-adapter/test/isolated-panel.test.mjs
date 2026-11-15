@@ -5,7 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLists } from '../isolated-lists.mjs';
-import { describeSong } from '../adapter.mjs';
+import { LOCAL_FAILURES, describeSong } from '../adapter.mjs';
 import { accountFor, emptyRoot } from '../list-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -311,6 +311,75 @@ test('a local entry whose file is gone keeps its place and the panel says why it
   assert.equal(ui.doc().accounts['900000001'].records[1].id, 'B', '原记录仍在');
   assert.equal(view(ui.box).playing, true, '当前音乐没有被这次失败打断（桩里没收到 pause）');
   assert.deepEqual(ui.pauses, []);
+});
+
+// ---- 本票（#6）：三种失败来源 ----
+// 三种来源的失败形状不一样：在线/云盘是宿主自己抛错（能力层 catch 后只有 error、没有 kind），
+// 本地是插件预检拦下（有 kind、有固定文案）。三者的后果必须完全一样：
+// 条目原地保留、来源身份不变、记录不被污染、当前列表不被提交、原来在放的歌不被打断。
+async function failureKeepsEverything({ item, failPlay, expectedReason, expectedError }) {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(item, online('B', 'B'));
+  // 这一条已经有播放记录：失败后它必须逐字节不变。
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    failPlay
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  const before = { items: JSON.stringify(doc().lists[1].items), records: JSON.stringify(doc().records), current: doc().current };
+  await named(songRows(ui.box)[0], '• ' + item.name, 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.equal(painted.effect.kind, 'failed');
+  assert.equal(painted.effect.reason, expectedReason, '失败种类要如实上报（宿主抛错就没有 kind）');
+  assert.equal(painted.effect.error, expectedError, '失败原因原样带给用户');
+  assert.equal(named(ui.box, '播放失败：' + expectedError).length > 0, true, '面板必须显示原因（验收 8）');
+  assert.equal(JSON.stringify(doc().lists[1].items), before.items, '失败不得删条目、不得改顺序（验收 7）');
+  assert.deepEqual(doc().lists[1].items[0], item, '条目的来源身份逐字段不变（验收 7）');
+  assert.equal(JSON.stringify(doc().records), before.records, '失败不得写播放记录（验收 8）');
+  assert.equal(doc().records[1].id, 'B', '原记录仍在');
+  assert.equal(doc().current, before.current, '失败的播放不提交当前列表变更（验收 8）');
+  assert.equal(painted.current, before.current, '界面上也不能显示成已经切过去了');
+  assert.equal(painted.playing, true, '尽量保留原来的播放（验收 8）');
+  assert.deepEqual(ui.pauses, [], '失败不打断当前音乐');
+  assert.deepEqual(ui.plays, [], '失败不算一次开播');
+  return ui;
+}
+
+test('an online entry whose request fails keeps its place, its record and the current list', async () => {
+  // 断网/接口错误：宿主自己抛错，能力层只回 error 文本，没有 kind —— 这是能力的真实形状。
+  await failureKeepsEverything({
+    item: online('ONLINE_OFFLINE', '断网的在线歌'),
+    failPlay: { error: '在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）' },
+    expectedReason: null,
+    expectedError: '在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）'
+  });
+});
+
+test('a local entry whose folder permission was revoked keeps its place and names the permission', async () => {
+  // 权限失效：插件预检拦下（localPlayGuard 的 no-permission 分支），一个宿主调用都不发。
+  const ui = await failureKeepsEverything({
+    item: local('LOCAL_DENIED', '没权限的本地歌'),
+    failPlay: { kind: 'no-permission', error: LOCAL_FAILURES['no-permission'] },
+    expectedReason: 'no-permission',
+    expectedError: LOCAL_FAILURES['no-permission']
+  });
+  assert.deepEqual(ui.plays, [], '预检没过就不该碰宿主');
+});
+
+test('a cloud entry that cannot be resolved after login expiry keeps its place and its source', async () => {
+  await failureKeepsEverything({
+    item: cloud('CLOUD_EXPIRED', '云盘失效的歌'),
+    failPlay: { error: '云盘解析失败：登录状态已失效，请重新登录' },
+    expectedReason: null,
+    expectedError: '云盘解析失败：登录状态已失效，请重新登录'
+  });
 });
 
 // ---- 本票（#6）：账号代次与失败归属 ----

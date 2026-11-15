@@ -110,7 +110,7 @@ test('clicking a list name browses it without starting playback or changing the 
   await lists.close();
 });
 
-test('clicking a song makes its list current and hands back the song to start', async () => {
+test('clicking a song hands back the song to start and only makes its list current once the host really started it', async () => {
   // 既有账号的存储：列表 2 里有一首歌，当前列表是 0，浏览列表也是 0。
   const root = emptyRoot();
   const account = accountFor(root, '900000001');
@@ -124,7 +124,8 @@ test('clicking a song makes its list current and hands back the song to start', 
   await lists.browse(2);
   const chosen = await lists.choose(1, online('Z'));
   assert.deepEqual(chosen.lists.map(list => list.count), [0, 1, 0, 0, 0]);
-  assert.equal(chosen.current, 1);
+  // 还没开播：当前列表不变——失败的播放不许提交当前列表变更（验收 8）。
+  assert.equal(chosen.current, 0, '资源还没真的播起来就不能算切到该列表');
   assert.equal(chosen.browsing, 2, '点歌不覆盖浏览列表');
   assert.deepEqual({ ...chosen.effect, token: undefined }, { kind: 'play', item: online('Z'), token: undefined });
   // 记录不在这里写：先拿令牌，等宿主真的开播再提交（验收 3/5/7）。
@@ -132,6 +133,8 @@ test('clicking a song makes its list current and hands back the song to start', 
   const committed = await lists.commitPlayEffect(chosen.effect.token);
   assert.equal(committed.ok, true);
   assert.equal(committed.lists[1].record, 'Z');
+  // 真开播之后记录与当前列表一起落。
+  assert.equal(committed.current, 1, '宿主真的开播了才把该列表设为当前列表');
   assert.equal(host.plays.length, 0, '播放由调用方执行，本层不直接开播');
   await lists.close();
 });

@@ -323,17 +323,17 @@ export function accountLists(adapter, options = {}) {
       persist(account.id);
       return index;
     },
-    // 点某首歌：把该列表设为当前列表，并把要播放的歌曲交回调用方，由它从头播放。
+    // 点某首歌：把要播放的歌曲交回调用方，由它从头播放。
     // 本层不调用宿主播放方法；播放失败与副作用由调用方按规格 16 处理。
+    // 当前列表**不在这里**改：一次点播可能失败（断网、文件丢了、云盘登录失效），
+    // 失败的播放不许提交当前列表变更（规格 16），所以激活推迟到 commitPlay —— 只有宿主真的开播了才落。
     selectSong(index, song, lease) {
       const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
       const item = describeSong(song);
       if (indexOfItem(doc.lists[index].items, item) < 0) throw new Error('歌曲不在列表中');
-      doc.current = index;
-      persist(account.id);
-      return { current: index, item: { ...item } };
+      return { index, current: doc.current, item: { ...item } };
     },
     rename(index, name, lease) {
       const { account, doc } = selected();
@@ -446,16 +446,18 @@ export function accountLists(adapter, options = {}) {
       intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
       return { token, index, item };
     },
+    // 宿主真的开播之后才走到这里：记录与「当前列表」一起提交，两者要么都落、要么都不落。
+    // 令牌过期（账号换了、列表被清空）就一个字段都不写：过期的跨账号回调不许提交错误数据。
     commitPlay(token, lease) {
       const { account } = selected();
       assertLease(account, lease);
       const intent = intents.get(token);
       if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
       intents.delete(token);
-      if (intent.item) {
-        selected().doc.records[intent.index] = { ...intent.item };
-        persist(account.id);
-      }
+      const { doc } = selected();
+      doc.current = intent.index;
+      if (intent.item) doc.records[intent.index] = { ...intent.item };
+      persist(account.id);
       return true;
     },
     // 清空：请求与执行分离。未拿到用户确认前不动内容，确认后清内容和记录；

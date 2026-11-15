@@ -169,11 +169,14 @@
         const result = await next();
         if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
         view = { ...result, effect: await perform(result.effect) };
-        // 记录只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）都不改记录，
-        // 这样“旧账号迟到的云盘结果”既不会写进新账号，也不会顶掉用户原本的记录（验收 3/5/7）。
+        // 记录与「当前列表」都只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）
+        // 都不改记录、也不改当前列表，这样“旧账号迟到的云盘结果”既不会写进新账号，
+        // 也不会顶掉用户原本的记录或骗用户“已经切过去了”（验收 3/5/7/8）。
         if (view.effect && view.effect.kind === 'play' && result.effect && typeof result.effect.token === 'string') {
           const committed = await ui.commitPlayEffect(result.effect.token);
-          if (committed && committed.ok === true && Array.isArray(committed.lists)) view = { ...view, lists: committed.lists };
+          if (committed && committed.ok === true && Array.isArray(committed.lists)) {
+            view = { ...view, lists: committed.lists, current: typeof committed.current === 'number' ? committed.current : view.current };
+          }
         }
         paint();
         box.dataset.view = JSON.stringify({
