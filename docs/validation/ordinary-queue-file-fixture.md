@@ -151,11 +151,15 @@ npm test                                # adapter 15 + isolated 3 + preflight 1 
 - 无记录列表 `restore(4)` 规划 `{kind:'first', hash:'A'}`；
 - 记录列表 `restore(2)` 返回 `{kind:'record', hash:'D'}`，把 D 交给宿主 `addSongToQueue` 后：`probe` = `{src:"…track=D&tone=long", time:0.09, duration:8}`，400 ms 后 `laterProbe` = `{…time:0.49}`，`currentAfter` = `D`，队列 `["A","D"]`，模式 `3`→`3`，`started` = `["A","D"]`。
 
+（上述 `time` 读数为本次运行的落点，存在约 0.01 s 的媒体时钟抖动，判据见第三轮第 2 节的区间说明。）
+
 ### 本轮测试结果
+
+（以下为第二轮当时的快照，项数已被第三轮取代；秒数未逐次记录，只看项数与通过/失败数。）
 
 - `node --test test/mv3-session.test.mjs`：44 项，31 pass / 0 fail / 13 skip（跳过的仍是已取消的插件待播与 file 变体历史项）。
 - `npm test`：19 pass / 0 fail（adapter 15 + isolated 3 + preflight 1）。
-- 副本条目当次 SHA-256 `0347649D3202AE6EE07FA6F87DC53A22A04A1330FBDD5143B3C2AE1B2C9A2601`。
+- 副本条目当次 SHA-256 `0347649D3202AE6EE07FA6F87DC53A22A04A1330FBDD5143B3C2AE1B2C9A2601`（换行口径见第三轮「换行与指纹」一段）。
 
 ### 扩展 API 与权限逐项核对
 
@@ -206,7 +210,9 @@ node --test test/mv3-session.test.mjs   # 整套 54 项：41 pass / 0 fail / 13 
 npm test                                # adapter 19 + isolated 3 + preflight 1 + writable worker 7 = 30 pass
 ```
 
-副本条目 `resources\app\index.cjs` 必须与工作树 `test\mv3-electron.cjs` 字节一致（LF），否则 `validateEntry` 以 `Refresh the isolated test entry before running` 拒绝。本轮实测该条目 69713 B、SHA-256 `1A65AFF6CB2500F0E28BDF5DBD0E244DB5BE47D1EE53980A51C18ADF6E6D8F18`；每改一次测试条目此值都变，**它不是固定指纹**，固定指纹只有 ASAR、前端脚本与复制 EXE 三个。
+副本条目 `resources\app\index.cjs` 必须与**运行测试的那个工作树**里的 `test\mv3-electron.cjs` 字节一致，否则 `validateEntry` 以 `Refresh the isolated test entry before running` 拒绝运行。
+
+**换行与指纹（重要，勿误判为「指纹不符」）**：`core.autocrlf=true`，同一个 git blob 在不同检出下磁盘字节不同。`test/mv3-electron.cjs` 的 blob 是 LF：69713 B、SHA-256 `1A65AFF6CB2500F0E28BDF5DBD0E244DB5BE47D1EE53980A51C18ADF6E6D8F18`；CRLF 检出（例如集成分支工作树）为 70553 B、SHA-256 `E448F7CC36D3DCBB4B88BC1E442EDC5A1A12845945ACA7581616905FF5F1698D`。从 CRLF 工作树直接 `Copy-Item` 到副本会得到 CRLF 那个哈希。**判定标准是两端逐字节相等**（LF 对 LF、或 CRLF 对 CRLF 都可通过），不是某个固定值；`validateEntry` 比的就是工作树当前磁盘字节。本轮实测数值按**LF 归一后**记录（上面 69713 B 那组）；每改一次测试条目此值都变，**它不是固定指纹**，固定指纹只有 ASAR、前端脚本与复制 EXE 三个。
 
 ### 1. 确认清空当前列表
 
@@ -236,8 +242,10 @@ npm test                                # adapter 19 + isolated 3 + preflight 1 
 
 `ordinary-restore-random` / `ordinary-restore-list` / `ordinary-restore-single` 三种模式各跑一次真实会话（0=随机、1=列表循环、2=单曲循环、3=顺序）：
 
-- `started` = `["A","D"]`；`probe` = `{src:"…track=D&tone=long", time:0.09, paused:false, duration:8}`；400 ms 后 `laterProbe.time` = `0.49`；
+- `started` = `["A","D"]`；`probe` = `{src:"…track=D&tone=long", time≈0.08–0.09, paused:false, duration:8}`；400 ms 后 `laterProbe.time` ≈ 0.48–0.49；
 - `modeBefore == modeAfter`，分别为 `'0'`/`'1'`/`'2'`；队列 `["A","D"]` 不变。
+
+时间读数是**区间**而非固定值：random 实测 0.09 / 0.49，list 与 single 实测 0.08 / 0.48（同一断言，媒体时钟与采样时机抖动，不是断言放宽）。断言本身判的是「换 src 后 currentTime 回到近 0 并继续增长」：`time < 0.5` 且 `laterProbe.time > probe.time`（`test/mv3-session.test.mjs:229-230`），与该曲实际落在 0.08 还是 0.09 无关。
 
 即「恢复按钮从记录歌曲开头开始播」在随机、列表循环、单曲循环下都有真实媒体启动证据，且模式不被改写。
 
@@ -245,7 +253,7 @@ npm test                                # adapter 19 + isolated 3 + preflight 1 
 
 `ordinary-record-advance`：宿主队列 `[D,C]`、列表 2 = `[D,C]` 记录在 D；恢复把 D 交给宿主 → 真实推进到 C 开播 → `recordAfterAdvance` = `{hash:"C"}`（`recordWhenD` 为 `{hash:"D"}`）。`started` = `["A","D","C"]`。
 
-`ordinary-record-removal`：列表 2 = `[A,D,C]` 记录 D，列表 4 = `[A,D]` 记录 D；删除记录曲后 `droppedTwo` = `{removed:"D", recordAfter:"C", length:2}`（原后一首优先）、`droppedFour` = `{removed:"D", recordAfter:"A", length:1}`（无后一首则前一首）。随后分别点播回退目标：`started` = `["A","C","A"]`，`probe` 的 `track=C`、`time 0.09`，剩余列表 `["A","C"]` 与 `["A"]`。
+`ordinary-record-removal`：列表 2 = `[A,D,C]` 记录 D，列表 4 = `[A,D]` 记录 D；删除记录曲后 `droppedTwo` = `{removed:"D", recordAfter:"C", length:2}`（原后一首优先）、`droppedFour` = `{removed:"D", recordAfter:"A", length:1}`（无后一首则前一首）。随后分别点播回退目标：`started` = `["A","C","A"]`，`probe` 的 `track=C`、`time≈0.08`（同一断言 `time < 0.5`，实测落点随媒体时钟抖动，见上节说明），剩余列表 `["A","C"]` 与 `["A"]`。
 
 教训（写入排查记录）：`addSongToQueue` 只能启动**宿主队列里已有**的曲目；removal 场景最初以 `Timed out waiting for diagnostic session` 失败，就是因为回退目标 C 不在宿主队列里，先 `setQueue` 再点播即可。
 
@@ -274,13 +282,24 @@ npm test                                # adapter 19 + isolated 3 + preflight 1 
 
 含义：① `pageRuntime:false`——页面世界没有扩展 `chrome.runtime`，不能触达 Worker；② 形状合法的页面消息**确实**能直达纯能力层并把宿主队列从 2 加到 3（`forgedAppend.ok === true`）——这是**已记录的残留风险**：同页脚本可以绕过插件 UI 直接操作宿主队列，但其效果与宿主页面本来就能做的事等价，**不是本插件引入的能力**；③ 多一个字段的消息 `forgedMalformedAnswered:false`，被拒；④ 真正的列表写入只发生在点击插件自有节点时（`clicked.added = ["online:B"]`，队列 2→4）；⑤ 整页重载后写入仍在（`generation` 1、首列表长度 1），且只有一个面板（无重复注入）。
 
-Worker 单元测试 `test/writable-worker.test.mjs`（7 项）覆盖：非本扩展 `sender` 被忽略、存储键/命名空间永远由 Worker 决定（调用方传 `key`/`namespace` 也无效）、过期代次拒绝、他账号拒绝、7 类越界形状拒绝、未知动作拒绝、新账号开新代次且不继承旧列表。**变异验证**：去掉 `sender.id` 校验并把代次校验删掉后 3 项失败，恢复后 7/7——断言确实会咬。
+Worker 单元测试 `test/writable-worker.test.mjs`（7 项）覆盖：非本扩展 `sender` 被忽略、存储键/命名空间永远由 Worker 决定（调用方传 `key`/`namespace` 也无效）、过期代次拒绝、他账号拒绝、7 类越界形状拒绝、未知动作拒绝、新账号开新代次且不继承旧列表。
+
+**变异验证（本轮重做并逐项复现）**：临时把 `worker.js` 的两处校验去掉——第 58 行 `if (!sender || sender.id !== chrome.runtime.id) return false;` 改成 `if (!sender) return false;`，并整行删除第 50 行 `if (stored.generation !== message.generation) return …`——然后 `node --test test/writable-worker.test.mjs`：
+
+```text
+ℹ tests 7    ℹ pass 4    ℹ fail 3
+✖ a sender that is not this extension is ignored
+✖ a save with a stale generation is refused and changes nothing
+✖ a new account id starts a fresh generation and does not inherit the old lists
+```
+
+即 **7 项中 3 项失败，且正是这三项**（失败原因与所删校验一一对应：来源校验、代次校验、代次推进）。单独去掉来源校验只失败 1 项（`a sender that is not this extension is ignored`）。随后按备份恢复 `worker.js`，`git status --porcelain` 无输出、文件与 HEAD blob 逐字节一致（LF 3753 B、SHA-256 `15C0765CF2631F4FF496C0199C1A6EE809CB41BD6DEA3B1EC3CBA058E97B8627`），恢复后 7/7 pass。变异只用于确认断言会咬，未提交、未改动任何测试断言。
 
 **措辞纪律**：以上只证明「跨世界通道的身份可以证（`sender.id`）」与「固定动作+固定字段+账号代次+build 指纹的写入契约可用」，**不构成「认证成立」**，也不声称同页脚本无法伪造授权。
 
 ### 5. Worker 自然挂起/唤醒
 
-`writable-lifecycle`（47.5 s）观察值：
+`writable-lifecycle`（本次约 47.5 s）观察值：
 
 ```json
 {"idle":{"before":{"instance":"83bc99f6-6462-4976-8a8b-c31ab0224184","answered":4,"generation":1,"first":1},
@@ -288,7 +307,9 @@ Worker 单元测试 `test/writable-worker.test.mjs`（7 项）覆盖：非本扩
          "seconds":45}}
 ```
 
-即：空闲 45 秒后 Worker **实例令牌改变、内存计数器归零**（真实被销毁并重启），而持久化列表原样恢复（`generation` 1、首列表长度 1）。内存态确实会丢，状态只在 `chrome.storage.local`——与 MV3 约束一致。未证明的部分：这不是「自然」挂起的精确触发条件复现（由测试拉长空闲窗口观察），也未覆盖浏览器/宿主强制终止策略差异。
+即：空闲 45 秒后 Worker **实例令牌改变、内存计数器归零**（真实被销毁并重启），而持久化列表原样恢复（`generation` 1、首列表长度 1）。内存态确实会丢，状态只在 `chrome.storage.local`——与 MV3 约束一致。
+
+**令牌值每轮随机，不可比对字面值**：`INSTANCE` 由 `crypto.randomUUID()` 在每次 worker 模块求值时生成，上面两个 UUID 只是本次运行的取值；别人重跑得到别的值（例如合并代理实测 `6b4db4da…`/`0033e86e…`）属正常。可断言且已断言的只有「**变了**」（`before.instance !== after.instance`）与「存储仍在」（`generation`/`first` 不变）。未证明的部分：这不是「自然」挂起的精确触发条件复现（由测试拉长空闲窗口观察），也未覆盖浏览器/宿主强制终止策略差异。
 
 ### 6. 宿主来源匹配结论（只写结论，未改原型清单）
 
@@ -316,9 +337,9 @@ Worker 单元测试 `test/writable-worker.test.mjs`（7 项）覆盖：非本扩
 
 ### 本轮测试结果与提交
 
-- `node --test test/mv3-session.test.mjs`：54 项，41 pass / 0 fail / 13 skip（141 s；跳过项仍是已取消的待播与 file 变体历史项）。
+- `node --test test/mv3-session.test.mjs`：**项数固定 54**，结果 41 pass / 0 fail / 13 skip；耗时随机器负载浮动，本轮与合并代理的多次实测落在**约 140–160 s**（本机 141 s / 142.5 s / 156 s）。**判据是项数与通过/失败数，不是秒数**（跳过项仍是已取消的待播与 file 变体历史项）。
 - `npm test`：30 pass / 0 fail（adapter 19 + isolated 3 + preflight 1 + writable worker 7）。
-- 提交：`411bc1b` 确认清空与播放意图、`eae5d9d` 模式矩阵恢复与记录、`63767b4` 可写桥原型、`05ceb9d` Worker 挂起/唤醒、`726a06c` 来源匹配实验。
+- 提交：`411bc1b` 确认清空与播放意图、`eae5d9d` 模式矩阵恢复与记录、`63767b4` 可写桥原型、`05ceb9d` Worker 挂起/唤醒、`726a06c` 来源匹配实验、`e1283e2` 本文档第三轮证据节。
 - 定向回归口径：以上数字是**两套**测试各自的整套结果，不是把多批定向测试数量相加。
 
 ### 本轮明确未通过／未移交清单
