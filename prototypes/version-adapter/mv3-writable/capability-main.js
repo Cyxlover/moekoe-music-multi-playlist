@@ -361,6 +361,8 @@ const receive = async event => {
   if (m.channel !== 'moekoe-capability-request' || !ACTIONS.has(m.action)) return;
   if (typeof m.id !== 'string' || !/^[0-9a-f-]{36}$/.test(m.id)) return;
   const result = await perform(m.action, m.payload);
+  // 答复同样用 location.origin：file 页实测 'file://' 能送达隔离脚本（#7a 的 targetOrigin 探针）。
+  // 注意别和 trustedSource 搞混：接收侧要看的是序列化后的 'null'，发送侧匹配的是文档自己的 origin 串。
   window.postMessage({ channel: 'moekoe-capability-response', id: m.id, result }, location.origin);
 };
 

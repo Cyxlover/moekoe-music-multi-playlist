@@ -55,6 +55,9 @@
     const id = crypto.randomUUID();
     const timeout = setTimeout(() => { pending.delete(id); reject(new Error('bridge timeout')); }, 5000);
     pending.set(id, { action, resolve, reject, timeout });
+    // targetOrigin 就是 location.origin：file 页实测是 'file://'，同窗口的 MAIN 桥能收到
+    // （#7a 证据文档里的 targetOrigin 探针：'file://' 送达、不匹配的来源收不到，说明过滤生效）。
+    // 接收侧看到的 event.origin 是序列化后的 'null'，所以桥那边按 trustedSource 兼容 —— 两件事分开处理。
     window.postMessage({ channel: 'moekoe-capability-request', id, action, payload }, location.origin);
   });
 

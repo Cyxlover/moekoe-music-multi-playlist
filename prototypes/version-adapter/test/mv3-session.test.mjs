@@ -300,7 +300,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     // 不是真实客户端已验证（真实安装与真实出声交给 7c/7d）。
     if (scenario === 'lists-file-host') {
       const file = result.file;
-      const dump = JSON.stringify({ geography: file.geography, sourceRead: file.sourceRead, pageOriginProbe: file.pageOriginProbe, wildcardProbe: file.wildcardProbe, worlds: file.worlds, waitError: file.waitError, consoleLog: file.consoleLog });
+      const dump = JSON.stringify({ geography: file.geography, sourceRead: file.sourceRead, pageOriginProbe: file.pageOriginProbe, wildcardProbe: file.wildcardProbe, mismatchProbe: file.mismatchProbe, worlds: file.worlds, waitError: file.waitError, consoleLog: file.consoleLog });
       assert.equal(file.productionRoot, true);
       // 页面地理事实（实测，不是推断）：file 页的 location.origin 是字符串 'file://'，
       // 页面自己脚本 URL 的 origin 也是 'file://'，两者相等 —— 所以 adapter.mjs:30 的同源校验
@@ -318,13 +318,15 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.ok(file.sourceRead.byteLength > 0, dump);
       const bridgeText = await fs.readFile(path.join(extensionCopy, 'capability-main.js'), 'utf8');
       assert.equal(bridgeText.split('(req.status === 200 || req.status === 0)').length, 2);
-      // 特例之四：targetOrigin 传 location.origin（实测 'file://'）能送达，不需要改成 '*'；
-      // 但同一个窗口收到的 event.origin 实测是字符串 'null'，接收侧必须额外接受它（下一段断言）。
+      // 特例之四（targetOrigin）：file 页的 location.origin 实测是 'file://'，把它当 targetOrigin
+      // 传进 postMessage 能送达，不会抛 SyntaxError，也不需要改成 '*'。所以产品侧保留 location.origin。
+      // 反证在最后一条：换成不匹配的来源就收不到，说明过滤确实生效，'file://' 是真匹配而不是过滤失效。
       assert.equal(file.pageOriginProbe.outcome, 'delivered', dump);
       assert.equal(file.pageOriginProbe.error, null, dump);
       assert.equal(file.pageOriginProbe.eventOrigin, 'null', dump);
       assert.equal(file.wildcardProbe.outcome, 'delivered', dump);
       assert.equal(file.wildcardProbe.eventOrigin, 'null', dump);
+      assert.equal(file.mismatchProbe.outcome, 'dropped', 'targetOrigin 过滤没有生效，上面的“能送达”就不作数：' + dump);
       // MAIN 与 ISOLATED 是两个堆：DOM 共享，globalThis 不共享。run() 落在 MAIN 世界，
       // 所以 ISOLATED 的注入证据只能是 DOM：面板节点由 isolated.js 建、ready 由它写。
       assert.equal(file.worlds.capabilityBridge, true, 'MAIN 世界的桥没有装起来：' + dump);
@@ -343,6 +345,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(file.probe.ok, true, 'Worker 往返失败：' + JSON.stringify(file.probe));
       assert.equal(file.ready.instance, file.probe.instance, '面板与刷新按钮看到的 Worker 实例令牌应一致：' + JSON.stringify({ ready: file.ready.instance, probe: file.probe.instance }));
       // 能力层五个动作都要有正规答复，不是超时。
+      // 这五条答复本身就是 targetOrigin 的实测结论：请求是 isolated.js 用
+      // `window.postMessage({...}, location.origin)` 从 ISOLATED 世界发到 MAIN 桥的，
+      // 在 file 页上 location.origin 是 'file://' —— 消息送达、桥执行、答复回来（ready.view/probe
+      // 与 instance 令牌同样由桥的答复填）。所以产品侧保留 location.origin，不需要 '*'
+      // （反证：不匹配的 targetOrigin 收不到，见上面的 mismatchProbe）。
       for (const action of ['snapshot', 'context', 'append', 'play', 'pause']) assert.equal(file.capability[action].ok, true, action + ' 失败：' + JSON.stringify(file.capability[action]));
       assert.equal(file.capability.pause.playing, false, JSON.stringify(file.capability.pause));
       assert.equal(file.capability.context.context, null, JSON.stringify(file.capability.context));

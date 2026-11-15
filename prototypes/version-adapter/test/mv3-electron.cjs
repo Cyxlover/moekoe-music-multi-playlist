@@ -169,6 +169,9 @@ app.whenReady().then(async () => {
     })`);
     const pageOriginProbe = await targetOriginProbe(geography.origin);
     const wildcardProbe = await targetOriginProbe('*');
+    // 反证：同一个探针换成一个不匹配的来源，消息必须收不到 —— 否则 targetOrigin 过滤在这个窗口里
+    // 根本没生效，上面「'file://' 能送达」就说明不了任何事。
+    const mismatchProbe = await targetOriginProbe('http://127.0.0.1:1');
     // MAIN 与 ISOLATED 是两个堆：DOM 共享，globalThis 不共享，而 run() 落在 MAIN 世界。
     // 所以 ISOLATED 侧的注入只能靠 DOM 证据（面板节点是 isolated.js 建的），
     // 在 MAIN 里读 __moekoeLists 永远是 false，不能当判据。
@@ -183,7 +186,7 @@ app.whenReady().then(async () => {
       panelReady: Boolean(${badge} && ${badge}.dataset.ready),
       fixtureSandbox: Boolean(window.__prototypeSandbox && window.__prototypeSandbox.synthetic)
     })`);
-    const base = { scenario: scenario0, productionRoot: true, geography, sourceRead, pageOriginProbe, wildcardProbe, worlds, ready, waitError, consoleLog };
+    const base = { scenario: scenario0, productionRoot: true, geography, sourceRead, pageOriginProbe, wildcardProbe, mismatchProbe, worlds, ready, waitError, consoleLog };
     if (!ready) {
       process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ file: base, blockedRequests, runtime: { electron: process.versions.electron, loadedName: loaded.name } }) + '\n');
       win.destroy(); app.quit(); return;
