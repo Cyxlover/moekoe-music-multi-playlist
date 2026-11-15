@@ -66,7 +66,7 @@
 | `writable-append` | 通过 | ≈2.6–2.9 s |
 | `writable-lifecycle` | 通过 | ≈48 s（其中 45 s 是刻意空闲） |
 
-整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**80 pass / 0 fail / 0 skip**，耗时 ≈0.31–0.33 s（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
+整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**82 pass / 0 fail / 0 skip**，耗时 ≈0.9 s（list-store 15 + adapter 19 + list-session 15 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
 
 **判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。
 
@@ -90,7 +90,9 @@
 - 空闲后 `{ok: true, instance: "<UUID>", answered: <n>}`，本次运行是 `66a90369-ea3d-4a98-b014-bb89fbcf316a` / `1` —— **实例令牌变了、应答计数归零，说明 Worker 确实重启过**；
 - 重启后 `afterReload` 仍然读回五个列表、计数 `[2,0,0,0,0]`、名字「通勤」、`imported: null` —— **内存态丢了，持久化列表原样回来**。
 
-**这些数字的性质**：`instance` 是 Worker 每次实例化时现生成的随机 UUID，**每轮都不一样**，所以测试只能断言「变了一个新值、且是字符串」，不能比对字面值，文档里也不该把它当固定值引用。`answered` 是本次会话里被应答的消息条数，取决于这一轮面板正好发了几次消息（探活、快照、open、save 的次数会随界面操作与轮询次数浮动），因此同样只是**本次观测值**，可观测量是「同实例内递增、换实例后归零」这个关系，不是具体数字。
+**这些数字的性质**：`instance` 是 Worker 每次实例化时现生成的随机 UUID，**每轮都不一样**，文档里不该把它当固定值引用。测试对它的断言**只有一条**：`assert.ok(typeof after.instance === 'string')`；外加一条兜底 `if (after.instance === before.instance) assert.ok(after.answered > before.answered)`。也就是说，「令牌变了一个新值」是**观察值，不是断言**——测试自己的注释就写着「观察值，不作断言：实例令牌变了就说明 Worker 真的重启过」。`answered` 是本次会话里被应答的消息条数，取决于这一轮面板正好发了几次消息（探活、快照、open、save 的次数会随界面操作与轮询次数浮动），因此同样只是**本次观测值**。
+
+为什么不把「令牌变了」锁进断言：Worker 会不会被回收、什么时候被回收，是宿主运行时的行为（空闲回收是 Chrome 的调度策略，不是插件的契约）。用断言锁死它，等于把一条宿主侧的实现细节变成插件的验收条件——宿主换个回收时机，测试就会红，而插件本身没有任何问题。现有两条断言已经够了：令牌必须是字符串（不是 `undefined`、不是空），且**同一实例内应答计数必须递增**——后者保证探活确实回到一个活着的、处理过更多消息的 Worker，而不是随便返回点什么。令牌变化则放在观测里，供人判断这一轮到底有没有发生重启。
 
 这次探活一开始是失败的：面板发 `alive` 时没带账号标识，Worker 对**每个**动作都要求合法账号，于是回 `{ok: false, error: '账号标识无效'}`，`before.ok` 为 `false`。修法是让探活也带上当前账号（`worker({ action: 'alive', accountId: view.accountId })`），而不是放宽 Worker 的校验——「没有合法账号就没有任何动作」是这里要保的性质。
 
@@ -167,13 +169,15 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 「测试能挡住破坏」不能靠读代码断言，只能靠把守卫删掉看测试会不会红。下面三个变异都是我本地重做的（纯 Node，不需要 Electron）：每次从 `mv3-writable/worker.js` 删掉一整行守卫，跑 `node --test` 的八个纯 Node 测试文件，记录失败的测试名，然后把文件恢复。
 
+**这一组数字是在重建后的生成物上重测的**（即 `worker.js` 含 `LIMITS.items` 那 6 行注释、字节数 16 344 B 的版本）。行号随之从 287/288/301 移到 293/294/307。
+
 | 删除的守卫 | 行 | 结果 | 失败的测试名 |
 | --- | --- | --- | --- |
-| 代次校验 `if (root.active.generation !== message.generation) …` | `worker.js:288` | exit 1，77 pass / **3 fail** | `a save with a stale generation is refused and changes nothing`、`a new account id starts a fresh generation and does not inherit the old lists`、`a save the worker refuses is shown on the panel instead of disappearing` |
-| 扩展身份校验 `if (!sender \|\| sender.id !== chrome.runtime.id) return false;` | `worker.js:301` | exit 1，79 pass / **1 fail** | `a sender that is not this extension is ignored` |
-| 账号切换校验 `if (root.active.accountId !== message.accountId) …` | `worker.js:287` | exit 1，79 pass / **1 fail** | `a save for another account is refused` |
+| 代次校验 `if (root.active.generation !== message.generation) …` | `worker.js:294` | exit 1，79 pass / **3 fail** | `a save with a stale generation is refused and changes nothing`、`a new account id starts a fresh generation and does not inherit the old lists`、`a save the worker refuses is shown on the panel instead of disappearing` |
+| 扩展身份校验 `if (!sender \|\| sender.id !== chrome.runtime.id) return false;` | `worker.js:307` | exit 1，81 pass / **1 fail** | `a sender that is not this extension is ignored` |
+| 账号切换校验 `if (root.active.accountId !== message.accountId) …` | `worker.js:293` | exit 1，81 pass / **1 fail** | `a save for another account is refused` |
 
-基线（不改任何东西）同一命令是 80 pass / 0 fail。三次都恢复原文后校验 `git status` 干净，且文件与 `git cat-file -p HEAD:prototypes/version-adapter/mv3-writable/worker.js` 逐字节相同（16 024 B）。
+基线（不改任何东西）同一命令是 **82 pass / 0 fail / 0 skip**。三次都恢复原文后校验 `git status` 干净，且文件与 `git cat-file -p HEAD:prototypes/version-adapter/mv3-writable/worker.js` 逐字节相同（16 344 B）。
 
 读法：这三条守卫各自至少有一条测试**直接**钉住（删掉就红），没有一条是靠别的测试「顺带」覆盖。代次那条红三处，是因为它的语义同时被 Worker 单元测试、会话测试和面板测试各观察了一遍。
 
@@ -188,6 +192,42 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 所以超限是**明确拒绝 + 报错可见**，不是静默截断，也不是静默成功。上限的副作用要说清楚：一旦某个列表满了，后续添加会以「保存失败」的形式暴露，用户需要先删歌才能继续加——这是有意的取舍（挡住无限追加写爆存储），而不是遗漏。
 
+## 生成物与源码同步（本仓库的一条不变量）
+
+`prototypes/version-adapter/mv3-writable/` 下有三个文件是**生成物**，不允许手改：
+
+| 生成物 | 由什么生成 | 生成脚本 |
+| --- | --- | --- |
+| `worker.js` | `list-store.mjs` + `worker-bridge.txt` | `node build-worker.mjs` |
+| `lists-bundle.js` | `list-store.mjs` + `adapter.mjs` 的会话段 + `isolated-lists.mjs` | `node build-isolated.mjs` |
+| `capability-main.js` | `adapter.mjs` 的能力段 + `capability-bridge.txt` | `node build-main.mjs` |
+
+**不变量：生成物必须逐字节等于「用当前源码重新生成」的结果。** 破了它不会让测试变红，只会让测试跑的是旧产物——「全绿但验的是别的东西」是最难发现的一类失真，所以这条要单独验证。
+
+**验证命令（在 `prototypes/version-adapter/mv3-writable/` 下，改完源码或改完生成物都要跑）**：
+
+```powershell
+# 1. 先记下已提交版本的哈希
+git hash-object worker.js lists-bundle.js capability-main.js
+# 2. 重新生成
+node build-worker.mjs; node build-isolated.mjs; node build-main.mjs
+# 3. 再取一次哈希：两次必须完全相同，且 git status 里这三个文件不得出现改动
+git hash-object worker.js lists-bundle.js capability-main.js
+git status --short
+```
+
+本轮实测（重建后连跑两次 build，三个文件两次哈希完全一致、`git status` 对这三个文件无输出）：
+
+| 生成物 | git blob（LF 归一） | 工作树字节 | SHA-256（工作树字节） |
+| --- | --- | --- | --- |
+| `worker.js` | `411124695ff9a8569bb561055c40abba4b773226`（16 344 B，本身即 LF，无 CRLF） | 16 344 B | `699C270B0638A5217E9636CC8A7352EC778A73FEE469F1E2EB580B798BE00DFE` |
+| `lists-bundle.js` | `82627f636bf730721f217e6fd542da05321e862d`（32 942 B，LF） | 33 231 B（CRLF） | `07C84EACCCF34A320C22B2C178B12BEE2CC332EF4CFD0C03B9D1587839C83A3C`（CRLF 字节）；LF 归一后是 `9D7855947F2415D9690C87C59AF1BD6A0E38DDAC27D48232C601ADB5C99793B9` |
+| `capability-main.js` | 与集成分支相同（本票未改动） | — | `C6B43FC47AD9FDFC33067EC24C175A74487348FD053218663D4E296CC2A95449` |
+
+**为什么必须分开写「git blob」与「工作树字节」**：仓库是 `core.autocrlf=true`，同一个文件在仓库里存 LF、在工作树里可能是 CRLF，两者字节数与 SHA-256 都不一样（`lists-bundle.js` 就差 289 B，正是它的行数）。判断「生成物是否等于源码」要用 git blob（跨检出稳定），判断「磁盘上这坨字节是什么」才用工作树字节。同一个数字换个语境就变成错的——#2 那轮已经踩过一次，这里显式分开。
+
+**本轮修掉的一处真实失配**：`aa207c8` 给 `list-store.mjs` 加了 6 行注释（`LIMITS.items` 的依据），但没有重跑 build，于是提交的 `worker.js`（16 024 B / `5387A4B6…`）和 `lists-bundle.js`（32 596 B / `1171B496…`）落后于源码。差异经 `git diff` 逐行核对**恰好是那 6 行注释**（两个文件各 +6 行、0 删除），属于**零行为差异**；重建后 `npm run test:all` 仍是 141 tests / 128 pass / 0 fail / 13 skip，与重建前一致，没有因为重建出现任何测试结果变化——这正是「零行为差异」的实证，而不是只看 diff 就宣布它无害。
+
 ## 复现
 
 ```powershell
@@ -195,10 +235,13 @@ Set-Location '.\prototypes\version-adapter'
 $env:MOEKOE_TEST_ELECTRON = '<复制运行时目录>\MoeKoe Music.exe'
 # 改了 test/mv3-electron.cjs 之后必须逐字节复制到副本入口
 Copy-Item -LiteralPath 'test\mv3-electron.cjs' -Destination '<复制运行时目录>\resources\app\index.cjs' -Force
-npm test                                              # 纯 Node，约 0.3 s
+npm test                                              # 纯 Node 子集，82 项，约 0.9 s
+npm run test:all                                      # 全份，141 项（128 pass / 13 skip），约 156 s
 node --test --test-name-pattern='the first enable files the host queue' test/mv3-session.test.mjs
 node --test --test-name-pattern='browsing a list never starts|each account keeps its own|a signed-out enable|writable write needs' test/mv3-session.test.mjs
 ```
+
+改动 `mv3-writable/` 下的源码后，还要在 `mv3-writable/` 里重跑 `node build-worker.mjs` / `node build-isolated.mjs` / `node build-main.mjs`，并按「生成物与源码同步」一节的命令核对两次哈希一致。
 
 判定「真实开播」的依据是 Electron 的 `media-started-playing` 事件加上宿主 `player.currentSong` 的实际值，不是包装函数的返回值、不是队列数组顺序、也不是调用次数。
 
