@@ -31,22 +31,28 @@ async function workerStore({ id = 'moekoe-extension-id', seed } = {}) {
 // 假 MAIN 能力层：一个宿主队列、一个当前曲，以及被真正调用过的播放动作。
 function hostStub({ queue = [], accountId = '900000001', current = null } = {}) {
   const plays = [];
+  const pauses = [];
   let songs = queue.map(song => ({ ...song }));
   let now = current;
+  let playing = Boolean(current);
   return {
     plays,
+    pauses,
     get queue() { return songs.map(song => ({ ...song })); },
     get current() { return now; },
+    get playing() { return playing; },
     async capability(action, payload) {
       // 未登录时宿主没有账号：能力层如实报告「未登录」（与 capability-bridge.txt 的 snapshot 分支一致）。
       if (accountId === null) return { ok: false, kind: 'signed-out', error: '未登录' };
-      if (action === 'snapshot') return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing: Boolean(now) };
-      if (action === 'play') { plays.push({ ...payload }); now = { ...payload }; return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing: true }; }
+      if (action === 'snapshot') return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing };
+      if (action === 'play') { plays.push({ ...payload }); now = { ...payload }; playing = true; return { ok: true, accountId, queue: songs.map(song => ({ ...song })), current: now, playing: true }; }
+      // pause：宿主 pause 之后 currentSong 仍留着上一首，只有 playing 变假（与 #2 观察一致）。
+      if (action === 'pause') { pauses.push(true); playing = false; return { ok: true, playing: false }; }
       return { ok: false, error: 'unsupported action' };
     },
-    switchTo(next) { accountId = next; songs = []; now = null; },
+    switchTo(next) { accountId = next; songs = []; now = null; playing = false; },
     setQueue(next) { songs = next.map(song => ({ ...song })); },
-    setCurrent(song) { now = song ? { ...song } : null; }
+    setCurrent(song) { now = song ? { ...song } : null; playing = Boolean(now); }
   };
 }
 
@@ -210,5 +216,132 @@ test('a signed-out host enables no lists and writes nothing', async () => {
   assert.deepEqual(store.writes, []);
   // 这一层没有被要求播任何东西，所以宿主播放动作一个都没发生。
   assert.deepEqual(host.plays, []);
+  await lists.close();
+});
+test('a menu pick appends to a non-current list and leaves playback completely alone', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const opened = await lists.open();
+  assert.equal(opened.current, 0);
+  const lease = lists.lease();
+  const after = await lists.addTo(2, { hash: 'X', name: 'X 歌名' }, lease);
+  assert.equal(after.ok, true);
+  assert.deepEqual(after.outcome, { status: 'appended', length: 1 });
+  // 目标列表末尾追加，当前/浏览列表与各自记录都不动。
+  assert.deepEqual(after.lists.map(list => list.count), [2, 0, 1, 0, 0]);
+  assert.equal(after.current, 0);
+  assert.equal(after.browsing, 0);
+  assert.equal(after.lists[0].record, opened.lists[0].record);
+  assert.equal(after.lists[2].record, null);
+  // 真正的观察点：宿主既没换歌，也没暂停、没重播。
+  assert.deepEqual(host.plays, []);
+  assert.deepEqual(host.pauses, []);
+  assert.equal(host.current.hash, 'A');
+  assert.equal(host.playing, true);
+  assert.deepEqual(store.doc().accounts['900000001'].lists[2].items, [online('X', 'X 歌名')]);
+  await lists.close();
+});
+
+test('picking a song the target list already has only says so and moves nothing', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const lease = lists.lease();
+  await lists.addTo(1, { hash: 'X', name: 'X' }, lease);
+  const again = await lists.addTo(1, { hash: 'X', name: 'X' }, lease);
+  assert.equal(again.outcome.status, 'duplicate');
+  assert.match(again.outcome.hint, /已存在/);
+  assert.deepEqual(again.lists.map(list => list.count), [1, 1, 0, 0, 0]);
+  assert.deepEqual(host.plays, []);
+  assert.deepEqual(store.doc().accounts['900000001'].lists[1].items, [online('X')]);
+  await lists.close();
+});
+
+test('a same-hash song from another source asks first and only writes the choice it is given', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const lease = lists.lease();
+  await lists.addTo(3, { hash: 'X', name: 'X 在线' }, lease);
+  const conflicted = await lists.addTo(3, { hash: 'X', fileid: 'cloud-x', isCloud: true, name: 'X 云盘' }, lease);
+  assert.equal(conflicted.ok, true);
+  assert.equal(conflicted.outcome.kind, 'conflict');
+  assert.equal(conflicted.outcome.existing.source, 'online');
+  // 问的时候一个字段都不写：列表里还是原来那条。
+  assert.deepEqual(store.doc().accounts['900000001'].lists[3].items, [online('X', 'X 在线')]);
+  const replaced = await lists.addTo(3, { hash: 'X', fileid: 'cloud-x', isCloud: true, name: 'X 云盘' }, lease, 'replace');
+  assert.equal(replaced.outcome.status, 'replaced');
+  assert.deepEqual(replaced.lists.map(list => list.count), [1, 0, 0, 1, 0]);
+  assert.deepEqual(store.doc().accounts['900000001'].lists[3].items, [{ source: 'cloud', id: 'cloud-x', hash: 'X', name: 'X 云盘' }]);
+  assert.deepEqual(host.plays, [], '冲突处理也不许动播放');
+  await lists.close();
+});
+
+test('a pick from a menu opened before an account switch is refused and writes nothing', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const staleLease = lists.lease();
+  // 菜单还开着的时候换了账号，而且新账号的列表已经加载好了：
+  // 这时唯一挡在旧菜单与 B 账号列表之间的就是捕获时的租约（验收 6）。
+  host.switchTo('900000002');
+  host.setQueue(hostSongs('D'));
+  await lists.refresh();
+  const refused = await lists.addTo(0, { hash: 'X', name: 'X' }, staleLease);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /过期操作/);
+  // B 账号的分区是 refresh 打开的，空的就是空的：旧菜单那首歌没写进去，A 的列表也没被波及。
+  const fresh = store.doc().accounts['900000002'];
+  assert.deepEqual(fresh.lists.map(list => list.items.length), [0, 0, 0, 0, 0]);
+  assert.deepEqual(fresh.records, [null, null, null, null, null]);
+  assert.deepEqual(store.doc().accounts['900000001'].lists.map(list => list.items.length), [1, 0, 0, 0, 0]);
+  assert.deepEqual(host.plays, []);
+  await lists.close();
+});
+
+test('clearing the current list stops the host first; clearing another list does not', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const lease = lists.lease();
+  await lists.addTo(1, { hash: 'X', name: 'X' }, lease);
+
+  // 清别的列表：宿主照常播，条目与记录清掉，当前列表不受影响。
+  const askedOther = await lists.requestClear(1);
+  const other = await lists.confirmClear(askedOther.request.token, 1);
+  assert.equal(other.stopped, false);
+  assert.deepEqual(host.pauses, []);
+  assert.equal(host.playing, true);
+  assert.equal(host.current.hash, 'A');
+  assert.deepEqual(other.lists.map(list => list.count), [2, 0, 0, 0, 0]);
+  assert.equal(other.lists[0].record, 'A');
+
+  // 清当前列表：先让宿主停下，再清条目与记录。
+  const askedCurrent = await lists.requestClear(0);
+  const current = await lists.confirmClear(askedCurrent.request.token, 0);
+  assert.equal(current.stopped, true);
+  assert.deepEqual(host.pauses, [true]);
+  assert.equal(host.playing, false);
+  assert.deepEqual(current.lists.map(list => list.count), [0, 0, 0, 0, 0]);
+  assert.deepEqual(current.lists[0].record, null);
+  assert.deepEqual(store.doc().accounts['900000001'].records, [null, null, null, null, null]);
+  await lists.close();
+});
+
+test('a clear that was never confirmed changes nothing', async () => {
+  const store = await workerStore();
+  const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  await lists.requestClear(0);
+  const after = await lists.refresh();
+  assert.deepEqual(after.lists.map(list => list.count), [2, 0, 0, 0, 0]);
+  assert.deepEqual(host.pauses, []);
+  assert.equal(host.playing, true);
   await lists.close();
 });
