@@ -62,7 +62,7 @@ app.whenReady().then(async () => {
   if (path.resolve(manager.getExtensionsDirectory()) !== path.resolve(profile, 'extensions')) throw new Error('Manager directory escaped isolated profile');
   await manager.loadChromeExtensions();
   // 只装了一个原型扩展；名单按场景选期望名字，用于报告里核对装的是哪一份。
-  const expectedName = ['writable-', 'lists-'].some(prefix => (process.env.MOEKOE_TEST_SCENARIO || '').startsWith(prefix)) ? 'MoeKoe writable bridge prototype' : 'MoeKoe isolated diagnostic prototype';
+  const expectedName = ['writable-', 'lists-'].some(prefix => (process.env.MOEKOE_TEST_SCENARIO || '').startsWith(prefix)) ? '多播放列表' : 'MoeKoe isolated diagnostic prototype';
   const loaded = manager.getLoadedExtensions().find(item => item.name === expectedName) ?? manager.getLoadedExtensions()[0];
   if (!loaded) throw new Error('Manager did not load the prototype extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
