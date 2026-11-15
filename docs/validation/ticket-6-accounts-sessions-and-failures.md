@@ -123,7 +123,7 @@ assert.equal(observed.reload.startedAfter, observed.reload.startedBefore, 'the p
 
 ### 3.1 切换账号：旧账号落盘、宿主暂停、新账号空五列表
 
-`lists-account`（Electron，3447 ms，绿）：
+`lists-account`（Electron，绿；耗时 3447 ms 为本次观测值，每轮抖动，合并后复核一轮为 3036.1 ms——毫秒数不可比对）：
 
 ```text
 ready.lists            [2,0,0,0,0]      imported {count:2, skipped:0}
@@ -185,7 +185,7 @@ panelsAfterReload 1
 ### 3.4 Worker 挂起与唤醒
 
 Electron `writable-lifecycle`（`the stored lists survive the worker being left idle for 45 seconds and report whether it restarted`，
-48095 ms，绿）：空闲 ≥ 45 s 后 `before.ok === true`、`after.ok === true`、`after.instance` 是字符串；
+耗时 48095 ms（本次观测值，每轮抖动；合并后复核一轮为 47983.7 ms），绿）：空闲 ≥ 45 s 后 `before.ok === true`、`after.ok === true`、`after.instance` 是字符串，
 若 `instance` 没变则要求 `after.answered > before.answered`（证明 Worker 真的被回收过）。
 
 ### 3.5 快速切换：延迟保存、延迟解析、旧上下文
@@ -246,7 +246,11 @@ Electron `ordinary-single-loop`（`ordinary append leaves the current track loop
   `messages.filter(m => m.action === 'open').length <= 2`（旧代码在 12 次 flush 里会到 12 次）、
   `doc()` 与种子逐字节相等。
 
-### 3.10 红 → 绿记录（真实报错原文）
+### 3.10 红 → 绿记录（当时逐字记录，非可复现证据）
+
+> **性质说明**：本节是开发当时把报错原文抄下来的**历史记录**。合并后**没有**重新构造这些变异来复现报错，
+> 因此除 §4 表里明确标注「已重跑复核」的三条（B、D、E）之外，本节的行号是当时的行号、报错是当时的报错，
+> **不作为可复现证据**；可复现的只有 §4 的变异实验。
 
 | 行为 | 先红的报错 | 位置 |
 | --- | --- | --- |
@@ -268,14 +272,103 @@ Electron `ordinary-single-loop`（`ordinary append leaves the current track loop
 | --- | --- | --- |
 | A2：去掉 `persist()` 的账号/代次守卫 **且** 去掉 `openAccount()` 的失败归属重置 | `test/isolated-panel.test.mjs:436` `a save failure of the old account is not reported on the new account` | `AssertionError [ERR_ASSERTION]: 旧账号的保存失败不得显示在新账号上（验收 5）` |
 | A：只去掉 `persist()` 的两条守卫 | 无（全绿） | 说明这两条与归属重置是冗余的两层；只去掉一层不改变可观察行为，同时去掉才红（A2）。延迟保存那条测试仍然绿，因为在途写入被串行链挡在切换之前，失败一定在切换之前结算 |
-| B：`if (previous !== null) await stopPlayback();` → `if (true)` | `:491` `switching accounts saves the old account, pauses the host and gives the new account five empty lists`；`:512` `a refresh without an account change never pauses playback` | `切换账号要暂停宿主播放`；`账号没变就不许暂停` |
+| B：`isolated-lists.mjs` 的 `if (previous !== null) await stopPlayback();` → `if (true) await stopPlayback();`（**合并后已重跑复核**） | 只跑 `test/isolated-panel.test.mjs`：**11 条红 / 23 条**（12 pass）；panel + `isolated-lists` + `list-session` 三个文件一起跑：**15 条红 / 62 条**（47 pass）。红的测试名与行号见 §4.1 | `AssertionError [ERR_ASSERTION]: 切换账号要暂停宿主播放`、`账号没变就不许暂停`，其余是「不该暂停却收到 pause」造成的 `pauses` 断言失败 |
 | C：去掉 `PANEL_MARK` 占位，只留 DOM 查重 | `:609` `a second injection that arrives while the first is still waiting for sign-in adds nothing` | `AssertionError [ERR_ASSERTION]: 等待登录期间也不许叠第二份监听`，`2 !== 1` |
-| D：`selectSong()` 恢复 `doc.current = index; persist()` | `:404`、`:414`、`:425` 三条失败测试 | `AssertionError [ERR_ASSERTION]: 失败的播放不提交当前列表变更（验收 8）`，`1 !== 0` |
-| E：失败分支不写 `dataset.ready` | `:174`、`:196` | `SyntaxError: "undefined" is not valid JSON` |
+| D：`adapter.mjs` 的 `selectSong()` 里重新加回 `doc.current = index; persist(account.id);`（**合并后已重跑复核**） | 只跑 `test/isolated-panel.test.mjs`：**3 条红 / 23 条**（20 pass）；三个文件一起跑：**5 条红 / 62 条**（57 pass），多出的两条是 §2.3 登记的改名契约用例。清单见 §4.2 | `AssertionError [ERR_ASSERTION]: 失败的播放不提交当前列表变更（验收 8）`，`1 !== 0` |
+| E：`mv3-writable/isolated.js` 失败分支删掉 `box.dataset.ready = JSON.stringify(opened);`（**合并后已重跑复核，可照抄复现**） | `test/isolated-panel.test.mjs:174`、`:196` 两条红 / 23 条（21 pass） | `SyntaxError: "undefined" is not valid JSON`（见下方最小 diff） |
 
-结论：D 与 B 的变异各打掉 2–3 条测试，说明这些断言真的绑在行为上；A 的冗余如实记录，没有为了"看起来都有覆盖"而编造。
+### 4.1 变异 B 的红（合并后重跑，两个口径）
+
+命令（只跑 panel）：`node --test --test-timeout=60000 test/isolated-panel.test.mjs` → `tests 23 / pass 12 / fail 11`。
+
+| # | 测试（文件:行） |
+| --- | --- |
+| 1 | `test/isolated-panel.test.mjs:212` `dragging a song in the panel saves the new order and never touches playback` |
+| 2 | `test/isolated-panel.test.mjs:233` `the playing entry has no per-song delete, and removing another entry keeps the music playing` |
+| 3 | `test/isolated-panel.test.mjs:255` `clearing the current list takes two clicks, stops playback and leaves the mode alone` |
+| 4 | `test/isolated-panel.test.mjs:279` `clearing another list leaves the current music untouched` |
+| 5 | `test/isolated-panel.test.mjs:331` `a local entry whose file is gone keeps its place and the panel says why it did not play` |
+| 6 | `test/isolated-panel.test.mjs:404` `an online entry whose request fails keeps its place, its record and the current list` |
+| 7 | `test/isolated-panel.test.mjs:414` `a local entry whose folder permission was revoked keeps its place and names the permission` |
+| 8 | `test/isolated-panel.test.mjs:425` `a cloud entry that cannot be resolved after login expiry keeps its place and its source` |
+| 9 | `test/isolated-panel.test.mjs:491` `switching accounts saves the old account, pauses the host and gives the new account five empty lists` |
+| 10 | `test/isolated-panel.test.mjs:512` `a refresh without an account change never pauses playback` |
+| 11 | `test/isolated-panel.test.mjs:520` `signing out pauses playback once and never creates a visitor list set` |
+
+三个文件一起跑（`test/isolated-panel.test.mjs test/isolated-lists.test.mjs test/list-session.test.mjs`）→
+`tests 62 / pass 47 / fail 15`，比上面多 4 条：
+
+| # | 测试（文件:行） |
+| --- | --- |
+| 12 | `test/isolated-lists.test.mjs:236` `a menu pick appends to a non-current list and leaves playback completely alone` |
+| 13 | `test/isolated-lists.test.mjs:322` `clearing the current list stops the host first; clearing another list does not` |
+| 14 | `test/isolated-lists.test.mjs:352` `a clear that was never confirmed changes nothing` |
+| 15 | `test/isolated-lists.test.mjs:527` `a restart restores names, songs, order, records, the current list and the browsing list without playing` |
+
+原因：变异后**任何一次 `attach()` 都会暂停宿主**，而上面这些测试都要求「不该暂停时一次 `pause` 都没有」
+（`pauses === []`）或要求「不该开播时也不许被暂停打断」，于是集体变红。上一版只记了 `:491`/`:512` 两条，
+是漏报——它俩只是恰好把「暂停」写进断言的显式用例。
+
+### 4.2 变异 D 的红（合并后重跑，两个口径）
+
+只跑 panel → `tests 23 / pass 20 / fail 3`：
+
+| # | 测试（文件:行） |
+| --- | --- |
+| 1 | `test/isolated-panel.test.mjs:404` `an online entry whose request fails keeps its place, its record and the current list` |
+| 2 | `test/isolated-panel.test.mjs:414` `a local entry whose folder permission was revoked keeps its place and names the permission` |
+| 3 | `test/isolated-panel.test.mjs:425` `a cloud entry that cannot be resolved after login expiry keeps its place and its source` |
+
+三个文件一起跑 → `tests 62 / pass 57 / fail 5`，多出的两条正是 §2.3 里为「当前列表推迟到真开播」而改名的契约用例：
+
+| # | 测试（文件:行） |
+| --- | --- |
+| 4 | `test/isolated-lists.test.mjs:114` `clicking a song hands back the song to start and only makes its list current once the host really started it` |
+| 5 | `test/list-session.test.mjs:153` `choosing a song hands back the song and only commits the current list after a real start` |
+
+### 4.3 变异 E 的最小可复现 diff
+
+文件 `prototypes/version-adapter/mv3-writable/isolated.js`，`start()` 的永久失败分支里**只删这一行**
+（当前文件第 276 行，删除后其余行原样不动）：
+
+```diff
+@@ -271,7 +271,6 @@
+       if (opened.kind !== 'signed-out') {
+         delete box.dataset.waiting;
+         box.dataset.failed = typeof opened.kind === 'string' ? opened.kind : 'unavailable';
+-        box.dataset.ready = JSON.stringify(opened);
+         mount();
+         output.textContent = '列表读取失败：' + String(opened.error ?? '未知原因');
+         return;
+```
+
+复现命令与结果（本次实测）：
+
+```text
+$ node --test --test-timeout=60000 test/isolated-panel.test.mjs
+ℹ tests 23
+ℹ pass 21
+ℹ fail 2
+✖ damaged stored data stops the panel with a reason instead of waiting for a login forever (2.1315ms)
+✖ an unknown stored format also stops the panel and keeps the file untouched (3.1915ms)
+  SyntaxError: "undefined" is not valid JSON
+```
+
+原因：两条测试都要 `JSON.parse(box.dataset.ready)` 读失败原因；删掉那一行后 `dataset.ready` 是 `undefined`，
+`JSON.parse(undefined)` 抛 `SyntaxError`。注意这一行**必须只删这一处**——`start()` 成功路径末尾（第 295 行）
+另有一次 `box.dataset.ready = JSON.stringify({...})`，删错那一处不会得到这个报错。
+
+### 4.4 结论
+
+变异 B 打掉 15 条（panel 口径 11 条）、D 打掉 5 条（panel 口径 3 条）、C 打掉 1 条、E 打掉 2 条，
+说明这些断言确实绑在行为上；A 只去一层守卫全绿，是如实记录的冗余（见 §6 第 5 条），
+没有为了「看起来都有覆盖」而编造。
 
 ## 5 测试数字
+
+> **判据是项数与 pass/fail，毫秒数不可比对。** 下表里的耗时全部是「本次观测值，每轮抖动」——
+> 同一份代码在同一台机器上重跑，耗时会在几十秒的范围里漂移（本票实测 169434 ms / 175926.97 ms / 189315.01 ms）。
+> 括号里给出合并后复核轮的读数，只为说明抖动幅度，不作为判据。
 
 ### 5.1 纯 Node（`npm test`，11 个文件）
 
@@ -286,15 +379,15 @@ Electron `ordinary-single-loop`（`ordinary append leaves the current track loop
 | 片 3 后 | 144 | 144 | 0 | 0 | — |
 | 片 4 后 | 147 | 147 | 0 | 0 | — |
 | 片 6 后 | 153 | 153 | 0 | 0 | — |
-| 收尾（本票最终） | 154 | 154 | 0 | 0 | 1381 ms |
+| 收尾（本票最终） | 154 | 154 | 0 | 0 | 1381 ms（本次观测值，每轮抖动；复核轮 1258.9 ms） |
 
 ### 5.2 全份（`MOEKOE_TEST_ELECTRON=... npm run test:all`，13 个文件）
 
 | 时点 | tests | pass | fail | skip | duration |
 | --- | --- | --- | --- | --- | --- |
-| 基线 | 200 | 187 | 0 | 13 | ~165–172 s |
-| 本票收尾前一次 | 215 | 202 | 0 | 13 | 188353 ms |
-| 本票收尾（最终） | 216 | 203 | 0 | 13 | 169434 ms |
+| 基线 | 200 | 187 | 0 | 13 | ~165–172 s（历史观测） |
+| 本票收尾前一次 | 215 | 202 | 0 | 13 | 188353 ms（本次观测值，每轮抖动；复核轮 189315.01 ms） |
+| 本票收尾（最终） | 216 | 203 | 0 | 13 | 169434 ms（本次观测值，每轮抖动；复核轮 175926.97 ms） |
 
 13 个 skip 全部是 `test/mv3-session.test.mjs:793` 的 `retiredPending`（用户已取消插件待播，保留历史证据）。
 
@@ -336,12 +429,14 @@ npm run test:all
 ℹ pass 203
 ℹ fail 0
 ℹ skipped 13
-ℹ duration_ms 169434.5941
+ℹ duration_ms 169434.5941        ← 本次观测值，每轮抖动
 ```
 
 与基线（200 / 187 / 0 / 13）相比：+16 条测试、+16 条通过、0 失败、skip 不变。
 比上一次（215 / 202）多的那一条就是本票最后补的延迟保存测试。
-本票期间共跑全份 3 次（收尾前 1 次 188353 ms、最终 1 次 169434 ms、另 1 次为片 2 前的基线核对）。
+本票期间共跑全份 3 次（收尾前 1 次 188353 ms、最终 1 次 169434 ms、另 1 次为片 2 前的基线核对）；
+合并后复核又跑了 2 次，项数与 pass/fail 完全一致（216 / 203 / 0 / 13），耗时分别为 175926.97 ms 与 189315.01 ms，
+正好说明毫秒数不可比对。
 
 ## 6 已知限制
 
