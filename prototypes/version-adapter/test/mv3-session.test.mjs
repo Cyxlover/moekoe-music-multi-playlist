@@ -458,8 +458,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.ordinary.modeBefore, result.ordinary.modeAfter);
     }
     if (scenario === 'ordinary-append') {
-      assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a']);
-      assert.deepEqual(result.ordinary.after, ['online:PROTO_ONLINE_A', 'local:fixture/local-a', 'cloud:fixture-cloud-a', 'online:FIXTURE_ADDED']);
+      // Identity follows the host hash for every source: the queue entry the host really keeps carries
+      // `hash` and nothing else stable, and `localSong:<hash>` is the key of the host file-handle record.
+      // The fixture also carries cacheKey/fileid, which belong to the local/cloud page objects, not to queue entries.
+      assert.deepEqual(result.ordinary.before, ['online:PROTO_ONLINE_A', 'local:PROTO_LOCAL_A', 'cloud:PROTO_CLOUD_A']);
+      assert.deepEqual(result.ordinary.after, ['online:PROTO_ONLINE_A', 'local:PROTO_LOCAL_A', 'cloud:PROTO_CLOUD_A', 'online:FIXTURE_ADDED']);
       assert.equal(result.ordinary.accountBefore, '900000001');
       assert.equal(result.ordinary.accountAfter, '900000001');
       assert.equal(result.ordinary.playingBefore, false);

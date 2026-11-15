@@ -197,7 +197,7 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 | 5 | 本地文件丢失/权限失效：提示原因、保留条目、不删不复制源文件、不破坏原播放 | Electron `lists-sources`：无记录条目 `kind:'no-record'`、起播次数与当前曲/播放状态全不变、队列 4 行原样；权限失效条目 `kind:'no-permission'`、`error` 含「权限」、队列 5 行原样；面板 `a local entry whose file is gone keeps its place and the panel says why it did not play`（`hint` 以「播放失败：」开头、条目仍在）；`resolving a local source never writes to the host database and never touches the source file`（假存储记下 put/delete/clear/add，实测为空） | 通过（真实组件 + 合成载荷） |
 | 6 | 云盘指定条目点播、记录与恢复走真实云盘解析路径，不因共用 hash 误播在线版本 | Electron `lists-sources`：云盘 `A`（队列里同时有在线 `A`）→ 当前曲 `{hash:'A', source:'cloud'}`；云盘 `CLOUD_X` → 当前曲 cloud；`isolated-lists`：`the record is a cloud identity and a cloud entry resumes as the cloud entry` | 通过（真实宿主 + 合成云盘应答） |
 | 7 | 云盘条目与异步解析绑定账号代次：旧账号结果不写入、不触发新账号播放；无权限/登录失效/资源不可用要提示并保留条目，不存凭证 | `local-cloud-sources`：`a cloud result is only valid for the account generation that asked for it`；`isolated-lists`：`a cloud play started on one account can never write its record into the next account`；Electron `lists-cloud-account`：`/user/cloud/url` 挂在途时切账号 → `{ok:false, kind:'stale-account'}`、队列不变、新账号存档根本没被创建 | 部分：不写入已证；**宿主自己那笔在途解析在切账号后仍然开播**（见 6 节缺口），插件无权取消 |
-| 8 | 单列表单 hash 来源规则沿用宿主全局模式；当前曲为本地/云盘时追加在线歌曲只加末尾、不切歌、不改模式、整理不损坏来源 | `isolated-lists`：`adding an online song while a local song is current appends at the end and leaves the record alone`（`status:'appended'`、`host.plays` 为空、当前曲与宿主队列长度不变、记录不变、顺序 `['A','local_FIXTURE','X']`）、`reordering a mixed list keeps every source and the record` | 通过（真实组件 + 合成载荷） |
+| 8 | 单列表单 hash 来源规则沿用宿主全局模式；当前曲为本地/云盘时追加在线歌曲只加末尾、不切歌、不改模式、整理不损坏来源 | `isolated-lists`：`adding an online song while a local song is current appends at the end and leaves the record alone`（`status:'appended'`、`host.plays` 为空、当前曲与宿主队列长度不变、记录不变、顺序 `['A','local_FIXTURE','X']`）、`reordering a mixed list keeps every source and the record`；Electron `ordinary-append`：`appending an ordinary online entry preserves three source identities and paused state`（真宿主队列前 3 行身份 `online:PROTO_ONLINE_A / local:PROTO_LOCAL_A / cloud:PROTO_CLOUD_A`，追加后为 4 行、账号与暂停态不变、`preparationRequests 0`） | 通过（真实组件 + 真实宿主） |
 | 9 | 同一多列表会话边界覆盖保存、播放、恢复与失败；取消菜单不删已有本地/云盘条目 | 本轮全部 `isolated-lists` + `isolated-panel` 用例都跑真 `worker.js` + 真 `isolated.js`/`lists-bundle.js`；`a failed play leaves the previous record in place instead of writing a song that never started` 证明失败后条目 2 行仍在、来源 `['online','local']` | 通过（真实组件） |
 | 10 | 真实本地访问、云盘鉴权、三来源开播、重启恢复仅在另获授权环境核验；未验证项保留未完成 | 本文件第 6 节 | 未验证（移交 #7） |
 
@@ -215,6 +215,19 @@ addSongToQueue: async (a, o, s, c, l = !0, u = '', d = []) => {
 4. **`commitPlayEffect` 用旧租约提交**（红）：账号在播放途中切换后，新账号存档出现 `records[0] = CLOUD_X`
    （旧结果写进了新账号）。绿：`commitPlayEffect` 先 `await attach()` 取快照，代次前进 → 旧令牌失效 → 一个字段都不写；
    新账号连存档都不再被创建。
+
+### 4.1 因"身份改用宿主 hash"而更新的既有期望（不是为了让测试变绿而改断言）
+
+身份语义是本票的设计决定（见 1.1、2.1）：**队列条目只有 `hash` 是可依赖的稳定键**，`cacheKey` 属于本地音乐页
+扫描对象、`fileid`/`kv_id` 属于云盘页列表对象。旧的原型测试用的是"页面对象身份"，所以下列旧期望随决定一起改，
+每一处都同时补了能证明新语义的断言：
+
+| 文件:行 | 改动 | 理由 |
+| --- | --- | --- |
+| `test/append-rules.test.mjs:147` | `cloud:cloud-a` → `cloud:A` | 云盘条目按 hash 取身份 |
+| `test/list-session.test.mjs:272-282` | 本地/云盘 id 由页面键改为 `LOCAL_A` / `CLOUD_B`（fixture 仍带 `cacheKey`/`fileid`/`url`，用于证明这些字段不被采信） | 同上；且 fixture 里保留 File/句柄/临时 URL 正是为了证明它们进不了持久化 |
+| `test/isolated-lists.test.mjs`（原 `id:'cloud-x'`） | → `id:'X'` | 同上 |
+| `test/mv3-session.test.mjs:461-462` | `local:fixture/local-a` → `local:PROTO_LOCAL_A`、`cloud:fixture-cloud-a` → `cloud:PROTO_CLOUD_A` | 夹具那两行同时带 `hash` 与 `cacheKey`/`fileid`；按新语义身份取 `hash`。实测：改前该场景红（`+ local:PROTO_LOCAL_A` vs `- local:fixture/local-a`），改后 Electron 真跑 1456 ms 通过 |
 
 ## 5. 变异 / 负向验证（真的会红）
 
