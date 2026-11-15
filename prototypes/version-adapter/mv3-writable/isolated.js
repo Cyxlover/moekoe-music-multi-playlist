@@ -211,22 +211,26 @@
     box.dataset.menu = JSON.stringify({
       active: menu.active(), root: Boolean(menuRoot && menuRoot.isConnected),
       names: entries.map(entry => entry.name), entries, context: menu.context()
-    });
-  };
+    });  };
 
   const menuTick = async () => {
-    if (!menu || closed || !view || view.ok !== true) return;
-    const root = document.querySelector('.context-menu');
-    if (!root) { if (menu.active()) { menu.hide(); menuRoot = null; reportMenu(); } return; }
-    if (menu.active() && menuRoot === root) return;
-    const answer = await capability('context');
-    // 宿主菜单不是从歌曲行开出来的（或尚未捕获到上下文）时什么都不加：宁可不出现，也不猜身份。
-    if (answer.ok !== true || !answer.context || !answer.context.hash) return;
-    menuRoot = root;
-    menuSong = () => ({ hash: answer.context.hash, name: answer.context.name });
-    menuLease = ui.lease();
-    menu.show(root, view.lists, { hash: answer.context.hash, name: answer.context.name });
-    reportMenu();
+    try {
+      if (!menu || closed || !view || view.ok !== true) return;
+      const root = document.querySelector('.context-menu');
+      if (!root) { if (menu.active()) { menu.hide(); menuRoot = null; reportMenu(); } return; }
+      if (menu.active() && menuRoot === root) return;
+      const answer = await capability('context');
+      // 宿主菜单不是从歌曲行开出来的（或尚未捕获到上下文）时什么都不加：宁可不出现，也不猜身份。
+      if (answer.ok !== true || !answer.context || !answer.context.hash) return;
+      menuRoot = root;
+      menuSong = () => ({ hash: answer.context.hash, name: answer.context.name });
+      menuLease = ui.lease();
+      menu.show(root, view.lists, { hash: answer.context.hash, name: answer.context.name });
+      reportMenu();
+    } catch (error) {
+      // 真实错误不该静默：写进面板输出，测试与用户都看得到，而不是让菜单悄悄少一项。
+      output.textContent = JSON.stringify({ menu: String((error && error.message) || error) });
+    }
   };
 
   // 没有 MutationObserver 的环境（Node 里的假 DOM）照样能跑面板，只是没有在线菜单这一项。

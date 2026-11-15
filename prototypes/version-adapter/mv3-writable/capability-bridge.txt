@@ -116,6 +116,7 @@ function installMenuCapture(host) {
     } catch { /* 载荷读不到就不记：宁可没有上下文，也不猜身份 */ }
     return Reflect.apply(original, this, arguments);
   };
+  // 只做观察与转交：不改变参数、不改变返回、不吞异常，原方法的语义与错误原样透传。
   captured.set(owner, { original, wrapper });
   owner.exposed.openContextMenu = wrapper;
   return true;
