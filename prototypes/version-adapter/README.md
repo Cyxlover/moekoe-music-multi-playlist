@@ -34,6 +34,16 @@ npm run test:all
 
 `mv3-session` 与 `prepare-runtime` 都需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量时测试会**明确失败并说明原因**，不会静默跳过。
 
+### `mv3-writable/` 下的生成物
+
+`worker.js`、`lists-bundle.js`、`capability-main.js` 由源码生成，不要手改。改了 `list-store.mjs`、`adapter.mjs`、`isolated-lists.mjs` 或对应的 `*-bridge.txt` 之后，必须在 `mv3-writable/` 里重跑：
+
+```powershell
+node build-worker.mjs; node build-isolated.mjs; node build-main.mjs
+```
+
+**不变量：生成物必须逐字节等于用当前源码重新生成的结果。** 破了它测试不会红，只会让测试跑旧产物。核对办法：重跑上面三条命令后 `git status` 对这三个文件应无输出（或 `git hash-object` 两次取值相同）。
+
 停止：在运行服务的终端按 Ctrl+C。浏览器关闭不等于停止服务。
 
 ## 环境与隔离
