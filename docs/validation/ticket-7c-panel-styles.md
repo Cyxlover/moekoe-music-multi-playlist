@@ -133,7 +133,7 @@ AssertionError [ERR_ASSERTION]: 主色优先从宿主的 CSS 变量读
 
 ### 5.2 既有面板与列表测试保持全绿
 
-`node --test test/isolated-panel.test.mjs test/isolated-lists.test.mjs` → `47 tests / 47 pass / 0 fail`（23 + 23 条，一条断言都没改）。
+`node --test test/isolated-panel.test.mjs test/isolated-lists.test.mjs` → `47 tests / 47 pass / 0 fail`（分项实测 `isolated-panel` 23 条 + `isolated-lists` 24 条，一条断言都没改）。
 
 ### 5.3 `test/mv3-session.test.mjs` 的 `lists-file-host` 加真实几何探针（37 条断言，**未新增测试项**）
 
