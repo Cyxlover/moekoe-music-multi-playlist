@@ -66,9 +66,11 @@
 | `writable-append` | 通过 | ≈2.6–2.9 s |
 | `writable-lifecycle` | 通过 | ≈48 s（其中 45 s 是刻意空闲） |
 
-整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**80 pass / 0 fail / 0 skip**，耗时 ≈0.31–0.33 s（list-store 14 + adapter 19 + list-session 14 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
+整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**82 pass / 0 fail / 0 skip**，耗时 ≈0.9 s（list-store 15 + adapter 19 + list-session 15 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
 
-**判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。
+**全份入口 `npm run test:all`**（唯一，见「复现」）：**141 tests / 128 pass / 0 fail / 13 skip / 156 321.3 ms** = 纯 Node 82 + `prepare-runtime` 1 + `mv3-session` 58（其中 13 项 skip 是用户已取消的待播历史实验）。
+
+**判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。`test:all` 还带 `--test-concurrency=1`：几个 Electron 场景共用同一份复制运行时，并行跑会互相干扰——实测并行版本出现过一次 `ordinary-record-removal` 的 `无法唯一定位挂载根` 假失败，串行跑则 0 fail。
 
 `lists-first-import` 的实际观测（`MOEKOE_RESULT.lists`，同一份数据在四个场景里一致）：
 
@@ -179,12 +181,15 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 ## 复现
 
+**全份测试只有一个入口：`npm run test:all`。** 它跑齐下面 10 个测试文件（纯 Node 规则测试 + `mv3-session` + `prepare-runtime`），任一项失败即非零退出。`npm test` 与 `node --test test/mv3-session.test.mjs` 都只是子集：`npm test` 不含隔离 Electron 与运行时准备，`node --test test/mv3-session.test.mjs` 不含纯 Node 规则测试。此前 `test/prepare-runtime.test.mjs` 只挂在 `npm run test:mv3` 下，用「`npm test` + 单跑 mv3」两条命令复核会漏掉它——这也是引入 `test:all` 的原因。
+
 ```powershell
 Set-Location '.\prototypes\version-adapter'
 $env:MOEKOE_TEST_ELECTRON = '<复制运行时目录>\MoeKoe Music.exe'
 # 改了 test/mv3-electron.cjs 之后必须逐字节复制到副本入口
 Copy-Item -LiteralPath 'test\mv3-electron.cjs' -Destination '<复制运行时目录>\resources\app\index.cjs' -Force
-npm test                                              # 纯 Node，约 0.3 s
+npm run test:all                                      # 全份：纯 Node + 隔离 Electron + 运行时准备
+npm test                                              # 子集：纯 Node，约 0.3 s
 node --test --test-name-pattern='the first enable files the host queue' test/mv3-session.test.mjs
 node --test --test-name-pattern='browsing a list never starts|each account keeps its own|a signed-out enable|writable write needs' test/mv3-session.test.mjs
 ```
