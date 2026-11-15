@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'lists-sources', 'lists-cloud-account', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'lists-sources', 'lists-cloud-account', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'lists-file-host'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -77,7 +77,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     const asarFixture = ['asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
     const realPreload = scenario === 'native-entry' ? await writeAsarEntry(archiveBytes, ['electron', 'preload.cjs'], path.join(profile, 'real-preload.cjs')) : null;
     if (realPreload) assert.equal(realPreload.sha256, '5512b071870549a82ab7e35200df8148bac5ab29e1eaac9c4f2c59adb220eae6');
-    const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), scenario === 'file-narrow') : '');
+    const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'lists-file-host'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), ['file-narrow', 'lists-file-host'].includes(scenario), scenario === 'lists-file-host') : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
     const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || realPreload?.path || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -291,6 +291,85 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.deepEqual(observed.denied.currentAfter, observed.denied.currentBefore, queues);
       assert.deepEqual(observed.denied.queueAfter, observed.denied.queueBefore, queues);
       assert.equal(observed.denied.queueAfter.length, 5, queues);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
+    // 真实客户端 mainnet 的主窗口是 file:// 页面（appServices.js:105-111 的 else 分支），
+    // 载入路径与安装同形：<profile>/renderer/target/resources/app.asar/dist/index.html，
+    // 里面是真实 1.7.2 dist。这里证明「装进 app 之后能在 file 页注入并跑通能力层与 Worker 往返」，
+    // 不是真实客户端已验证（真实安装与真实出声交给 7c/7d）。
+    if (scenario === 'lists-file-host') {
+      const file = result.file;
+      const dump = JSON.stringify({ geography: file.geography, sourceRead: file.sourceRead, pageOriginProbe: file.pageOriginProbe, wildcardProbe: file.wildcardProbe, worlds: file.worlds, waitError: file.waitError, consoleLog: file.consoleLog });
+      assert.equal(file.productionRoot, true);
+      // 页面地理事实（实测，不是推断）：file 页的 location.origin 是字符串 'file://'，
+      // 页面自己脚本 URL 的 origin 也是 'file://'，两者相等 —— 所以 adapter.mjs:30 的同源校验
+      // 在 file 页不会误拒，这一条不需要改产品代码。
+      assert.equal(file.geography.protocol, 'file:', dump);
+      assert.ok(file.geography.pathname.endsWith('/resources/app.asar/dist/index.html'), file.geography.pathname);
+      assert.equal(file.geography.origin, 'file://', dump);
+      assert.equal(file.geography.documentOrigin, 'file://', dump);
+      assert.equal(file.geography.scriptOrigin, 'file://', dump);
+      assert.equal(file.geography.originMatchesUrl, true, dump);
+      // 特例之三：真实客户端 webSecurity:false 下，XHR 读 file:// 的 status 实测是 200（不是 0）。
+      // 0 的那条分支是防御性兼容（webSecurity:true 的 Electron），本夹具观察不到，只能核对生成物里有它。
+      assert.equal(file.sourceRead.status, 200, dump);
+      assert.equal(file.sourceRead.statusText, 'OK', dump);
+      assert.ok(file.sourceRead.byteLength > 0, dump);
+      const bridgeText = await fs.readFile(path.join(extensionCopy, 'capability-main.js'), 'utf8');
+      assert.equal(bridgeText.split('(req.status === 200 || req.status === 0)').length, 2);
+      // 特例之四：targetOrigin 传 location.origin（实测 'file://'）能送达，不需要改成 '*'；
+      // 但同一个窗口收到的 event.origin 实测是字符串 'null'，接收侧必须额外接受它（下一段断言）。
+      assert.equal(file.pageOriginProbe.outcome, 'delivered', dump);
+      assert.equal(file.pageOriginProbe.error, null, dump);
+      assert.equal(file.pageOriginProbe.eventOrigin, 'null', dump);
+      assert.equal(file.wildcardProbe.outcome, 'delivered', dump);
+      assert.equal(file.wildcardProbe.eventOrigin, 'null', dump);
+      // MAIN 与 ISOLATED 是两个堆：DOM 共享，globalThis 不共享。run() 落在 MAIN 世界，
+      // 所以 ISOLATED 的注入证据只能是 DOM：面板节点由 isolated.js 建、ready 由它写。
+      assert.equal(file.worlds.capabilityBridge, true, 'MAIN 世界的桥没有装起来：' + dump);
+      assert.equal(file.worlds.pageRuntime, false, 'MAIN 世界不该有 chrome.runtime：' + dump);
+      assert.equal(file.worlds.panelInjected, true, 'ISOLATED 面板不在 DOM 里：' + dump);
+      assert.equal(file.worlds.panelReady, true, 'ISOLATED 面板没有写出 ready：' + dump);
+      // 首次导入：五列表 + 夹具队列 2 首归入列表 1。
+      assert.ok(file.ready, '三秒内没有读到面板 ready：' + dump);
+      assert.equal(file.ready.accountId, '900000001', dump);
+      assert.equal(file.ready.lists.length, 5, dump);
+      assert.deepEqual(file.ready.lists.map(list => list.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5'], dump);
+      assert.deepEqual(file.ready.lists.map(list => list.count), [2, 0, 0, 0, 0], dump);
+      assert.equal(file.ready.imported.count, 2, dump);
+      assert.equal(file.view.lists.length, 5, JSON.stringify(file.view));
+      // ISOLATED -> Worker 往返：alive 带回实例令牌。
+      assert.equal(file.probe.ok, true, 'Worker 往返失败：' + JSON.stringify(file.probe));
+      assert.equal(file.ready.instance, file.probe.instance, '面板与刷新按钮看到的 Worker 实例令牌应一致：' + JSON.stringify({ ready: file.ready.instance, probe: file.probe.instance }));
+      // 能力层五个动作都要有正规答复，不是超时。
+      for (const action of ['snapshot', 'context', 'append', 'play', 'pause']) assert.equal(file.capability[action].ok, true, action + ' 失败：' + JSON.stringify(file.capability[action]));
+      assert.equal(file.capability.pause.playing, false, JSON.stringify(file.capability.pause));
+      assert.equal(file.capability.context.context, null, JSON.stringify(file.capability.context));
+      // 不靠 perform 的自述：再过一次 snapshot 看宿主自己报的 current/playing。
+      assert.equal(file.capability.afterPlay.current.hash, 'A', JSON.stringify(file.capability.afterPlay));
+      assert.equal(file.capability.afterPlay.playing, true, JSON.stringify(file.capability.afterPlay));
+      assert.equal(file.capability.afterPause.playing, false, JSON.stringify(file.capability.afterPause));
+      // 真实出声：夹具页自己的媒体元素计时在推进（不是「准备成功」）。
+      assert.ok(file.time.mediaStarted >= 1, '没有任何一次媒体启动：' + JSON.stringify(file.time));
+      assert.ok(file.time.afterPlay[0].currentTime > 0, JSON.stringify(file.time));
+      assert.ok(file.time.later[0].currentTime > file.time.afterPlay[0].currentTime, JSON.stringify(file.time));
+      // 错指纹必须被拒；恢复后立刻又能用。
+      assert.equal(file.fingerprint.mismatch.error, 'build fingerprint mismatch', JSON.stringify(file.fingerprint.mismatch));
+      assert.equal(file.fingerprint.restored.ok, true, JSON.stringify(file.fingerprint.restored));
+      // 产品文件里的匹配与守卫：装进去的那份才作数。
+      // 末尾的 * 是量出来的：匹配模式对带查询串的 URL（?playback=1）不放行，写死 index.html 会注入不到。
+      assert.equal(file.installed.matches.length, 2, JSON.stringify(file.installed.matches));
+      for (const patterns of file.installed.matches) {
+        assert.ok(patterns.includes('http://127.0.0.1/*'), JSON.stringify(patterns));
+        assert.ok(patterns.includes('file:///*/resources/app.asar/dist/index.html*'), JSON.stringify(patterns));
+      }
+      for (const [name, counts] of Object.entries(file.installed.guards)) {
+        assert.equal(counts.sandbox, 0, name + ' 还留着 __prototypeSandbox：' + JSON.stringify(counts));
+        assert.equal(counts.synthetic, 0, name + ' 还留着 synthetic：' + JSON.stringify(counts));
+      }
+      // Worker 只校验扩展 ID，不靠 sender.url：file:// 下无需按 URL 放行。
+      assert.equal(file.installed.guards['worker.js'].senderUrl, 0, JSON.stringify(file.installed.guards['worker.js']));
       assert.equal(result.blockedRequests, 0);
       return;
     }
@@ -850,3 +929,4 @@ test('the hosting online menu gets one appended item, five real list names and n
 test('a queue with local and cloud entries keeps their sources, refuses a missing local file without dropping it, and plays the cloud one', { timeout: 150000 }, () => sessionTest('lists-sources'));
 test('a cloud resolve still in flight when the account switches is rejected as stale and does not repaint the record', { timeout: 150000 }, () => sessionTest('lists-cloud-account'));
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));
+test('the writable extension injects into the production-shaped file:// main window and round-trips the capability layer and the worker', { timeout: 150000 }, () => sessionTest('lists-file-host', undefined, { sessionTimeoutMs: 120000 }));

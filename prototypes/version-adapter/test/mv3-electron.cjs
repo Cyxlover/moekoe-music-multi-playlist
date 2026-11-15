@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu', 'lists-sources', 'lists-cloud-account'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu', 'lists-sources', 'lists-cloud-account', 'lists-file-host'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -75,9 +75,10 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', event => { if (event?.message && consoleLog.length < 40) consoleLog.push(String(event.message).slice(0, 300)); });
   const scenario0 = process.env.MOEKOE_TEST_SCENARIO;
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
-  const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single'].includes(scenario0);
+  const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
   const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
-  await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
+  // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
+  await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href + search : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code).catch(error => { process.stderr.write('RUNFAIL ' + JSON.stringify(String(code).slice(0, 300)) + ' :: ' + String((error && error.message) || error) + '\n'); throw error; });
   if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
     // The host loads its main window from http://localhost:8080 in dev/devnet, from
@@ -96,6 +97,143 @@ app.whenReady().then(async () => {
       hostOrigin: { injectedOnLocalhost, injectedOnLoopback, pattern: 'http://127.0.0.1/*', loadedName: loaded.name },
       blockedRequests,
       runtime: { electron: process.versions.electron, appPath: app.getAppPath() }
+    }) + '\n');
+    win.destroy(); app.quit(); return;
+  }
+  // 真实客户端 mainnet 的主窗口是 file:// 页面：electron/appServices.js:105-111 的 else 分支走
+  // mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))；扩展由 extensionManager.js:49-51
+  // 用 loadExtension(path, { allowFileAccess: true }) 装上。所以 file:// 能不能注入只差插件侧的匹配与守卫。
+  // 夹具把真实 1.7.2 dist 放进 <profile>/renderer/target/resources/app.asar/dist（与安装同形），
+  // 全程只读安装目录、不启动真实客户端。
+  if (scenario0 === 'lists-file-host') {
+    const mediaStarted = [];
+    win.webContents.on('media-started-playing', () => mediaStarted.push(Date.now()));
+    const badge = "document.querySelector('[data-moekoe-writable]')";
+    const readData = key => run(`(() => { try { const node = ${badge}; return node && node.dataset.${key} ? JSON.parse(node.dataset.${key}) : null; } catch { return null; } })()`);
+    let requestSeq = 0;
+    // 与 isolated.js 同一个信封，但 targetOrigin 用 '*'：这样这一段既与 http 场景共用写法，
+    // 也不依赖 file 页 location.origin 的取值（实测是 'file://'，两个值都能送达，见 base 里的探针）。
+    const capability = (action, payload) => {
+      const id = `00000000-0000-4000-8000-${String(++requestSeq).padStart(12, '0')}`;
+      const envelope = JSON.stringify({ channel: 'moekoe-capability-request', id, action, payload });
+      return run(`new Promise(function (resolve) {
+        const id = ${JSON.stringify(id)};
+        const receive = function (event) {
+          if (event.data && event.data.channel === 'moekoe-capability-response' && event.data.id === id) { window.removeEventListener('message', receive); resolve(event.data.result); }
+        };
+        window.addEventListener('message', receive);
+        window.postMessage(${envelope}, '*');
+        setTimeout(function () { window.removeEventListener('message', receive); resolve({ ok: false, error: 'page timeout' }); }, 8000);
+      })`);
+    };
+    const readTime = () => run(`(() => {
+      const state = window.__prototypeSandbox;
+      if (!state || !Array.isArray(state.mediaElements)) return null;
+      return state.mediaElements.map(function (item) { return { currentTime: Number(item.currentTime) || 0, duration: Number(item.duration) || 0, paused: Boolean(item.paused), src: String(item.currentSrc || item.src || '') }; });
+    })()`);
+    // 页面地理事实：协议、路径、两个 origin，以及页面自己脚本 URL 的 origin。
+    const geography = await run(`(() => {
+      const script = document.querySelector('script[type="module"][src$="/index-8oha73DT.js"]');
+      return {
+        protocol: location.protocol, hostname: location.hostname, pathname: location.pathname,
+        origin: location.origin, documentOrigin: document.location.origin, href: location.href,
+        baseURI: document.baseURI, scriptSrc: script ? script.src : null,
+        scriptOrigin: script ? new URL(script.src).origin : null,
+        originMatchesUrl: script ? new URL(script.src).origin === document.location.origin : null
+      };
+    })()`);
+    // 特例之三：XHR 读 file:// 时的真实 status（夹具里实测 200；0 的分支是防御性兼容，见证据文档）。
+    const sourceRead = await run(`(async () => {
+      const script = document.querySelector('script[type="module"][src$="/index-8oha73DT.js"]');
+      const url = script ? script.src : null;
+      if (!url) return { url: null, status: null, byteLength: -1 };
+      return await new Promise(function (resolve) {
+        const request = new XMLHttpRequest();
+        request.open('GET', url);
+        request.responseType = 'arraybuffer';
+        request.onload = function () { resolve({ url, status: request.status, statusText: request.statusText, byteLength: request.response ? request.response.byteLength : -1 }); };
+        request.onerror = function () { resolve({ url, status: -1, statusText: 'error', byteLength: -1 }); };
+        request.send();
+      });
+    })()`);
+    // 同一个消息用两种 targetOrigin 各发一遍：既量出 postMessage 的失败方式，也量出 event.origin 的真实值。
+    const targetOriginProbe = target => run(`new Promise(function (resolve) {
+      const outcome = { target: ${JSON.stringify(target)}, outcome: 'dropped', eventOrigin: null, error: null };
+      const receive = function (event) {
+        if (event.data && event.data.__moekoeTargetOriginProbe === true) { window.removeEventListener('message', receive); outcome.outcome = 'delivered'; outcome.eventOrigin = event.origin; resolve(outcome); }
+      };
+      window.addEventListener('message', receive);
+      try { window.postMessage({ __moekoeTargetOriginProbe: true }, ${JSON.stringify(target)}); }
+      catch (error) { window.removeEventListener('message', receive); outcome.outcome = 'threw'; outcome.error = String((error && error.name) || '') + ': ' + String((error && error.message) || error); resolve(outcome); return; }
+      setTimeout(function () { window.removeEventListener('message', receive); resolve(outcome); }, 1500);
+    })`);
+    const pageOriginProbe = await targetOriginProbe(geography.origin);
+    const wildcardProbe = await targetOriginProbe('*');
+    // MAIN 与 ISOLATED 是两个堆：DOM 共享，globalThis 不共享，而 run() 落在 MAIN 世界。
+    // 所以 ISOLATED 侧的注入只能靠 DOM 证据（面板节点是 isolated.js 建的），
+    // 在 MAIN 里读 __moekoeLists 永远是 false，不能当判据。
+    let ready = null;
+    let waitError = null;
+    try { ready = await waitFor(async () => { const value = await readData('ready'); return value && Array.isArray(value.lists) ? value : null; }); }
+    catch (error) { waitError = String((error && error.message) || error); }
+    const worlds = await run(`({
+      capabilityBridge: window.__moekoeCapabilityBridge === true,
+      pageRuntime: Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id),
+      panelInjected: Boolean(${badge}),
+      panelReady: Boolean(${badge} && ${badge}.dataset.ready),
+      fixtureSandbox: Boolean(window.__prototypeSandbox && window.__prototypeSandbox.synthetic)
+    })`);
+    const base = { scenario: scenario0, productionRoot: true, geography, sourceRead, pageOriginProbe, wildcardProbe, worlds, ready, waitError, consoleLog };
+    if (!ready) {
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ file: base, blockedRequests, runtime: { electron: process.versions.electron, loadedName: loaded.name } }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
+    // 刷新按钮走 ISOLATED -> Worker（alive），把实例令牌写进 dataset.probe：证明 Worker 往返。
+    await run(`(() => {
+      const node = [...${badge}.querySelectorAll('button')].find(item => item.textContent === '刷新');
+      if (!node) throw new Error('panel has no refresh button');
+      node.click(); return true;
+    })()`);
+    const view = await waitFor(async () => readData('view'));
+    const probe = await waitFor(async () => readData('probe'));
+    // 能力层：每个动作都要有答复，且答复形状与 http 场景一致。
+    const capabilityTrace = {};
+    capabilityTrace.snapshot = await capability('snapshot', {});
+    capabilityTrace.context = await capability('context', {});
+    capabilityTrace.append = await capability('append', { hash: 'C', name: 'C' });
+    capabilityTrace.play = await capability('play', { source: 'online', id: 'online-A', hash: 'A', name: 'A' });
+    // 不信 perform 的返回值，过一遍 snapshot 看宿主自己报的 current/playing。
+    capabilityTrace.afterPlay = await capability('snapshot', {});
+    const timeAfterPlay = await readTime();
+    await delay(450);
+    const timeLater = await readTime();
+    capabilityTrace.pause = await capability('pause', {});
+    capabilityTrace.afterPause = await capability('snapshot', {});
+    // 错指纹必须被拒：把真实 dist 的模块脚本追加一个字节再问一次。
+    const asset = path.join(fileFixture, 'assets', 'index-8oha73DT.js');
+    const original = fs.readFileSync(asset);
+    const fingerprint = {};
+    try {
+      fs.writeFileSync(asset, Buffer.concat([original, Buffer.from('\n/* synthetic fingerprint mismatch */\n')]));
+      fingerprint.mismatch = await capability('snapshot', {});
+    } finally { fs.writeFileSync(asset, original); }
+    fingerprint.restored = await capability('snapshot', {});
+    // 从装好的目录读产品文件：匹配模式、守卫里是否还留着测试钩子、Worker 是否靠 sender.url。
+    const installedRoot = path.join(profile, 'extensions');
+    const installed = fs.readdirSync(installedRoot).map(name => path.join(installedRoot, name)).find(item => fs.existsSync(path.join(item, 'capability-main.js')));
+    const installedText = name => fs.readFileSync(path.join(installed, name), 'utf8');
+    const occurrences = (text, needle) => text.split(needle).length - 1;
+    const manifest = JSON.parse(installedText('manifest.json'));
+    const guards = {};
+    for (const name of ['capability-main.js', 'isolated.js', 'worker.js']) { const text = installedText(name); guards[name] = { sandbox: occurrences(text, '__prototypeSandbox'), synthetic: occurrences(text, 'synthetic'), senderUrl: occurrences(text, 'sender.url'), hostnameGuard: occurrences(text, "location.hostname !== '127.0.0.1'") }; }
+    process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+      file: {
+        ...base, view, probe, capability: capabilityTrace, fingerprint,
+        time: { afterPlay: timeAfterPlay, later: timeLater, mediaStarted: mediaStarted.length },
+        installed: { matches: manifest.content_scripts.map(entry => entry.matches), guards }
+      },
+      blockedRequests,
+      runtime: { electron: process.versions.electron, loadedName: loaded.name }
     }) + '\n');
     win.destroy(); app.quit(); return;
   }

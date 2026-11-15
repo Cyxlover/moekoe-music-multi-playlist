@@ -34,7 +34,18 @@ export async function writeAsarEntry(archiveBytes, parts, destination) {
   return { path: destination, sha256: crypto.createHash('sha256').update(archiveBytes.subarray(start, end)).digest('hex'), bytes: node.size };
 }
 
-export async function createFileFixture(archiveBytes, profile, sandboxPath, productionShape = false) {
+// Silent PCM fixture, the same bytes serve.mjs answers for /fixture-tone.wav. A file:// page cannot
+// reach the HTTP fixture server, so the playback scenario needs the tone next to index.html.
+function toneFile(samples = 22050 * 8) {
+  const tone = Buffer.alloc(44 + samples, 128);
+  tone.write('RIFF', 0); tone.writeUInt32LE(tone.length - 8, 4); tone.write('WAVEfmt ', 8);
+  tone.writeUInt32LE(16, 16); tone.writeUInt16LE(1, 20); tone.writeUInt16LE(1, 22);
+  tone.writeUInt32LE(22050, 24); tone.writeUInt32LE(22050, 28); tone.writeUInt16LE(1, 32); tone.writeUInt16LE(8, 34);
+  tone.write('data', 36); tone.writeUInt32LE(samples, 40);
+  return tone;
+}
+
+export async function createFileFixture(archiveBytes, profile, sandboxPath, productionShape = false, playback = false) {
   const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
   const root = productionShape ? path.join(profile, 'renderer', 'target', 'resources', 'app.asar', 'dist') : path.join(profile, 'renderer', 'moekoe-fixture');
   const base = 8 + archiveBytes.readUInt32LE(4);
@@ -58,6 +69,9 @@ export async function createFileFixture(archiveBytes, profile, sandboxPath, prod
   const index = path.join(root, 'index.html');
   const html = await fs.readFile(index, 'utf8');
   if (!html.includes('<head>')) throw new Error('Unexpected fixture HTML');
-  await fs.writeFile(index, html.replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'none'; object-src 'none'"><script src="./sandbox.js"></script>`));
+  // media-src 只在播放入口打开时放宽到 'self'，与其它的 file 场景保持一致。
+  if (playback) await fs.writeFile(path.join(root, 'fixture-tone.wav'), toneFile());
+  const media = playback ? "'self'" : "'none'";
+  await fs.writeFile(index, html.replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src ${media}; object-src 'none'"><script src="./sandbox.js"></script>`));
   return root;
 }
