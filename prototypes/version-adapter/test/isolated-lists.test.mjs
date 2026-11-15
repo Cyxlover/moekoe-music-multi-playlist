@@ -422,7 +422,11 @@ test('the record is a cloud identity and a cloud entry resumes as the cloud entr
   await lists.close();
 });
 
-test('a failed play leaves the previous record in place instead of writing a song that never started', async () => {
+// 模拟路径：本层不接触能力层，所以"播放失败"只能用「不提交」来代表。
+// 真 ok:false 的端到端断言在 test/isolated-panel.test.mjs 的
+// `a local entry whose file is gone keeps its place and the panel says why it did not play`
+// （真 isolated.js + 真 worker.js + 能力层真回 ok:false，且记录逐字节不变）。
+test('a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目')] });
   const lists = createLists({ capability: host.capability, worker: store.worker });
@@ -431,7 +435,7 @@ test('a failed play leaves the previous record in place instead of writing a son
   const first = await lists.choose(0, online('A'));
   await lists.commitPlayEffect(first.effect.token);
   assert.equal(store.doc().accounts['900000001'].records[0].id, 'A');
-  // 再点本地条目：宿主侧失败（这里用「不 commit」代表播放没成功）。
+  // 再点本地条目，但不提交（代表能力层回了 ok:false，面板因此不 commit）。
   const second = await lists.choose(0, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
   assert.equal(second.lists[0].record, 'A', '点下去还没播成之前，记录仍停在上一首');
   // 条目没有被删：两首都在。
