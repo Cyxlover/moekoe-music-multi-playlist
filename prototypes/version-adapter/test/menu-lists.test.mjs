@@ -1,0 +1,333 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CONFLICT_ATTR, ENTRY_ATTR, HINT_ATTR, ITEM_ATTR, buildItem, createOnlineMenu
+} from '../menu-lists.mjs';
+
+// 手写的极简 DOM：menu-lists.mjs 只用到 createElement / createTextNode / setAttribute /
+// getAttribute / cloneNode / append / insertBefore / remove / addEventListener /
+// querySelector(':scope > ul') / querySelectorAll('ul > li' | 'ul' | '[attr]') 这些。
+// 选择器只实现这几种形状，遇到别的直接抛错，免得假 DOM 悄悄「通过」真实浏览器里不成立的行为。
+// 真实浏览器 DOM 的覆盖由 Electron 场景 lists-online-menu 负责。
+function createDom() {
+  const makeText = text => ({ nodeType: 3, textContent: String(text), parent: null, remove() { detach(this); } });
+
+  const detach = node => {
+    if (!node.parent) return;
+    const at = node.parent.childNodes.indexOf(node);
+    if (at >= 0) node.parent.childNodes.splice(at, 1);
+    node.parent = null;
+  };
+
+  const matches = (node, sel) => {
+    if (node.nodeType !== 1) return false;
+    if (sel === 'ul' || sel === 'li') return node.tagName === sel.toUpperCase();
+    if (sel.startsWith('[')) return node.getAttribute(sel.slice(1, -1)) !== null;
+    throw new Error('假 DOM 不支持的选择器：' + sel);
+  };
+
+  const descendants = node => {
+    const out = [];
+    const walk = current => { for (const kid of current.childNodes) { if (kid.nodeType === 1) { out.push(kid); walk(kid); } } };
+    walk(node);
+    return out;
+  };
+
+  // `ul > li` 与浏览器一致：子树里任何一个 ul 的直接 li 子节点都算命中（含嵌套子菜单里的）。
+  const select = (node, sel) => {
+    if (sel === ':scope > ul') return node.childNodes.filter(kid => matches(kid, 'ul'));
+    if (sel === 'ul > li') {
+      const uls = [node, ...descendants(node)].filter(kid => matches(kid, 'ul'));
+      return uls.flatMap(ul => ul.childNodes.filter(kid => matches(kid, 'li')));
+    }
+    if (sel === 'ul') return descendants(node).filter(kid => matches(kid, 'ul'));
+    return descendants(node).filter(kid => matches(kid, sel));
+  };
+
+  function element(tag) {
+    const el = {
+      nodeType: 1,
+      tagName: String(tag).toUpperCase(),
+      childNodes: [],
+      attributes: [],
+      style: {},
+      listeners: {},
+      parent: null,
+      focused: false,
+      get textContent() { return this.childNodes.map(kid => kid.textContent).join(''); },
+      set textContent(value) {
+        this.childNodes = [];
+        if (value !== '' && value != null) { const text = makeText(value); text.parent = this; this.childNodes.push(text); }
+      },
+      setAttribute(name, value) {
+        const found = this.attributes.find(attr => attr.name === name);
+        if (found) found.value = String(value); else this.attributes.push({ name, value: String(value) });
+      },
+      getAttribute(name) {
+        const found = this.attributes.find(attr => attr.name === name);
+        return found ? found.value : null;
+      },
+      // 真 DOM 里 `el.className = 'x'` 就是写 class 属性，这里照做，免得模块用 className 时假 DOM 看不出来。
+      get className() { return this.getAttribute('class') ?? ''; },
+      set className(value) { this.setAttribute('class', value); },
+      append(...kids) { for (const kid of kids) { if (kid.parent) detach(kid); kid.parent = this; this.childNodes.push(kid); } },
+      insertBefore(kid, before) {
+        if (kid.parent) detach(kid);
+        const at = this.childNodes.indexOf(before);
+        kid.parent = this;
+        if (at < 0) this.childNodes.push(kid); else this.childNodes.splice(at, 0, kid);
+      },
+      remove() { detach(this); },
+      cloneNode(deep) {
+        const copy = element(this.tagName.toLowerCase());
+        for (const attr of this.attributes) copy.attributes.push({ name: attr.name, value: attr.value });
+        copy.style = { ...this.style };
+        // 真 DOM 的 cloneNode 不复制事件监听：这里也不复制，否则「克隆不会带回宿主行为」就成了假象。
+        if (deep) for (const kid of this.childNodes) {
+          const clone = kid.nodeType === 3 ? makeText(kid.textContent) : kid.cloneNode(true);
+          clone.parent = copy;
+          copy.childNodes.push(clone);
+        }
+        return copy;
+      },
+      addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); },
+      querySelectorAll(sel) { return select(this, sel); },
+      querySelector(sel) { return select(this, sel)[0] ?? null; },
+      focus() { this.focused = true; },
+      get isConnected() { let node = this; while (node.parent) node = node.parent; return node === body; },
+      // 冒泡派发：与浏览器一致，事件沿祖先往上走，stopPropagation 之后不再继续。
+      dispatch(name, event = {}) {
+        const walk = node => {
+          for (const fn of node.listeners[name] ?? []) fn(event);
+          if (event.stoppedPropagation) return;
+          if (node.parent) walk(node.parent);
+        };
+        walk(this);
+        return event;
+      }
+    };
+    return el;
+  }
+
+  const body = element('body');
+  const document = { body, createElement: tag => element(tag), createTextNode: makeText };
+  const mount = node => { node.parent = body; body.childNodes.push(node); return node; };
+  return { document, element, mount };
+}
+
+// 直接子项（不用 `ul > li`，因为那条选择器会把嵌套子菜单里的 li 也算进来）。
+const directItems = node => node.childNodes.filter(kid => kid.nodeType === 1 && kid.tagName === 'LI');
+const FIVE_LISTS = ['通勤', '深夜', '列表 3', '列表 4', '列表 5'].map((name, index) => ({ index, name, count: 0, record: null }));
+
+// 宿主真实菜单的形状（源码核对：a.value 为真时渲染 div.context-menu > ul > li…，
+// 「添加到歌单」那一项带 data-v-272840cd 作用域属性并内嵌 ul.submenu）。
+function hostMenu(dom) {
+  const root = dom.element('div');
+  root.setAttribute('class', 'context-menu');
+  root.setAttribute('data-v-272840cd', '');
+  const ul = dom.element('ul');
+  ul.setAttribute('data-v-272840cd', '');
+
+  const playlist = dom.element('li');
+  playlist.setAttribute('data-v-272840cd', '');
+  playlist.append(dom.element('i'), dom.document.createTextNode('添加到歌单'));
+  const nested = dom.element('ul');
+  nested.setAttribute('class', 'submenu');
+  const nestedItem = dom.element('li');
+  nestedItem.textContent = '宿主自己的歌单';
+  nested.append(nestedItem);
+  playlist.append(nested);
+
+  const share = dom.element('li');
+  share.setAttribute('data-v-272840cd', '');
+  share.textContent = '分享';
+  const next = dom.element('li');
+  next.setAttribute('data-v-272840cd', '');
+  next.textContent = '添加到下一首';
+
+  ul.append(playlist, share, next);
+  root.append(ul);
+  return { root, ul, playlist, share, next };
+}
+
+const addedItem = ul => directItems(ul).find(item => item.getAttribute(ITEM_ATTR) !== null);
+const hintText = item => item.querySelectorAll('[' + HINT_ATTR + ']').map(node => node.textContent).join('');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const click = node => node.dispatch('click', { preventDefault() {}, stopPropagation() {} });
+
+test('the added item sits last in the real menu, copies its scope attribute and lists the five real names', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+
+  assert.equal(menu.show(host.root, FIVE_LISTS, { hash: 'X', name: 'X' }), true);
+
+  const top = directItems(host.ul);
+  assert.deepEqual(top.slice(0, 3).map(item => item.textContent), ['添加到歌单宿主自己的歌单', '分享', '添加到下一首'], '原菜单项一个不少、顺序不变');
+  assert.equal(top.length, 4, '只在末尾加了一项');
+  const added = top[3];
+  assert.equal(added.getAttribute(ITEM_ATTR), '');
+  assert.equal(added.getAttribute('data-v-272840cd'), '', '作用域属性抄自真实节点，明暗主题与宿主一致');
+  assert.match(added.textContent, /添加到播放列表/);
+  assert.equal(added.querySelectorAll('ul').length, 1, '克隆带上来的宿主子菜单已去掉，只剩我们自己的');
+  assert.equal(added.querySelectorAll('ul')[0].getAttribute('class'), 'submenu');
+
+  const entries = added.querySelectorAll('[' + ENTRY_ATTR + ']');
+  assert.deepEqual(entries.map(entry => entry.textContent), FIVE_LISTS.map(list => list.name));
+  assert.deepEqual(entries.map(entry => entry.getAttribute(ENTRY_ATTR)), ['0', '1', '2', '3', '4']);
+  assert.equal(entries[0].getAttribute('data-v-272840cd'), '', '子项同样带宿主作用域属性');
+});
+
+test('the submenu is closed until the parent is entered and the parent stays put when the pointer moves into it', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  assert.equal(submenu.style.display, 'none', '未悬停时不展开');
+
+  added.dispatch('mouseenter', {});
+  assert.equal(submenu.style.display, 'block');
+  assert.equal(added.focused, true);
+
+  // 移到子菜单里：子菜单是这一项的后代，所以父项仍在文档里、子菜单仍挂在父项里（DOM containment）。
+  const first = added.querySelectorAll('[' + ENTRY_ATTR + ']')[0];
+  assert.equal(first.parent, submenu);
+  assert.equal(added.isConnected, true);
+  assert.equal(added.childNodes.includes(submenu), true);
+
+  added.dispatch('mouseleave', {});
+  assert.equal(submenu.style.display, 'none');
+});
+
+test('menu arrow keys never reach the document-level player shortcut listener', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  // 宿主 PlayerControl 在挂载时 document.addEventListener('keydown', Sn)，冒泡阶段（源码核对见证据文档）。
+  const reached = [];
+  dom.document.body.addEventListener('keydown', event => reached.push(event.code));
+
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  for (const code of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Enter', 'Space', 'Escape']) {
+    const event = { code, prevented: 0, stopped: 0, stoppedPropagation: false, preventDefault() { this.prevented += 1; }, stopPropagation() { this.stopped += 1; this.stoppedPropagation = true; } };
+    added.dispatch('keydown', event);
+    assert.equal(event.prevented, 1, code + ' 必须 preventDefault');
+    assert.equal(event.stopped, 1, code + ' 必须 stopPropagation');
+  }
+  assert.deepEqual(reached, [], '一次都没有冒泡到 document');
+
+  // 方向键确实驱动了我们的子菜单，不是一个只吞事件的空壳。
+  added.dispatch('keydown', { code: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  assert.equal(submenu.style.display, 'block');
+  added.dispatch('keydown', { code: 'ArrowLeft', preventDefault() {}, stopPropagation() {} });
+  assert.equal(submenu.style.display, 'none');
+});
+
+test('picking a list reports what really happened: added, already there, or a source conflict', async () => {
+  const dom = createDom();
+  const picks = [];
+  const decisions = [];
+  const replies = [];
+  const menu = createOnlineMenu({
+    document: dom.document,
+    onPick: async index => { picks.push(index); return replies.shift(); },
+    onDecide: async (index, choice) => { decisions.push([index, choice]); return replies.shift(); }
+  });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  const added = addedItem(host.ul);
+  const entries = added.querySelectorAll('[' + ENTRY_ATTR + ']');
+
+  replies.push({ ok: true, outcome: { status: 'appended', length: 1 } });
+  click(entries[0]);
+  await tick();
+  assert.deepEqual(picks, [0]);
+  assert.equal(hintText(added), '已添加到「通勤」');
+
+  replies.push({ ok: true, outcome: { status: 'duplicate', hint: '已存在' } });
+  click(entries[0]);
+  await tick();
+  assert.equal(hintText(added), '已在「通勤」中，未重复添加');
+
+  replies.push({ ok: true, outcome: { status: 'conflict', kind: 'conflict', existing: { source: 'online' }, at: 0 } });
+  click(entries[1]);
+  await tick();
+  const conflict = added.querySelectorAll('[' + CONFLICT_ATTR + ']');
+  assert.equal(conflict.length, 1, '冲突必须让用户明确选，而不是静默删或替换');
+  assert.match(conflict[0].textContent, /「深夜」已用其他来源存在/);
+  const choices = conflict[0].querySelectorAll('[' + CONFLICT_ATTR + '-choice]');
+  assert.deepEqual(choices.map(button => button.textContent), ['保留原来源', '改用新来源', '取消']);
+  assert.deepEqual(choices.map(button => button.getAttribute(CONFLICT_ATTR + '-choice')), ['keep', 'replace', 'cancel']);
+
+  replies.push({ ok: true, outcome: { status: 'replaced', at: 0 } });
+  click(choices[1]);
+  await tick();
+  assert.deepEqual(decisions, [[1, 'replace']]);
+  assert.equal(added.querySelectorAll('[' + CONFLICT_ATTR + ']').length, 0, '选完就不再摆着');
+  assert.equal(hintText(added), '已改用新来源');
+});
+
+test('a refused save is shown in the menu instead of looking like success', async () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({
+    document: dom.document,
+    onPick: async () => ({ ok: false, error: '代次已过期：拒绝写入' }),
+    onDecide: async () => ({ ok: true })
+  });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  const added = addedItem(host.ul);
+  click(added.querySelectorAll('[' + ENTRY_ATTR + ']')[0]);
+  await tick();
+  assert.equal(hintText(added), '添加失败：代次已过期：拒绝写入');
+});
+
+test('showing twice on the same menu adds one item, and a re-rendered menu gets one again', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  menu.show(host.root, FIVE_LISTS, { hash: 'Y' });
+  assert.equal(directItems(host.ul).filter(item => item.getAttribute(ITEM_ATTR) !== null).length, 1, '同一次打开只注入一项');
+  assert.deepEqual(menu.context(), { hash: 'Y' }, '上下文跟着最近一次菜单打开');
+
+  // 宿主关掉菜单又打开：Vue 会把整个 div.context-menu 重建，旧节点不再连着文档。
+  host.root.remove();
+  const again = hostMenu(dom);
+  dom.mount(again.root);
+  menu.show(again.root, FIVE_LISTS, { hash: 'Z' });
+  assert.equal(directItems(again.ul).filter(item => item.getAttribute(ITEM_ATTR) !== null).length, 1);
+  assert.equal(menu.active(), true);
+
+  menu.hide();
+  assert.equal(again.ul.querySelectorAll('[' + ITEM_ATTR + ']').length, 0, 'hide 之后节点与提示都不留');
+  assert.equal(menu.active(), false);
+});
+
+test('buildItem falls back to the first menu item and never invents a scope attribute', () => {
+  const dom = createDom();
+  const root = dom.element('div');
+  root.setAttribute('class', 'context-menu');
+  const ul = dom.element('ul');
+  const only = dom.element('li');
+  only.textContent = '播放 MV';
+  ul.append(only);
+  root.append(ul);
+  dom.mount(root);
+
+  const item = buildItem(dom.document, root, FIVE_LISTS);
+  assert.match(item.textContent, /添加到播放列表/);
+  assert.equal(item.attributes.filter(attr => attr.name.startsWith('data-v-')).length, 0, '没有作用域属性就不编一个');
+});
