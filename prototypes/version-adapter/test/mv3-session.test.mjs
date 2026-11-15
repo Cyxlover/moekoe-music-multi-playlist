@@ -17,7 +17,7 @@ const electron = process.env.MOEKOE_TEST_ELECTRON;
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Scenarios that load the playback fixture: real audio elements start, so `mediaAttempts` is null.
-const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
+const playbackScenarios = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-single-loop', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous'];
 async function unusedPort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -30,9 +30,11 @@ async function waitFor(fn) {
   while (Date.now() < until) { try { const value = await fn(); if (value) return value; } catch {} await delay(100); }
   throw new Error('Timed out waiting for fixture server');
 }
-async function sessionTest(scenario = 'normal', context) {
+async function sessionTest(scenario = 'normal', context, options = {}) {
   assert.ok(electron, 'Set MOEKOE_TEST_ELECTRON to the isolated runtime copy');
-  await fs.access(path.join(extension, 'manifest.json'));
+  const writable = options.writable === true;
+  const extensionSource = writable ? path.join(root, 'mv3-writable') : extension;
+  await fs.access(path.join(extensionSource, 'manifest.json'));
   const port = await unusedPort();
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'moekoe-mv3-fixture-'));
   const realTmp = await fs.realpath(os.tmpdir());
@@ -49,8 +51,8 @@ async function sessionTest(scenario = 'normal', context) {
     const copiedApp = path.join(path.dirname(realExe), 'resources', 'app');
     await validateEntry(copiedApp, await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')));
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
-    const extensionCopy = path.join(profile, 'extensions', 'diagnostic');
-    await fs.cp(extension, extensionCopy, { recursive: true });
+    const extensionCopy = path.join(profile, 'extensions', writable ? 'writable' : 'diagnostic');
+    await fs.cp(extensionSource, extensionCopy, { recursive: true });
     if (['file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario)) await adaptFileDiagnostic(extensionCopy, ['file-narrow', 'asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario));
     if (scenario === 'asar-mismatch') {
       const main = path.join(extensionCopy, 'main.js');
@@ -135,6 +137,29 @@ async function sessionTest(scenario = 'normal', context) {
       assert.equal(result.extensionLifecycle.controlsAfterReload, 1);
       assert.equal(result.extensionLifecycle.outputBeforeClick, '');
       assert.equal(result.extensionLifecycle.roundTripAfterReload, true);
+    }
+    if (writable) {
+      const observed = result.writable;
+      assert.equal(observed.ready.accountId, '900000001');
+      assert.equal(observed.ready.generation, 1);
+      assert.equal(observed.ready.first, 0, JSON.stringify(observed));
+      // The page world has no extension runtime, so it cannot reach the worker at all.
+      assert.equal(observed.pageRuntime, false);
+      // A shape-valid message from the page does reach the pure ability layer: that is the
+      // documented residual risk, equal to what the page could already do to the host.
+      assert.equal(observed.forgedAppend.ok, true);
+      assert.equal(observed.afterForgery, observed.beforeForgery + 1);
+      // But a message with an extra field is refused, and nothing is persisted by a page message.
+      assert.equal(observed.forgedMalformedAnswered, false);
+      assert.deepEqual(observed.clicked.added, ['online:B']);
+      assert.equal(observed.clicked.saved.ok, true);
+      assert.equal(observed.clicked.generation, 1);
+      // The write survived a full page reload, and the extension injected one panel, not two.
+      assert.equal(observed.afterReload.generation, 1);
+      assert.equal(observed.afterReload.first, 1);
+      assert.equal(observed.panelsAfterReload, 1);
+      assert.equal(result.blockedRequests, 0);
+      return;
     }
     if (scenario === 'file-reload') {
       assert.equal(result.file.protocol, 'file:');
@@ -606,3 +631,4 @@ test('account generation rejects an old list write while a host playback request
 test('a synthetic account switch reload discards the old document playback request', { timeout: 60000 }, () => sessionTest('ordinary-account-reload'));
 test('synthetic account switch with an owned current-song cleanup reloads idle', { timeout: 60000 }, () => sessionTest('ordinary-account-clean'));
 test('ordinary append leaves the current track looping in single-song mode', { timeout: 60000 }, () => sessionTest('ordinary-single-loop'));
+test('a writable write needs the click on the extension own node, and page messages cannot reach the worker', { timeout: 90000 }, () => sessionTest('writable-append', undefined, { writable: true }));

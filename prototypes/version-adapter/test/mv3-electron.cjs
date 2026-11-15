@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -61,8 +61,8 @@ app.whenReady().then(async () => {
 
   if (path.resolve(manager.getExtensionsDirectory()) !== path.resolve(profile, 'extensions')) throw new Error('Manager directory escaped isolated profile');
   await manager.loadChromeExtensions();
-  const loaded = manager.getLoadedExtensions().find(item => item.name === 'MoeKoe isolated diagnostic prototype');
-  if (!loaded) throw new Error('Manager did not load diagnostic extension');
+  const loaded = manager.getLoadedExtensions().find(item => item.name === (process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-') ? 'MoeKoe writable bridge prototype' : 'MoeKoe isolated diagnostic prototype');
+  if (!loaded) throw new Error('Manager did not load the prototype extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   if (nativePlayback) win.webContents.setAudioMuted(true);
   if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
@@ -75,6 +75,53 @@ app.whenReady().then(async () => {
   const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}` : '';
   await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code);
+  if ((process.env.MOEKOE_TEST_SCENARIO || '').startsWith('writable-')) {
+    const call = (action, payload) => `new Promise(resolve => {
+      const id = crypto.randomUUID();
+      const receive = event => { if (event.data?.channel === 'moekoe-capability-response' && event.data.id === id) { window.removeEventListener('message', receive); resolve(event.data.result); } };
+      window.addEventListener('message', receive);
+      window.postMessage({ channel: 'moekoe-capability-request', id, action: ${JSON.stringify(action)}, payload: ${JSON.stringify(payload)} }, location.origin);
+      setTimeout(() => { window.removeEventListener('message', receive); resolve({ ok: false, error: 'page timeout' }); }, 5000);
+    })`;
+    const panelReady = () => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-writable]').dataset.ready); } catch { return null; } })()");
+    const ready = await waitFor(panelReady);
+    // What the page world can reach on its own. The capability layer is pure ability, so a
+    // same-page script can talk to it; the point is that it cannot reach the worker or bend the
+    // message shape, so it cannot write this plugin's namespace.
+    const pageRuntime = await run("typeof chrome !== 'undefined' && Boolean(chrome.runtime)");
+    const beforeForgery = await run(call('snapshot', null));
+    const forgedAppend = await run(call('append', { hash: 'C', name: 'C' }));
+    const forgedMalformedAnswered = await run(`new Promise(resolve => {
+      const id = crypto.randomUUID();
+      let answered = false;
+      const receive = event => { if (event.data?.channel === 'moekoe-capability-response' && event.data.id === id) answered = true; };
+      window.addEventListener('message', receive);
+      window.postMessage({ channel: 'moekoe-capability-request', id, action: 'append', payload: { hash: 'Z', name: 'Z' }, extra: 'forbidden' }, location.origin);
+      setTimeout(() => { window.removeEventListener('message', receive); resolve(answered); }, 700);
+    })`);
+    const afterForgery = await run(call('snapshot', null));
+    await run("document.querySelector('[data-moekoe-writable] button').click()");
+    const clicked = await waitFor(() => run("(() => { try { const r = JSON.parse(document.querySelector('[data-moekoe-writable] output').textContent); return r && r.saved ? r : null; } catch { return null; } })()"));
+    await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1`);
+    await waitFor(() => run("document.querySelectorAll('[data-moekoe-writable]').length === 1 && Boolean(document.querySelector('[data-moekoe-writable]')?.dataset.ready)"));
+    const afterReload = await waitFor(panelReady);
+    process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+      writable: {
+        ready,
+        pageRuntime,
+        beforeForgery: beforeForgery.queue?.length,
+        forgedAppend: { ok: forgedAppend.ok, queue: forgedAppend.queue?.length, error: forgedAppend.error },
+        forgedMalformedAnswered,
+        afterForgery: afterForgery.queue?.length,
+        clicked,
+        afterReload,
+        panelsAfterReload: await run("document.querySelectorAll('[data-moekoe-writable]').length")
+      },
+      blockedRequests,
+      runtime: { electron: process.versions.electron, appPath: app.getAppPath(), userData: app.getPath('userData'), loadedName: loaded.name }
+    }) + '\n');
+    win.destroy(); app.quit(); return;
+  }
   if (process.env.MOEKOE_TEST_SCENARIO === 'file-original') {
     await waitFor(() => run("Boolean(document.querySelector('#app')?.__vue_app__ && window.__prototypeSandbox?.synthetic)"));
     await delay(500);
