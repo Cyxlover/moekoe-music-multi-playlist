@@ -83,7 +83,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     const child = spawn(electron, [path.join(root, 'test', 'mv3-electron.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
-    const timeout = setTimeout(() => child.kill(), 30000);
+    const timeout = setTimeout(() => child.kill(), options.sessionTimeoutMs ?? 30000);
     let code;
     try { code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); }); }
     finally { clearTimeout(timeout); }
@@ -159,6 +159,17 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(observed.afterReload.first, 1);
       assert.equal(observed.panelsAfterReload, 1);
       assert.equal(result.blockedRequests, 0);
+      if (scenario === 'writable-lifecycle') {
+        const { before, after, seconds } = observed.idle;
+        // Whatever the isolated host does with the worker, the stored list must survive it.
+        assert.equal(before.first, 1);
+        assert.equal(after.first, 1);
+        assert.equal(after.generation, before.generation);
+        assert.ok(seconds >= 45);
+        // Observed, not asserted: a different token means the worker really restarted.
+        assert.ok(typeof after.instance === 'string', JSON.stringify(observed.idle));
+        if (after.instance === before.instance) assert.ok(after.answered > before.answered, JSON.stringify(observed.idle));
+      }
       return;
     }
     if (scenario === 'file-reload') {
@@ -632,3 +643,4 @@ test('a synthetic account switch reload discards the old document playback reque
 test('synthetic account switch with an owned current-song cleanup reloads idle', { timeout: 60000 }, () => sessionTest('ordinary-account-clean'));
 test('ordinary append leaves the current track looping in single-song mode', { timeout: 60000 }, () => sessionTest('ordinary-single-loop'));
 test('a writable write needs the click on the extension own node, and page messages cannot reach the worker', { timeout: 90000 }, () => sessionTest('writable-append', undefined, { writable: true }));
+test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));

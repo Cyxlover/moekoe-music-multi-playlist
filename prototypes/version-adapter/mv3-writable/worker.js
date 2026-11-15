@@ -5,6 +5,13 @@ const KEY = 'moekoe-multi-playlist:prototype';
 const BOUNDS = { lists: 5, items: 500, hash: 128, name: 200, id: 128, account: 64 };
 const SOURCES = new Set(['online', 'local', 'cloud']);
 
+// Instance identity of this worker module evaluation, plus how many messages it has answered.
+// Both are memory-only on purpose: a fresh token after an idle period is evidence that the
+// worker was actually torn down and started again, and the stored lists surviving that is the
+// point of keeping state in storage rather than in the worker.
+const INSTANCE = (globalThis.crypto?.randomUUID?.() ?? String(Math.random()));
+let answered = 0;
+
 const empty = () => Array.from({ length: BOUNDS.lists }, () => []);
 const short = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
 const entry = value => {
@@ -52,7 +59,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || typeof message !== 'object' || typeof message.action !== 'string') return false;
   const run = async () => {
     if (!short(message.accountId, BOUNDS.account)) return { ok: false, error: '账号标识无效' };
-    if (message.action === 'open') return open(message.accountId);
+    answered += 1;
+    if (message.action === 'alive') return { ok: true, instance: INSTANCE, answered };
+    if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
     if (message.action === 'save') return save(message);
     return { ok: false, error: '未知动作' };
   };

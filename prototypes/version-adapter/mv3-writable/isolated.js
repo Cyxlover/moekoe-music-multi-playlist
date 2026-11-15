@@ -9,8 +9,9 @@
   box.dataset.moekoeWritable = '';
   const label = document.createElement('span'); label.textContent = '摘要';
   const add = document.createElement('button'); add.textContent = '追加到列表 1';
+  const probe = document.createElement('button'); probe.textContent = '检查';
   const output = document.createElement('output');
-  box.append(label, add, output);
+  box.append(label, add, probe, output);
   document.body.append(box);
 
   let pending = null;
@@ -65,6 +66,20 @@
       output.textContent = JSON.stringify({ snapshot: snapshot.queue.length, added: added.map(key), generation: opened.generation, saved, queue: appended.queue.length });
     } catch (error) {
       output.textContent = JSON.stringify({ ok: false, error: String(error && error.message || error) });
+    }
+  });
+
+  // Read-only liveness probe: which worker module evaluation answered, how many messages it has
+  // answered, and what it still has stored. Used to observe worker suspend/wake and reloads.
+  probe.addEventListener('click', async () => {
+    try {
+      const snapshot = await capability('snapshot');
+      if (snapshot.ok !== true) throw new Error(snapshot.error);
+      const alive = await chrome.runtime.sendMessage({ action: 'alive', accountId: snapshot.accountId });
+      const opened = await chrome.runtime.sendMessage({ action: 'open', accountId: snapshot.accountId });
+      box.dataset.probe = JSON.stringify({ instance: alive.instance, answered: alive.answered, generation: opened.generation, first: opened.lists[0].length });
+    } catch (error) {
+      box.dataset.probe = JSON.stringify({ ok: false, error: String(error && error.message || error) });
     }
   });
 

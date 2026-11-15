@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -102,6 +102,20 @@ app.whenReady().then(async () => {
     const afterForgery = await run(call('snapshot', null));
     await run("document.querySelector('[data-moekoe-writable] button').click()");
     const clicked = await waitFor(() => run("(() => { try { const r = JSON.parse(document.querySelector('[data-moekoe-writable] output').textContent); return r && r.saved ? r : null; } catch { return null; } })()"));
+    // Task 5: leave the worker alone and ask again, so a fresh instance token would show a real
+    // suspend/wake cycle while the stored lists survive it.
+    let idle;
+    if (process.env.MOEKOE_TEST_SCENARIO === 'writable-lifecycle') {
+      const probeNow = async () => {
+        await run("document.querySelector('[data-moekoe-writable]').dataset.probe = ''");
+        await run("document.querySelectorAll('[data-moekoe-writable] button')[1].click()");
+        return waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-writable]').dataset.probe); } catch { return null; } })()"));
+      };
+      const before = await probeNow();
+      await delay(45000);
+      const after = await probeNow();
+      idle = { before, after, seconds: 45 };
+    }
     await win.loadURL(`http://127.0.0.1:${port}/fixture/?playback=1`);
     await waitFor(() => run("document.querySelectorAll('[data-moekoe-writable]').length === 1 && Boolean(document.querySelector('[data-moekoe-writable]')?.dataset.ready)"));
     const afterReload = await waitFor(panelReady);
@@ -114,6 +128,7 @@ app.whenReady().then(async () => {
         forgedMalformedAnswered,
         afterForgery: afterForgery.queue?.length,
         clicked,
+        idle,
         afterReload,
         panelsAfterReload: await run("document.querySelectorAll('[data-moekoe-writable]').length")
       },
