@@ -564,3 +564,38 @@ ASAR 中 `MediaNextTrack` / `MediaPreviousTrack` / `MediaPlayPause` / `MediaStop
 - 结论：**这不是夹具缺陷，是 v1 从不请求权限（能力缺口）**。因此本票**不声称**「从插件面板点播本地条目」在真实客户端已通过；§10.4 的通过是在"宿主队列里已有该曲活条目 + 权限已被宿主自己打开过"的真实前提下取得的，条件写清、不夸大。
 
 ---
+
+## 11. 未通过 / 不适用 / 未做 清单
+
+| 项 | 状态 | 理由（一句话） |
+| --- | --- | --- |
+| 7.5 任务栏缩略图「下一首」 | 未通过（观测环境限制） | 悬停任务栏按钮后始终无 `TaskListThumbnailWnd`，前台被叠加层夺回，拿不到预览按钮；不能据此判产品缺陷 |
+| 9.1 单曲循环下追加不切歌 | 未通过（入口无法触发） | 真实客户端上打不开在线歌曲的宿主右键菜单（首页行/队列行/合成事件三种都试过），走不到"追加"这一步 |
+| 7.6 实体媒体键 | 不适用 | ASAR 中 `MediaNextTrack/MediaPreviousTrack/MediaPlayPause/MediaStop` 计数全 0，宿主未接管系统媒体键 |
+| 8.4 同列表跨来源同 hash 三选 | 不适用 | 用户账号内不存在跨来源同 hash 的真实歌曲对（本地 hash 结构上不可能等于 MD5；online∩cloud 已查 60/164 交集 0），不伪造 hash 就构造不出来 |
+| 7.7 原生「下一首播放」内部待播 | 未做 | 需用户手工介入宿主菜单且属宿主内部行为，插件不介入；移交 #12 |
+| 9.3 账号切换在途云盘请求 | 未做（超出授权） | 会触碰真实账号数据；隔离结论见 `ordinary-queue-file-fixture.md` |
+| 6.6 云盘登录失效路径 | 未做（超出授权） | 不改账号数据/不登出真实账号就无法让 `/user/cloud/url` 返回非 1 |
+
+## 12. 移交项（给 #12 的矩阵）
+
+1. **断网时把失败报成成功并写列表记录**（§9.2，高优先）：`effect.kind='play'` + `records[0]` 被改写为未真正开播的 hash，违反规格 16/18。
+2. **两处 `LIMITS.hash` 不一致**（§10.8，高优先）：`capability-bridge.txt:12` = 64，`list-store.mjs:13` = 128；真实本地 hash 大多 62–120 字符，>64 的直接 `unsupported payload`。
+3. **v1 从不调用 `requestPermission`**（§10.8）：`permissionOf` 只 `queryPermission`，全仓 `requestPermission` 0 次；23 条本地句柄权限全是 `prompt` → `localPlayGuard` 永远不放行。
+4. **`localHandleRecord` 的键格式混杂**（§10.8）：22/26 个 key 是旧格式 `localSong:<文件名>_<字节数>_<时间戳>`，1 个是 `<full hash>` → `no-record`。
+5. **面板 `data-view` 是快照、滞后一拍**（§4.4/§5.8）：`playing/currentSong` 要等下一次面板操作才刷新，不能当作失败判据。
+6. **宿主 `setQueue` 是否停音频不确定**（§5.7 vs §6.4）：B 之后停、C 之后没停，两次读数相反，只记录不下结论。
+7. **云盘 164 首未穷举**（§8.4）：`/user/cloud` 带 `timestamp` 仍返回空 list、`RecycleScroller` 多实例未定位正确实例，只拿到首屏 8 行与前 60 行。
+8. **缩略图/托盘复测方法**（§7.4/§7.5）：托盘可按 `find query="MoeKoe"` 取 `NotifyItemIcon` 中心点后 `rclick` 得到真菜单；缩略图需要能维持 DWM 悬停的环境（无叠加层抢前台）。
+9. **宿主自带失败重试循环**（§9.2）：断网时宿主在 ~5 s 内反复 `playerCreated → kLoad → kWebMediaPlayerDestroyed`，属宿主行为，插件未介入。
+
+## 13. 收尾状态（真实客户端与环境）
+
+- 真实客户端：取证结束后优雅退出（`Ctrl+Q`），`Get-Process -Name 'MoeKoe Music'` = **0**；插件目录 `%APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\` **保留安装**（6 个文件，未卸载）。
+- 宿主队列：491 首，`queue-final.txt` 491 行 / 31842 B / SHA-256 `A4F3600F85F977767CD3B284698953F3FD93249911E208B8FE654CB4342AAE21`，与票初 `queue-before.txt` 完全一致（首《伤心太平洋》、尾《彩虹天堂》）。
+- 插件存储：已还原到夹具前的 61943 B / SHA-256 `07F7D7BD…`，`listCounts [491,0,0,0,0]`。
+- 账号：仍是 `[REDACTED_ACCOUNT_ID]`（`[REDACTED_NICKNAME]`），未切换、未登出。
+- 播放模式：测试中曾切到单曲循环 `"2"`，结束后已还原为原来的 `"0"`。
+- 备份与回滚：`C:\Users\USER\.codex\scratch\moekoe-7d-backup\`（46 文件 / 883224 B，含 `MANIFEST-sha256.txt` 与 `RESTORE.md` 可照抄恢复命令）；最短回滚 = 删除 `extensions\moekoe-multi-playlist` 一个目录即可，**不要**删 `Local Extension Settings\doiejbiaefndbbonfdbfgiefgalocnhk\`。
+
+---
