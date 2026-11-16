@@ -81,27 +81,27 @@
 | 1 | 每账号独立 5 个列表 | 通过 | `list-store.mjs:13`（`LIST_COUNT`/`LIMITS`）、`list-store.test.mjs`；`ticket-7c-real-client-install.md` §5.4 真实账号 [REDACTED_ACCOUNT_ID] 的五列表清单 | 1,3 | 每账号固定 5 个，不可增删；真实客户端已看到 |
 | 2 | 不同账号数据隔离、不混用 | 通过 | `list-store.test.mjs`（账号键形状 `LIMITS.account=64`）、`adapter.test.mjs`；`ticket-6-accounts-sessions-and-failures.md` §3.1 夹具双账号 900000001/900000002 | 1–2 | 隔离是数据层规则，L1/L2 足够。**真实两账号切换未做**（#6 §6 限制 7），那条归 59/61 |
 | 3 | 固定 5 个且可重命名 | 通过 | `list-store.mjs:251 renameList`、`adapter.mjs:338 rename`、`isolated-lists.mjs:199 rename`、`mv3-writable/isolated.js:48-51,:270`；`list-store.test.mjs` | 1–2 | 名称上限 `LIMITS.name=200`，空/超长拒绝 |
-| 4 | 在原播放队列面板内管理列表 | 部分通过 | `mv3-writable/isolated.js:66`（`box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, :output, collapseButton, handle)`）、`ticket-7c-panel-styles.md` §3；`ticket-7c-real-client-install.md` §5.2 | 2–3 | 管理入口是**插件自建的浮层 `aside`**，挂在 `document.body` 上，不是塞进宿主原队列面板内部。功能齐备（列表行/歌曲行/改名/恢复/刷新/收起），但「沿用原面板操作习惯」这一条只做到同页同屏，没做到同容器 |
+| 4 | 在原播放队列面板内管理列表 | 部分通过 | `mv3-writable/isolated.js:66`（`box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, :output, collapseButton, handle)`）、`ticket-7c-panel-styles.md` §3；`ticket-7c-real-client-install.md` §5.2；**【真】来源 #11 §3**（真机 1536×912 上七项复验全过：`position: fixed`、整体在视口内、`body.scrollHeight` 差 0、不遮挡播放控制条、收起/展开可用、主色继承） | 2–3 | 管理入口是**插件自建的浮层 `aside`**，挂在 `document.body` 上，不是塞进宿主原队列面板内部。功能齐备（列表行/歌曲行/改名/恢复/刷新/收起），**#10 时的「真机界面不可用」已由 #13 修复并真机复验（#11 §3）**，但「沿用原面板操作习惯」这一条只做到同页同屏，没做到同容器 |
 | 5 | 清楚看到当前列表和浏览列表 | 通过 | `adapter.mjs:315 current()`、`:316 browsing()`、`:346 view()`；`isolated-lists.test.mjs`、`isolated-panel.test.mjs` | 1–2 | `data-view` 里两者分开呈现 |
 | 6 | 点选列表名称只浏览 | 通过 | `adapter.mjs:307 browse`、`isolated-lists.mjs`；`ticket-6-accounts-sessions-and-failures.md` §3.1 | 1–2 | 浏览不写 `current`、不停播 |
 | 7 | 点击某首歌曲才切换所属列表 | 通过 | `adapter.mjs:330 selectSong` + `:451 commitPlay`（#6 设计决定 1：准备成功 ≠ 开播成功） | 1–2 | 只有真开播后才写 `current` |
-| 8 | 点击的歌曲从开头播放 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 3（点播 D 后 `currentTime` 从 0.09 s 重新增长）；`ticket-7a-file-injection.md` §5（`mediaStarted 2`、`currentTime 0.003556 → 0.434918`） | 2 | **待 #11**：真实歌曲、真实解码与输出。L2 是静音 wav |
+| 8 | 点击的歌曲从开头播放 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 3；`ticket-7a-file-injection.md` §5；**【真】来源 #11 §4.2/§4.3**（点面板列表 1 第 2 行 → `current_song.hash` `671F9C8F…`→`552E2FE7…`；`audio.paused true→false`；`currentTime` 23.38→25.77 递增；`Media` 域 `kStarting`→`kPlaying`→`kPlay`，`flac` / `44100` / `FFmpegAudioDecoder`；队列仍 491、首尾不变） | 2,4 | **已由 L4 回填**：真实歌曲、真实解码与输出成立。观测陷阱：面板 `data-view` 是**快照不是实时视图**，点完立刻读可能落后一拍（#11 §4.4），不要拿它当失败判据 |
 | 9 | 每个列表记住上次播放的歌曲 | 通过 | `adapter.mjs:389 doc.records[index]`、`:407 recordOf`；`list-store.test.mjs`、`list-session.test.mjs` | 1–2 | 记录随身份不随索引 |
 | 10 | 播放记录不保存秒数 | 通过 | `list-store.mjs:29`（记录形状只有 `source/id/hash/name`）、`:211,:219`；`list-store.test.mjs` | 1 | 形状里根本没有时间字段，超集会被 `sameKeys` 拒绝 |
 | 11 | 每个列表提供「从上次歌曲播放」按钮 | 通过 | `isolated-lists.mjs:177-181`（记录曲 → 第一首 → 空列表只提示）、`isolated.js` 播放按钮；`isolated-panel.test.mjs` | 1–2 | |
 | 12 | 无记录时从第一首开始 | 通过 | `list-store.mjs restorePlan`、`isolated-lists.mjs:177-181`；`list-store.test.mjs` | 1–2 | |
 | 13 | 空列表只提示为空 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 3（空列表恢复只回提示、媒体启动计数不变） | 2 | |
 | 14 | 歌曲播过后仍留在列表中 | 通过 | `adapter.mjs:396 note`（记录推进不动 items）；`ordinary-queue-file-fixture.md:195` 第三轮 §3 | 1–2 | 播放与记录都不删条目 |
-| 15 | 在线原生右键菜单有「添加到播放列表」 | 通过 | `ticket-4-online-menu-and-lists.md` §1.1/§1.2/§三；场景 `lists-online-menu`（真实 `ContextMenu` 渲染的 `.context-menu`） | 2 | **待 #11**：真实账号下在真实歌曲行上真右键。当前是合成歌曲数据 + 真实菜单/真实行/真实事件链 |
+| 15 | 在线原生右键菜单有「添加到播放列表」 | 通过 | `ticket-4-online-menu-and-lists.md` §1.1/§1.2/§三；场景 `lists-online-menu`（真实 `ContextMenu` 渲染的 `.context-menu`） | 2 | **待 #11（未覆盖）**：#11 分支 `6d18055` 的取证没有走「真机右键菜单」——§4 走的是插件面板行、§7 走的是系统入口，§2.5 只做源码分析。真实账号下在真实歌曲行上真右键**仍未做** |
 | 16 | 悬停后向右展开 5 个列表 | 通过 | `ticket-4-online-menu-and-lists.md` §1.4（父 `li` 内嵌 `ul.submenu`）、§三（悬停展开成立） | 2 | |
 | 17 | 子菜单显示重命名后的实际名称 | 通过 | `menu-lists.mjs`、`isolated.js:322`（`menu.show(root, view.lists, …)` 传 `view.lists` 的实际 `name`）；`menu-lists.test.mjs` | 1–2 | 名称来自 store，不是常量 |
-| 18 | 新增界面跟随播放器主题和风格 | 部分通过 | `ticket-4-online-menu-and-lists.md` §1.5（抄作用域属性 `data-v-272840cd`）、§八 2；`ticket-7c-panel-styles.md` §3.3 设计决定 5（主色 `var(--moekoe-panel-accent, #4a6fa5)`） | 2 | 差两块：①无明暗两种主题的像素比对；②面板继承的四个宿主 CSS 变量名（`--el-color-primary` / `--moekoe-theme-color` / `--theme-color` / `--primary-color`）来自源码阅读，真机存在哪个未验（#13 §8 限制 3） |
+| 18 | 新增界面跟随播放器主题和风格 | 部分通过 | `ticket-4-online-menu-and-lists.md` §1.5、§八 2；`ticket-7c-panel-styles.md` §3.3 设计决定 5；**【真】来源 #11 §3 第 6 项**（`:root` 四个候选变量里 `--primary-color: "#FF69B4"` 命中，面板内联样式恰为 `--moekoe-panel-accent: #FF69B4`，`getComputedStyle().borderLeft` = `2.4px solid rgb(255, 105, 180)`） | 2,3 | 上一轮两个缺口已消掉一个：**主色继承已在真机成立**（用户 `themeColor=pink` 真的成了面板强调色，且回填掉了「四个候选变量名哪个真机存在」这个未验证项）。**仍差**：没有明暗两套主题的像素级比对 |
 | 19 | 父菜单移入子菜单时保持展开 | 通过 | `ticket-4-online-menu-and-lists.md` §1.4、§三 | 2 | |
 | 20 | 键盘导航不触发播放器快捷键 | 通过 | `ticket-4-online-menu-and-lists.md` §1.7（`stopPropagation` 拦冒泡 keydown）、§三 | 2 | 依赖宿主用冒泡注册 keydown；宿主改捕获阶段则失效（§八 3） |
 | 21 | 已有原生菜单功能保持可用 | 通过 | `ticket-4-online-menu-and-lists.md` §七（原三项「添加到歌单 / 分享 / 添加到下一首」都在） | 2 | 只做受控包装，不替换宿主菜单 |
 | 22 | 本地/云盘沿用原操作，不新增右键添加菜单 | 通过 | `docs/adr/0004-online-only-add-menu.md`；`menu-lists.mjs` 只覆盖在线入口；`ticket-5-local-and-cloud-restore.md` §7 | 1–2 | 这是**刻意不做**，不是缺口 |
-| 23 | 在线、本地、云盘都在目标范围内 | 通过 | `adapter.mjs:507-509`（`isLocal`/`isCloud`/在线三分支）、`:66 capabilities().sources`；`local-cloud-sources.test.mjs`；`ordinary-queue-file-fixture.md:82` 自检 4 | 1–2 | **待 #11**：真实三来源混合连续推进。真实账号下的三来源开播无证据（#5 §6 限制 4） |
-| 24 | 右键对应准确歌曲身份（虚拟滚动/过滤/排序后） | 部分通过 | `ticket-4-online-menu-and-lists.md` §1.6（四个入口身份都来自源对象，不来自显示文本）、§八 1、§九 | 2 | 差：只有 `Home` 入口做了端到端；搜索/歌手/专辑/新歌速递仅源码确认；真实分页/虚拟滚动未验证。**待 #11** |
+| 23 | 在线、本地、云盘都在目标范围内 | 通过 | `adapter.mjs:507-509`（`isLocal`/`isCloud`/在线三分支）、`:66 capabilities().sources`；`local-cloud-sources.test.mjs`；`ordinary-queue-file-fixture.md:82` 自检 4；**【真】来源 #11 §4 + §5 + §6**（三个来源**各自**在真实客户端真实开播：在线 `552E2FE7…`、本地 `local_1780804189713-571zfd8y7o3:…`、云盘 `3E00DF5D…`，各组都附音频递增与队列未损证明） | 1–2,4 | **部分回填**：三来源**各自**真实开播已成立。「同一列表内三来源混合连续推进」**仍未做**——#11 §5.1/§2.5 已证 v1 的插件列表**永远不会自动出现 local/cloud 条目**（新增菜单只给在线；`note()` 要求条目已在列表里，否则抛「记录歌曲不在列表中」），该状态只能靠夹具前置，属 #11 §8 尚未完成的部分 |
+| 24 | 右键对应准确歌曲身份（虚拟滚动/过滤/排序后） | 部分通过 | `ticket-4-online-menu-and-lists.md` §1.6（四个入口身份都来自源对象，不来自显示文本）、§八 1、§九；**【真】来源 #11 §6.1/§6.6**（云盘 164 首是虚拟滚动：`RecycleScroller` 多实例，命中最外层时只渲染 8 行） | 2 | 差：只有 `Home` 入口做了端到端；搜索/歌手/专辑/新歌速递仍仅源码确认；**真实分页/虚拟滚动未验证**（#11 §6.6 明确记为未验证，只拿到首屏 8 行与首 60 行数据）。**待 #11 §8** |
 | 25 | 任意目标列表统一末尾追加 | 通过 | `adapter.mjs:366 append`（ID13）、`list-store.mjs:219 items.push`；`append-rules.test.mjs` | 1–2 | |
 | 26 | 添加不中断或重播当前曲 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 3；`append-rules.test.mjs` | 2 | 追加不碰宿主队列，当前曲不受影响 |
 | 27 | 暂停中添加不自动开播 | 通过 | `append-rules.test.mjs`、`isolated-session.test.mjs`；#6 验收 9 通过 | 1–2 | 添加路径不调 `play` |
@@ -116,13 +116,13 @@
 | 36 | 重复添加正在播放的同来源歌曲只提示「正在播放」 | 通过 | `isolated-panel.test.mjs`；`ordinary-queue-file-fixture.md:82` 自检 3 | 2 | |
 | 37 | 同来源只提示「已存在」；跨来源同 hash 让我选择 | 通过 | `adapter.mjs:380 resolve`、`list-store.mjs resolveConflict`（三选：保留原来源 / 改用新来源 / 取消）；`menu-lists.test.mjs`、`list-store.test.mjs` | 1–2 | 不自动替换 |
 | 38 | 同一首歌可出现在不同列表 | 通过 | `list-store.test.mjs`（去重作用域是单列表）；`adapter.mjs:354 add` | 1 | |
-| 39 | 同名不同 hash 可共存；同列表同 hash 跨来源让我选择；不同列表可各存不同来源 | 通过 | `list-store.mjs resolveConflict` + `adapter.mjs:380`；`list-store.test.mjs`、`append-rules.test.mjs` | 1–2 | hash 一律来自宿主，插件不伪造 |
+| 39 | 同名不同 hash 可共存；同列表同 hash 跨来源让我选择；不同列表可各存不同来源 | 通过 | `list-store.mjs resolveConflict` + `adapter.mjs:380`；`list-store.test.mjs`、`append-rules.test.mjs`；**【真】来源 #11 §2.4**（宿主真实队列确有同名不同 hash：`爱情码头` 队位 34 = `B47479970DDE5312419CE2DB6A854551`、队位 37 = `47E1B66648543854C417FD776DC15279`）；**【真】来源 #11 §2.2**（本地 hash 形如 `local_<folderId>:<relativePath>`） | 1–2 | hash 一律来自宿主，插件不伪造。「同列表同 hash 跨来源冲突」在真实数据下**结构上不出现**：本地 hash 前缀 `local_` 结构上不可能等于 32 位 MD5，online∩cloud 在 #11 §2.1 的 491/164 首里也不同形 → 该**现实场景判不适用**，但规则层三选（保留原/改用新/取消）仍由 L1/L2 证成立 |
 | 40 | 可拖动条目并保存顺序 | 通过 | `isolated-lists.mjs:225-226 reorder`、`adapter.mjs:412 move`、`list-store.mjs moveItem`；`isolated-lists.test.mjs` | 1–2 | |
 | 41 | 排序时当前音乐不中断且记录仍指向同一首 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 3；`list-session.test.mjs`（记录跟身份） | 2 | **待 #11**：真实播放中的拖动。L2 用合成媒体 |
 | 42 | 沿用播放器全局播放模式 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 2（顺序、单曲循环、随机三模式实测）；`adapter.mjs` 无模式写入口 | 2 | 插件不改模式、不存模式 |
 | 43 | 单曲循环保持当前曲，追加不触发切歌/模式变化 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 2 与 `:241` 第三轮 §2；#6 验收 10 部分通过（追加有真 Electron 证据） | 2 | **待 #11**：真实单曲循环 + 真实播放失败未注入（#6 §6 限制 4） |
 | 44 | 随机/顺序/列表循环沿用宿主，不维护额外优先调度 | 通过 | 同 42；`addToNext` 0 次；`native-next-playback-experiment.md`（历史实验，已不作为要求） | 2 | **待 #11**：随机模式下「排序后续播」未断言（#4 §九） |
-| 45 | 主动点歌从所选歌曲开头 | 通过 | 同 8；`isolated-lists.mjs:156 capability('play', …)` | 2 | **待 #11** |
+| 45 | 主动点歌从所选歌曲开头 | 通过 | 同 8；`isolated-lists.mjs:156 capability('play', …)`；**【真】来源 #11 §4.2**（`player_progress` `219.143189` → `25.788437`，即回到新曲开头；`audio.currentTime` 由 219.31 变为 23.38 再递增） | 2,4 | **已由 L4 回填** |
 | 46 | 真正切换播放列表时使用目标列表及其记录 | 通过 | `adapter.mjs:318 activate`、`:330 selectSong`、`:410 restore`；`list-session.test.mjs` | 1–2 | **待 #11** |
 | 47 | 仅浏览另一列表不改变当前播放 | 通过 | `adapter.mjs:307 browse`；`ticket-6` §3.1 | 1–2 | **待 #11** |
 | 48 | 切换或重启不删歌、不回滚已保存顺序 | 通过 | `ticket-6-accounts-sessions-and-failures.md` §3.1/§3.3（Node 重启 + Electron 真页面重载）；#6 验收 3 通过 | 2 | |
@@ -134,20 +134,20 @@
 | 54 | 整理其他列表不影响当前音乐 | 通过 | `ordinary-queue-file-fixture.md:217`（非当前列表清空不影响当前播放）；`append-rules.test.mjs` | 2 | **待 #11** |
 | 55 | 移除记录曲后优先原后一首，否则前一首 | 通过 | `ordinary-queue-file-fixture.md:82` 自检 3（`recordAfter:"C"` / `"A"`，回退目标也真实起播）；`list-store.test.mjs restorePlan` | 1–2 | **待 #11** |
 | 56 | 原生「播放/播放全部」更新真正的当前列表而不影响其余列表 | **未通过** | **未实现**。已实现的一半：`isolated-lists.mjs:95-99 recordNative()` → `session.note(...)` → `adapter.mjs:396-406 note()`，找到条目后**只写 `doc.records[index]` 一个字段**，`doc.lists[index].items` 一个元素都不动；即「原生起播的曲若已在当前列表里」，面板刷新/打开时记录会跟到它（`test/isolated-lists.test.mjs:159`）。未实现的一半：`adapter.mjs` 的方法面（`:288-:496`）没有「用宿主队列替换某个列表」的入口，`rawQueue()` 只在首启 `importQueue` 时读一次（`adapter.mjs:213`、`:250`）；能力层 `mv3-writable/capability-bridge.txt:11` 的 `ACTIONS` 也只有 `snapshot/context/append/play/pause` | — | 分两层说清：①**已实现**——原生起播后若该曲已在当前列表中，记录会跟到它（#3 已验）；②**未实现**——宿主队列被原生「播放全部」整体替换时，**不会采纳进当前列表**，列表内容与宿主队列可以长期不一致，也不存在「列表指向宿主队列」这种关系。规格 ID8 的要求（「沿用已确认的首次接入与原生播放操作更新当前列表」）只落实了①。`native-next-playback-experiment.md:45` 只是历史实验里调过宿主自己的 `addPlaylistToQueue([D], false)`，不是插件采纳它。→ 见 §6.1 第 1 条：需要一个**产品决策**，是否新开实现票由用户决定，本票只负责如实登记 |
-| 57 | 首次使用时原队列接入列表 1 且音乐不中断 | 部分通过 | `ticket-7c-real-client-install.md` §5.3/§5.4 + `imported:{count:491,skipped:0}`（真实账号、真实队列 491 首、不截断）；`ticket-3-five-lists-persistence.md` §「首次导入（ID7）」 | 2–3 | 「不截断」在 L3 已证；「音乐不中断」**只在 L2 证过**，真实客户端首次接入时没有在播歌曲，所以不中断这一半没有真机证据。**待 #11** |
+| 57 | 首次使用时原队列接入列表 1 且音乐不中断 | 部分通过 | `ticket-7c-real-client-install.md` §5.3/§5.4 + `imported:{count:491,skipped:0}`（真实账号、真实队列 491 首、不截断）；`ticket-3-five-lists-persistence.md` §「首次导入（ID7）」；**【真】来源 #11 §2.4**（`imported = {accountId:"[REDACTED_ACCOUNT_ID]", done:true}`，列表 1 = 491 条全 `source:"online"`） | 2–3 | 「不截断」在 L3 已证并再被 #11 复核；「音乐不中断」**只在 L2 证过**，真实客户端首次接入时没有在播歌曲，所以这一半仍无真机证据。**待 #11**（#11 未覆盖本项） |
 | 58 | 切换到新账号获得 5 个空列表，不导入旧队列 | 部分通过 | `adapter.mjs openAccount`、`list-store.mjs:130 emptyAccount`；`ticket-6` §3.1（夹具账号 900000001→900000002） | 2 | 差：**真实账号切换从未做过**（#6 §6 限制 7）。所有账号都是夹具构造的。**待 #11** |
 | 59 | 返回旧账号恢复其自己的列表和记录 | 部分通过 | 同 58；`ticket-6` §3.1（旧账号落盘、可恢复） | 2 | 同上，真实账号未切换 |
 | 60 | 未登录时原播放器照常工作、多列表不启用、不产生访客数据 | 通过 | `ticket-6-accounts-sessions-and-failures.md` §3.2（退出登录不建访客列表集）、设计决定 5（`kind==='signed-out'` 才轮询）；`isolated-session.test.mjs` | 1–2 | |
 | 61 | 退出或切换账号时保存旧数据且暂停原播放 | 通过 | `ticket-6` §3.1/§3.2 + 设计决定 3（`stopPlayback()` 先 `await session.settled()` 再 `capability('pause')`） | 2 | 真实账号切换未做（同 58） |
-| 62 | 重启恢复名称/歌曲/顺序/记录/当前/浏览，插件不主动开播 | 通过 | `ticket-6` §3.3（新页面 + 新 Worker 实例）；`ticket-7c-real-client-install.md` §5.6/§9.1（跨重启只导入一次，`imported` 为 `null`）；#6 验收 2 通过 | 2–3 | **待 #11**：真实重启后的恢复（#5 §6 限制 4） |
+| 62 | 重启恢复名称/歌曲/顺序/记录/当前/浏览，插件不主动开播 | 通过 | `ticket-6` §3.3（新页面 + 新 Worker 实例）；`ticket-7c-real-client-install.md` §5.6/§9.1（跨重启只导入一次，`imported` 为 `null`）；#6 验收 2 通过；**【真】来源 #11 §2.4**（`record[0] = 生如夏花` hash `671F9C8F…`、`active = {accountId:"[REDACTED_ACCOUNT_ID]", generation:1}`、`imported.done = true`） | 2–3 | **待 #11**：真实重启后的恢复。#11 虽然采用「冷启动装插件」并复核了 `imported` 已消费，但**没有做「播一首 → 重启 → 验证恢复」**这一条（其 §1.4 是安装后首次启动，§4–§6 是连续会话）。#5 §6 限制 4 仍成立 |
 | 63 | 保存失败被明确报告 | 通过 | `adapter.mjs:303 status()`、`:304 onSaveError`；`ticket-6` §3.9；#6 验收 11 通过 | 1–2 | |
 | 64 | 损坏或未知版本数据不被自动清空覆盖 | 通过 | `list-store.mjs listShape`/`accountShape`（形状不符返回 `null`）；`ticket-6` §3.9；`list-store.test.mjs` | 1–2 | 保留原样并报错，不重写 |
 | 65 | 旧账号异步结果在账号切换后被拒绝 | 通过 | `adapter.mjs` 的 `generation`/`epochs`（`:446`、`:455`、`:478`）；`ticket-6` §3.5；`ticket-4` §5.1 变异（账号代次过期拒绝提交真的会红） | 1–2 | |
 | 66 | 手动点歌失败时说明原因并尽量保留原播放 | 部分通过 | `ticket-6` §3.7、§2.4 验收 8 通过；`isolated-panel.test.mjs` | 2 | 差：失败全是**合成载荷**，真实断网/真实文件撤权/真实云盘鉴权失效都没跑过（#6 §6 限制 1）。**待 #11** |
 | 67 | 播放失败沿用 MoeKoe 原有处理、保留条目、不新增重试上限 | 通过 | #6 验收 9 通过；`grep` 证据见 `ticket-6` §5.3；产品码无跳过计数/轮次上限 | 1–2 | **待 #11**：真实失败下的宿主重试行为 |
 | 68 | 本地文件丢失、权限失效、云盘无权限有可理解提示 | 部分通过 | `ticket-6` §3.7（三种失败各保留条目与稳定来源身份）；`ticket-5` §六 1/2 | 2 | 差：三种失败都是注入的合成应答；真实文件系统撤权与真实云盘鉴权失效未验。**待 #11** |
-| 69 | 本地歌曲重启恢复依赖稳定来源和合法文件权限，不依赖过期临时地址 | 部分通过 | `list-store.mjs` 形状只存 `source/id/hash/name`（不含 URL/句柄，ID11）；`ticket-5` §2.1（不序列化 `File`，靠宿主身份键 `localSong:<hash>`） | 1–2 | 规则与形状已证；**真实 `FileSystemFileHandle`、真实 `queryPermission`/`requestPermission` 弹窗、真实 IndexedDB `folderHandles` 都没跑过**（#5 §6 限制 1）。**待 #11** |
-| 70 | 禁用或卸载并刷新后恢复原界面、保留当时原生队列 | 部分通过 | `ticket-7c-real-client-install.md` §8.1-§8.5（`electronAPI.uninstallExtension` 返回 `success/removedFromSession/removedFiles` 全 true；卸载后刷新原生界面完全恢复、无面板、文档高度回落 912、原生队列仍 491） | 3 | 差：**「禁用」路径未实测**，只测了卸载（#10 §12 限制 1）。**待 #11**：禁用按钮的真机复验 |
+| 69 | 本地歌曲重启恢复依赖稳定来源和合法文件权限，不依赖过期临时地址 | 部分通过 | `list-store.mjs` 形状只存 `source/id/hash/name`（不含 URL/句柄，ID11）；`ticket-5` §2.1（不序列化 `File`，靠宿主身份键 `localSong:<hash>`）；**【真】来源 #11 §2.2 + §5.5**（`LocalMusicDB v2` 确有 `musicTracks` 22 条 / `folderHandles` 25 条；`folderHandles` 存的是包装记录 `{id:"folderHistory",folders:[{id,handle,name:"烟曲",timestamp}],timestamp}`，对它们直接调 `.queryPermission()` 会抛 `h.queryPermission is not a function`；真实本地曲的 `current_song.hash` 是宿主现算的 `local_<folderId>:<相对路径>`，与 `musicTracks` 记录一致） | 1–2 | 规则与形状已证，且 #11 用**真实本地文件**验证了身份键真的能对上宿主算出的 hash。**仍差**：真实 `queryPermission`/`requestPermission` 弹窗路径、真实权限失效后的恢复、真实重启后的本地恢复都没跑过（#5 §6 限制 1）。#11 §2.2 另给出一条约束：**插件不得自行拼装本地 hash**。**待 #11** |
+| 70 | 禁用或卸载并刷新后恢复原界面、保留当时原生队列 | 部分通过 | `ticket-7c-real-client-install.md` §8.1-§8.5（`electronAPI.uninstallExtension` 返回 `success/removedFromSession/removedFiles` 全 true；卸载后刷新原生界面完全恢复、无面板、文档高度回落 912、原生队列仍 491） | 3 | 差：**「禁用」路径未实测**，只测了卸载（#10 §12 限制 1）。**#11 也没有覆盖它**（其 §7 是系统控制入口，不含管理器 UI）。**待 #11 或后续真机轮**：管理器「禁用」按钮的真机复验 |
 | 71 | 卸载不会合并其他列表或其他账号的歌曲 | 通过 | `ticket-7c-real-client-install.md` §9.1（重装后 `imported` 为 `null`，列表 1 仍 491 首、记录 `671F9C8F…` 保住，无合并）、§3.2（第三方插件 6 个文件字节与 SHA-256 逐条不变） | 3 | 单账号环境，跨账号合并无法在该环境证伪 |
 | 72 | 中文说明清楚说明卸载及存储清理的数据风险 | 通过 | `README.md` §7「未验证项」与卸载/存储清理说明（#9 §5，205 行 9 节）；首版无导入导出已写明（ID21） | 1 | |
 | 73 | 获得中文安装、使用、调试和卸载说明 | 通过 | `README.md`（205 行、9 节，整体重写为中文，#9 §5） | 1 | |
@@ -157,19 +157,50 @@
 | 77 | 只申请必要权限、不记录登录票据 | 通过 | `mv3-writable/manifest.json`（`permissions: ["storage"]`，无 `host_permissions`、无 `web_accessible_resources`、无远程脚本）；`adapter.mjs:50-53` 只取 `userid` 的字符串形式，不复制账号对象；`ticket-7b-package-and-readme.md` §3 | 1–3 | 只存账号 ID（`LIMITS.account=64`），无票据、无昵称/头像/设备 ID 代身份（ID5） |
 | 78 | 技术门槛有可复现的通过标准和停止条件 | 通过 | 各票证据文档的「已知限制 / 未做到 / 移交」节 + 复现命令（`ordinary-queue-file-fixture.md:60`、`ticket-3` :231「复现」、`ticket-4` :477「十、复现」、`ticket-7b` §4 坏包对照、`ticket-7c-panel-styles.md` §5.4 变异反证） | 1–3 | 每票都写清了停在哪、为什么停、谁接手 |
 
-### 2.1 统计
+### 2.1 统计（回填后基线：#11 分支 `6d18055`）
 
 | 状态 | 条数 | 条目编号 |
 |---|---|---|
 | 通过 | 65 | 1,2,3,5–17,19–23,25–55,60,61,63,64,65,67,71,72,73,75,77,78 |
 | 部分通过 | 12 | 4,18,24,57,58,59,66,68,69,70,74,76 |
-| 未通过 | 1 | 56（未实现） |
+| 未通过 | 1 | 56（未实现，#14 在做） |
 | 不适用 | 0 | — |
 | **合计** | **78** | |
 
-另：**22 条标注「待 #11」**（8,15,23,24,41,43,44,45,46,47,53,54,55,57,58,62,66,67,68,69,70,76）。这 22 条不是「没做」，而是**在当前层级已经判过、但最终验收需要 L4 真实播放**。其中 57/58/66/68/69/70/76 同时是「部分通过」，其余按当前层级记为「通过」。
+**四态计数与前一轮完全相同（65 / 12 / 1 / 0）。** 回填改变的不是「通过 / 未通过」的分布，而是**证据层级**：若干原本只有 L2 的条目现在有了 L4 真机证据。因此真正变化的是下面这个数字。
 
-> **回填约定（§2.2）**：#11（7d）交付后，上表 22 行必须重新过一遍并回填状态，证据列同时指向 `docs/validation/ticket-7d-real-playback-and-system-entries.md` 的具体小节。本表当前的状态是**截至本票撰写时**的判定，不是终局。在那之前，这 22 行不得被引用为「已通过 L4」。
+另：**20 条仍标「待 #11」**（15,23,24,41,43,44,46,47,53,54,55,57,58,62,66,67,68,69,70,76）。这 20 条不是「没做」，而是**在当前层级已判过、但最终验收仍需 L4 或依赖 #11 尚未落文档的部分**。其中 23/24/57/58/66/68/69/70/76 同时是「部分通过」。
+
+**本轮已回填、并从「待 #11」移除的 2 条用户故事**：第 **8**、**45** 条（均由 #11 §4 的真实在线开播证明）。**另外 3 处非用户故事正文的判定也一并回填**：ID15（系统入口）、§5 第 2 行（托盘/缩略图/快捷键/媒体键）、§5 第 8 行（面板真机可见性）。
+
+### 2.2 回填记录（来源 #11 分支 `6d18055`，读取时间 2026-11-16 11:2x）
+
+| 回填依据（`ticket-7d-…md`） | 回填了哪些条目 | 结果 |
+|---|---|---|
+| §4 在线来源真实开播【真】 | 第 8、45 条 | 由「通过(L2)+待#11」升为「通过(L2+L4)」 |
+| §3 面板浮层真机复验七项【真】 | 第 4 条、§5 第 8 行、L3 定义、ID8 说明 | 「界面不可用」结论撤销：`position:fixed`、视口内、`scrollHeight` 差 0、不遮挡播放条（留 14px）、收起/展开、主色继承 全通过 |
+| §2.4 宿主队列无来源字段 + 同名不同 hash【真】 | 第 39、62 条、ID10 | 同名不同 hash 有真实素材；跨来源同 hash 现实场景判**不适用**；`imported.done=true` |
+| §2.2 本地数据形态与权限【真】 | 第 69 条、ID11 | 本地 hash 由宿主 `KO(item)` 现算、`folderHandles` 是包装记录（`.queryPermission` 会抛错） |
+| §5 / §6 本地 / 云盘真实开播【真】 | 第 23 条、ID15 说明 | 三来源**各自**真实开播成立；同列表混合仍未做 |
+| §7 E 系统入口（§7.2 通过 / §7.4、§7.5 未通过 / §7.6 不适用） | ID15、§5 第 2 行 | 全局快捷键**通过**；托盘与任务栏缩略图**未通过（观测手段限制）**；实体媒体键**不适用** |
+| §4.4 面板 `data-view` 是快照非实时 | 第 8 条注、§5 新增行 36 | 观测陷阱已记录 |
+| §4.5 `main.log` 不含渲染进程 console | §5 新增行 37 | 观测方法更正（票面 §2 前提不成立） |
+| §6.6 云盘鉴权失效未做 / 分页未验 | 第 24、68 条 | 保持「部分通过 / 待 #11」 |
+
+> **仍未回填、必须等 #11 后续小节或 #14**：D 组「真机跨来源冲突三选」、F 组（单曲循环真实追加 / 断网失败 / 切账号在途）、#11 §8 夹具前置（插件列表内点本地 / 云盘条目）、管理器「禁用」路径、真实重启后的恢复、真实文件权限弹窗。**在这些补齐前，本表不得被引用为「全部条目已通过 L4」。**
+
+### 2.3 仍标「待 #11」的 20 条按依赖分组
+
+| 依赖组 | 条目 | 还需什么证据才能落定 | 现在可否定 |
+|---|---|---|---|
+| 开播已证，仅缺「从插件列表点本地/云盘条目」这一状态构造 | 23、57 | #11 §8 夹具前置 | 开播本身可定；入口状态待 §8 |
+| 真实系统入口 / 管理器 UI | 15（真机右键菜单）、70（管理器「禁用」） | 真机右键一次；真机点一次禁用 | 未覆盖，不可定 |
+| 真实失败与并发注入 | 43、66、67、68 | #11 §9 的 F 组（单曲循环真实追加、断网、切账号在途、云盘鉴权失效） | 不可定 |
+| 真实重启 / 真实权限恢复 | 62、69 | 播一首→重启→验证；`queryPermission` 弹窗路径 | 不可定 |
+| 真实账号切换 | 58 | 真机切一次账号 | 不可定 |
+| 真实播放中的整理 / 浏览 / 清空 / 模式 | 41、44、46、47、53、54、55 | 真实播放场景下逐项操作 | 不可定 |
+| 真实身份 / 分页 | 24 | 真实分页 / 虚拟滚动下的身份 | 不可定 |
+| 重载清理 | 76 | SPA 路由切换下的清理 | 不可定 |
 
 「待 #11」的判定标准只有一条：该条的用户可观察结果**只有在真实账号 + 真实音频 + 真实系统入口下才算数**。凡是能在 L1/L2 用规则或真实前端字节断言完毕的（例如 33 去重、10 不存秒数、77 权限清单），一律不挂「待 #11」。
 
