@@ -8,6 +8,10 @@ export function createLists({ capability, worker }) {
   let accountId = null;
   let generation = 0;
   let queue = [];
+  // 待用户决定的「宿主队列整体替换」。登记在这里而不是每次现算，是因为会话层每观测一次
+  // 就会把基线推进到当前队列：只算一次的话，没等用户回答，第二次观测就变成「没变化」，
+  // 提示会凭空消失。这里只存观测到的事实与当时的租约，不含任何列表数据（要求 1）。
+  let pendingAdopt = null;
   const accountListeners = new Set();
   // 会话只认这个代理：账号与队列都来自 MAIN 的快照，代次由本层在账号变化时推进。
   // 它不持有任何宿主对象，rawQueue() 交回的是由来源描述重建的歌对象。
@@ -62,6 +66,8 @@ export function createLists({ capability, worker }) {
       if (previous !== null) await stopPlayback();
       accountId = snapshot.accountId;
       generation += 1;
+      // 换了账号：上一个账号还没处理的「队列整体替换」作废，绝不能拿它去问新账号（要求 8）。
+      pendingAdopt = null;
       for (const fn of accountListeners) fn({ id: accountId, generation });
     }
     return snapshot;
@@ -87,8 +93,31 @@ export function createLists({ capability, worker }) {
       // 第一次在已登录状态启用时导入了几首、跳过几首，面板据此给出一次性说明。
       imported: ready.firstImport ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped } : null,
       playing: snapshot ? snapshot.playing === true : null,
-      currentSong: snapshot && snapshot.current ? snapshot.current : null
+      currentSong: snapshot && snapshot.current ? snapshot.current : null,
+      // 待用户决定的整体替换：面板据此决定要不要弹选取器。只描述事实与当时的租约，
+      // 用户不点确认就什么都不会发生（要求 1）。
+      offer: offerView()
     };
+  }
+
+  // 选取器要显示的信息：会覆盖成几首、是不是超限（要求 6）、有没有跨来源同 hash 需要选（要求 7）。
+  // 只读：算不出来（列表未就绪）就先不给数量，面板照常能弹出并让用户取消。
+  function offerView() {
+    if (!pendingAdopt) return null;
+    const offer = {
+      key: pendingAdopt.key,
+      lease: pendingAdopt.lease ? { ...pendingAdopt.lease } : null,
+      count: 0,
+      tooMany: null,
+      conflict: null
+    };
+    try {
+      const plan = session.adoptionPlan();
+      if (plan.kind === 'adopt') offer.count = plan.count;
+      else if (plan.kind === 'too-many') { offer.count = plan.count; offer.tooMany = { count: plan.count, limit: plan.limit }; }
+      else if (plan.kind === 'conflict') offer.conflict = { hash: plan.hash, sources: plan.sources };
+    } catch { /* 列表未就绪：先不给数量 */ }
+    return offer;
   }
 
   // 宿主原生播放（含“播放全部”）会换掉当前曲：只更新当前列表的记录，浏览列表不动（规格 12）。
@@ -123,12 +152,28 @@ export function createLists({ capability, worker }) {
     if (!lease || lease.id !== accountId || lease.generation !== generation) throw new Error('账号已切换：拒绝过期操作');
   }
 
+  // 观测宿主队列，判断这次换队列是不是「整体替换」。判定只看条目身份与顺序的前后对比，
+  // 不看调用了哪个函数、也不看调用次数（要求 2）；单曲插入、纯排序都不算替换，不会打断用户。
+  // 这里只登记事实，**一个列表都不写**：要写必须等用户在选取器里点确认（要求 1）。
+  function noteQueue() {
+    let seen;
+    try { seen = session.observeQueue(); } catch { return null; }
+    if (seen.kind === 'replace' && !seen.asked) {
+      pendingAdopt = { key: seen.key, lease: currentLease() };
+    } else if (seen.kind === 'replace' || seen.asked) {
+      // 已经被用户取消过的那一次替换，或旧账号遗留的待办：都不许再弹（要求 5、8）。
+      if (pendingAdopt && (seen.asked || pendingAdopt.key === seen.key)) pendingAdopt = null;
+    }
+    return seen;
+  }
+
   // 任何一次面板操作都先同步一次宿主状态：账号若已切换，attach 会推进代次、旧上下文立即失效（规格 6），
   // 并把宿主此刻播的歌记进当前列表（规格 12）。先 settled 再记录，才不会把记录写进旧账号的分区。
   async function sync() {
     const snapshot = await attach();
     await session.settled();
     recordNative(snapshot);
+    noteQueue();
     return snapshot;
   }
 
@@ -260,6 +305,47 @@ export function createLists({ capability, worker }) {
         await session.settled();
         const after = await attach();
         return { ...view(after), cleared, stopped: stopping };
+      } catch (error) { return failed(error); }
+    },
+    // 宿主把整个队列换掉时（原生「播放全部」、换队列）：同步一次再回报，view.offer 就是面板要弹的选取器。
+    // 判定依据是条目身份与顺序的前后对比，不是调用次数、也不是哪个函数被调过（要求 2）；
+    // 这里**不写任何列表**——弹出选取器本身不是写操作（要求 1）。
+    // 这一条是**只读**的观测：面板靠 MutationObserver 反复调用它（宿主自己重画也会触发），
+    // 所以它绝不能走 sync()——sync() 里的 recordNative 会把「宿主此刻播的歌」写进当前列表的记录，
+    // 于是用户什么都没做，记录也会随宿主实时漂移，甚至跨页面刷新前后不一致。
+    // 观测只做三件事：attach（幂等）、等写入落地、登记队列现状并给出待办。
+    async queueOffer() {
+      try {
+        const snapshot = await attach();
+        await session.settled();
+        noteQueue();
+        return view(snapshot);
+      } catch (error) { return failed(error); }
+    },
+    // 用户选定之后：整份覆盖那**一个**列表，其余四个与当前/浏览列表一概不动（要求 3）。
+    // 先按弹出时的租约对账再取快照，快照发现账号变了也再对一次：两处都不许把旧账号的选择写进新账号（要求 8）。
+    async adoptQueue(index, lease, key, options = {}) {
+      try {
+        assertCurrent(lease);
+        await session.settled();
+        const snapshot = await attach();
+        assertCurrent(lease);
+        const outcome = session.adoptQueue(index, session.lease(), options, key);
+        await session.settled();
+        // 只有真的落地才清掉待办：超限或还缺来源选择时，选取器要能留在原地让用户改。
+        if (outcome.status === 'adopted' || outcome.status === 'empty') pendingAdopt = null;
+        return { ...view(snapshot), outcome };
+      } catch (error) { return failed(error); }
+    },
+    // 取消：记下「这次替换已经问过了」，同一次替换不再反复弹（要求 5）。取消不写任何列表。
+    // 和别的方法一样交回一份完整视图：面板把每次结果都当成新的 view 用，缺字段会让它画不出来。
+    async dismissQueue(key) {
+      try {
+        const snapshot = await sync();
+        const dismissed = session.dismissQueue(key);
+        if (dismissed) pendingAdopt = null;
+        await session.settled();
+        return { ...view(snapshot), dismissed };
       } catch (error) { return failed(error); }
     },
     async close() { await session.close(); }

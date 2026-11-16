@@ -63,7 +63,32 @@
   handle.className = 'moekoe-panel__handle';
   handle.type = 'button';
   handle.textContent = '播放列表';
-  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output, collapseButton, handle);
+  // 宿主把队列整体换掉时的选取器。它是独立一层浮层（panel.css 里 position: fixed），
+  // 只出现在 aside 末尾，既不参与面板的网格布局，也不改既有 data-* 的语义。
+  const adoptBox = document.createElement('div');
+  adoptBox.className = 'moekoe-panel__adopt';
+  adoptBox.dataset.moekoeAdopt = '';
+  adoptBox.hidden = true;
+  const adoptTitle = document.createElement('p');
+  adoptTitle.className = 'moekoe-panel__adopt-title';
+  adoptTitle.textContent = '宿主队列已整体替换';
+  const adoptHint = document.createElement('p');
+  adoptHint.className = 'moekoe-panel__adopt-hint';
+  const adoptRows = document.createElement('div');
+  adoptRows.className = 'moekoe-panel__adopt-rows';
+  const adoptActions = document.createElement('div');
+  adoptActions.className = 'moekoe-panel__adopt-actions';
+  const adoptConfirm = document.createElement('button');
+  adoptConfirm.className = 'moekoe-panel__adopt-confirm';
+  adoptConfirm.type = 'button';
+  adoptConfirm.textContent = '同步到这个列表';
+  const adoptCancel = document.createElement('button');
+  adoptCancel.className = 'moekoe-panel__adopt-cancel';
+  adoptCancel.type = 'button';
+  adoptCancel.textContent = '取消';
+  adoptActions.append(adoptConfirm, adoptCancel);
+  adoptBox.append(adoptTitle, adoptHint, adoptRows, adoptActions);
+  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output, collapseButton, handle, adoptBox);
 
   // 收起/展开：只切 data-collapsed，全部显隐由 panel.css 决定。收起后留下的就是 handle 那个按钮。
   const setCollapsed = collapsed => { box.dataset.collapsed = collapsed ? 'true' : 'false'; };
@@ -163,6 +188,9 @@
   const playingIdentity = () => identityOf(view?.currentSong);
   let armedClear = null;
   let dragSource = null;
+  // 选取器的结果提示（已取消同步 / 已同步到某列表）：放在 paint() 里统一书写，
+  // 否则命令排队跑完后的重画会立刻把它盖掉。
+  let adoptNotice = '';
 
   const paint = () => {
     if (!view || view.ok !== true) return;
@@ -225,11 +253,14 @@
     }));
     // 保存失败与播放失败都必须让用户看见理由，而不是静默丢掉一次写入或一次点击。
     // 失败时条目照旧留在列表里（本层从不在失败路径删条目），用户可以从头再来。
+    // 提示优先级：失败 > 保存失败 > 选取器刚给出的结果 > 首次导入（一次性提示，不该把
+    // 「已取消同步 / 已同步到某列表」盖掉——用户刚做完一次选择，最想看到的就是它的结果）。
     const failed = view.effect && view.effect.kind === 'failed';
     hint.textContent = failed ? '播放失败：' + view.effect.error
       : view.save ? '保存失败：' + view.save
-        : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
-          : '';
+        : adoptNotice ? adoptNotice
+          : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
+            : '';
   };
 
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
@@ -287,6 +318,160 @@
     try { return await worker({ action: 'alive', accountId: view.accountId }); } catch { return { ok: false }; }
   };
 
+  // ---- 宿主队列整体替换：选取器 ----------------------------------------------------------
+  // 用户已经决定：宿主把队列整份换掉时，弹选取器让用户挑一个列表，选定的那个被新队列整份覆盖；
+  // 不选就什么都不写。判定在会话层按条目身份与顺序做（不看调用次数），这里只负责问与不问。
+  let adoptOffer = null;   // 会话层给出的待办：{key, lease, count, tooMany, conflict}
+  let adoptPick = null;    // 用户选中的列表号；没选就是 null
+  let adoptSource = null;  // 跨来源同 hash 时用户选定的来源
+  let adoptBusy = false;
+
+  const adoptCanConfirm = () => Boolean(adoptOffer) && !adoptBusy && adoptPick !== null
+    && !adoptOffer.tooMany && !(adoptOffer.conflict && !adoptSource);
+
+  // 选取器自己的键盘事件一律不往上冒：宿主 PlayerControl 在 document 上按冒泡阶段注册 keydown，
+  // 焦点在选取器里按空格/方向键绝不能变成播放、暂停或上一首。Esc 是明确的取消路径。
+  const adoptKeydown = event => {
+    event.stopPropagation();
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    const code = event.code || event.key;
+    if (code === 'Escape' || code === 'Esc') closeAdopt(true);
+  };
+  adoptBox.addEventListener('keydown', adoptKeydown);
+
+  function paintAdopt() {
+    const active = Boolean(adoptOffer);
+    adoptBox.hidden = !active;
+    adoptRows.replaceChildren(...(active && Array.isArray(view?.lists) ? view.lists.map(list => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'moekoe-panel__adopt-row';
+      // 列五个列表的**实际名称**与各自的歌曲数，用户才知道哪个会被覆盖。
+      row.textContent = list.name + ' (' + list.count + ')';
+      row.setAttribute('data-moekoe-adopt-row', String(list.index));
+      if (list.index === adoptPick) row.setAttribute('aria-pressed', 'true');
+      row.addEventListener('click', () => {
+        if (!adoptOffer || adoptBusy) return;
+        adoptPick = list.index;
+        paintAdopt();
+      });
+      return row;
+    }) : []));
+    if (active) {
+      // 超限只说明、不截断；跨来源同 hash 就必须让用户选一种来源，不静默合并。
+      if (adoptOffer.tooMany) adoptHint.textContent = '队列 ' + adoptOffer.count + ' 首超过上限 ' + adoptOffer.tooMany.limit + '，无法同步';
+      else if (adoptOffer.conflict) adoptHint.textContent = '队列里有同一 hash 的不同来源，请选择采用哪一种';
+      else adoptHint.textContent = '选一个列表，用这 ' + adoptOffer.count + ' 首整份覆盖它；其余列表不会变';
+      if (adoptOffer.conflict) {
+        const choice = document.createElement('div');
+        choice.className = 'moekoe-panel__adopt-sources';
+        for (const source of adoptOffer.conflict.sources) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = source;
+          button.setAttribute('data-moekoe-adopt-source', source);
+          if (source === adoptSource) button.setAttribute('aria-pressed', 'true');
+          button.addEventListener('click', () => {
+            if (!adoptOffer || adoptBusy) return;
+            adoptSource = source;
+            paintAdopt();
+          });
+          choice.append(button);
+        }
+        adoptRows.append(choice);
+      }
+    } else {
+      adoptHint.textContent = '';
+      adoptPick = null;
+      adoptSource = null;
+    }
+    adoptConfirm.disabled = !adoptCanConfirm();
+    adoptCancel.disabled = !active || adoptBusy;
+    // 新状态一律用新字段：既有 data-* 的语义一个都不改。
+    box.dataset.adopt = JSON.stringify({
+      active,
+      key: active ? adoptOffer.key : null,
+      count: active ? adoptOffer.count : null,
+      tooMany: active ? adoptOffer.tooMany : null,
+      conflict: active ? adoptOffer.conflict : null,
+      pick: adoptPick,
+      source: adoptSource,
+      canConfirm: adoptCanConfirm(),
+      names: Array.isArray(view?.lists) ? view.lists.map(list => list.name) : [],
+      counts: Array.isArray(view?.lists) ? view.lists.map(list => list.count) : []
+    });
+  }
+
+  function openAdopt(offer) {
+    if (!offer) { adoptOffer = null; paintAdopt(); return; }
+    const same = adoptOffer && adoptOffer.key === offer.key;
+    adoptOffer = offer;
+    if (!same) { adoptPick = null; adoptSource = null; }
+    paintAdopt();
+  }
+
+  // 取消 = 什么都不写：先记下「这次替换已经问过了」（同一次替换不再反复弹），再收起选取器。
+  function closeAdopt(dismiss) {
+    if (!adoptOffer) return;
+    const offer = adoptOffer;
+    adoptOffer = null;
+    adoptPick = null;
+    adoptSource = null;
+    adoptNotice = '已取消同步';
+    paintAdopt();
+    // 立刻在面板上给出结果：提示由 paint() 统一书写，收起之后紧接着的命令排队不该让
+    // 「已取消同步」迟到一拍才出现（用户按了 Esc，就该当场看到反馈）。
+    if (view) paint();
+    if (dismiss) void command(async () => {
+      const result = await ui.dismissQueue(offer.key);
+      adoptNotice = result.ok === true ? '已取消同步' : '取消失败：' + String(result.error ?? '未知原因');
+      return result;
+    });
+  }
+
+  const confirmAdopt = () => {
+    if (!adoptCanConfirm()) return;
+    const offer = adoptOffer;
+    const index = adoptPick;
+    const options = offer.conflict && adoptSource ? { sources: { [offer.conflict.hash]: adoptSource } } : {};
+    adoptBusy = true;
+    paintAdopt();
+    void command(async () => {
+      const result = await ui.adoptQueue(index, offer.lease, offer.key, options);
+      adoptBusy = false;
+      if (result.ok === true && result.outcome && (result.outcome.status === 'adopted' || result.outcome.status === 'empty')) {
+        const picked = Array.isArray(result.lists) ? result.lists.find(list => list.index === index) : null;
+        adoptNotice = '已同步到「' + String(picked ? picked.name : '列表 ' + (index + 1)) + '」';
+        adoptOffer = null;
+        adoptPick = null;
+        adoptSource = null;
+      }
+      paintAdopt();
+      return result;
+    });
+  };
+  adoptConfirm.addEventListener('click', confirmAdopt);
+  adoptCancel.addEventListener('click', () => closeAdopt(true));
+
+  // 观察 DOM 变化时顺手看一眼宿主队列有没有被整份换掉（原生「播放全部」就是这种）。
+  // 同一时刻只允许一次观测在飞：既避免并发下把同一份队列问两遍，也避免观测自己触发的
+  // 重画又把观测叫起来。已经有待办在问用户时直接返回——同一次替换不重复弹。
+  let queueTickBusy = false;
+  const queueTick = async () => {
+    if (queueTickBusy || closed || !ui || !view || view.ok !== true) return;
+    if (adoptOffer) return; // 已经在问用户了，不再重复问
+    queueTickBusy = true;
+    try {
+      const seen = await ui.queueOffer();
+      if (closed || seen.ok !== true) return;
+      if (seen.offer) openAdopt(seen.offer);
+    } catch {
+      // 观测失败不打扰用户：下一次 DOM 变化还会再试。
+    } finally {
+      queueTickBusy = false;
+    }
+  };
+
   // ---- 在线右键菜单：文档里出现宿主的 .context-menu 时，往里加一项「添加到播放列表」----
   // 载荷（hash/name）只在 MAIN 读得到，本层经能力层的 context 动作取回；列表名来自本层自己的会话，
   // 所以 MAIN 拿不到列表名，也替面板写不了列表。租约在注入那一刻抓，点击时过期就拒绝（规格 9）。
@@ -329,7 +514,11 @@
 
   // 没有 MutationObserver 的环境（Node 里的假 DOM）照样能跑面板，只是没有在线菜单这一项。
   const observer = typeof MutationObserver === 'function'
-    ? new MutationObserver(() => { void menuTick().catch(() => {}); })
+    ? new MutationObserver(() => {
+      void menuTick().catch(() => {});
+      // 原生「播放全部」换掉队列时宿主会重画自己的列表，观察一次就够问一次。
+      void queueTick().catch(() => {});
+    })
     : { observe() {}, disconnect() {} };
 
   // 未登录就启用插件时，列表功能不启用：不建列表、不显示面板、不接管任何播放入口。
@@ -363,7 +552,10 @@
     const answer = await probe();
     mount();
     paint();
+    paintAdopt();
     observer.observe(document.body, { childList: true, subtree: true });
+    // 刚接管时先看一眼：宿主可能在本层起来之前就已经把队列换掉了。
+    void queueTick().catch(() => {});
     box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance: answer?.instance ?? null, lists: opened.lists, imported: opened.imported });
   };
 

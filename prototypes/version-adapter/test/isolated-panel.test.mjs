@@ -13,12 +13,17 @@ const WORKER = pathToFileURL(path.join(here, '..', 'mv3-writable', 'worker.js'))
 const PANEL = await readFile(new URL('../mv3-writable/isolated.js', import.meta.url), 'utf8');
 
 // 最小 DOM：只提供面板真正用到的节点能力，点击回调就是用户点击。
+// 选取器要用 setAttribute 标出「选中了哪一个」，所以这里补上属性字典与 hidden/disabled 两个布尔量。
 function node(tag) {
   const made = {
     tagName: tag, dataset: {}, textContent: '', value: '', children: [], removed: false,
+    attributes: {}, hidden: false, disabled: false, type: '',
     append(...kids) { made.children.push(...kids); },
     replaceChildren(...kids) { made.children = kids; },
     addEventListener(name, fn) { made['on' + name] = fn; },
+    setAttribute(name, value) { made.attributes[name] = String(value); },
+    getAttribute(name) { return name in made.attributes ? made.attributes[name] : null; },
+    removeAttribute(name) { delete made.attributes[name]; },
     click() { return made.onclick?.({}); },
     remove() { made.removed = true; }
   };
@@ -73,8 +78,12 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     createElement: tag => (tag === 'aside' ? box : node(tag)),
     body: { append() {} }
   };
+  // 真实页面里宿主重画列表会触发 MutationObserver；这里把它记下来，测试可主动触发一次观察。
+  let observed = null;
+  class MutationObserver { constructor(fn) { observed = fn; } observe() {} disconnect() {} }
   vm.runInNewContext(PANEL, {
-    window, document, location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
+    window, document, MutationObserver,
+    location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
     setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
   });
@@ -83,6 +92,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // `current` 与真实能力层一样是 describeSong 出的来源描述（source/id/hash/name），不是宿主原对象；
   // 来源判定直接用被测代码本身，桩里不另写一份，否则本地/云盘的来源就测不出来了。
   const described = song => !song ? null : song.source ? { ...song } : describeSong(song);
+  // 能力层的 snapshot 里，队列是 describeSong 出来的来源描述（真 capability-main.js 就是这么发的）；
+  // 直接把宿主原对象回给隔离层会让 isLocal/isCloud 丢失，云端条目会被当成在线（本票要测跨来源冲突）。
+  const describedQueue = () => songs.map(song => described(song));
   const answer = () => {
     while (requests.length) {
       const { message } = requests.shift();
@@ -90,13 +102,13 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
         // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
         ? (host?.signedOut
           ? { ok: false, kind: 'signed-out', error: '未登录' }
-          : { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: Boolean(now) })
+          : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: Boolean(now) })
         : message.action === 'play'
           ? (failPlay
             ? { ok: false, ...failPlay }
-            : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: true }))
+            : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true }))
           : message.action === 'pause'
-            ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: null, playing: false })
+            ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
             : { ok: false, error: 'unsupported action' };
       panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
     }
@@ -105,6 +117,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
+    songs,
+    // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
+    // 这里由测试显式点一次，避免依赖 jsdom 之外的定时器。
+    async tick() { if (observed) observed([]); await flush(); },
     // 结算最早一次被扣住的写入；返回它的消息，方便测试断言「扣住的是哪一次」。
     release: (result = { ok: true }) => { const item = held.shift(); if (!item) return null; item.finish(result); return item.message; }
   };
@@ -613,4 +630,176 @@ test('a second injection that arrives while the first is still waiting for sign-
   assert.equal(page.messageListeners.length, 1, '等待登录期间也不许叠第二份监听');
   assert.equal(page.observers, 1, '观察器只能由那一份注入创建一次');
   assert.equal(page.observing, 0, '还没挂载就不该开始观察');
+});
+
+// ---- 本票（#14）：宿主队列整体替换 → 选取器 → 用户确认后整份覆盖所选列表 ----
+// 选取器是 aside 的最后一个孩子（既有子节点顺序一个都没动），状态放在 dataset.adopt 这个新字段里。
+const adoptBox = box => box.children[box.children.length - 1];
+const adoptState = box => { try { return JSON.parse(box.dataset.adopt); } catch { return null; } };
+const tagged = (root, attr) => all(root).filter(item => typeof item.getAttribute === 'function' && item.getAttribute(attr) !== null);
+const adoptRows = box => tagged(box, 'data-moekoe-adopt-row');
+const adoptSources = box => tagged(box, 'data-moekoe-adopt-source');
+const adoptConfirmButton = box => named(box, '同步到这个列表', 'button')[0];
+
+// 五个列表各有点东西，当前列表 2、浏览列表 4：覆盖时这两处都不许动。
+const adoptSeed = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'));
+  account.lists[1].items.push(online('C'));
+  account.lists[2].items.push(online('D'), online('E'), online('F'));
+  account.lists[3].items.push(online('G'));
+  account.lists[4].items.push(online('H'), online('I'));
+  account.records[2] = online('E');
+  account.current = 1;
+  account.browsing = 3;
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+
+test('a native play-all opens the picker, names all five lists and writes nothing before the user confirms', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 宿主原生「播放全部」：整份队列被换掉（不是单曲插入，也不是插件自己发起的 play/append）。
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  const offered = adoptState(ui.box);
+  assert.equal(offered.active, true, '宿主把队列整份换掉时要弹选取器');
+  assert.equal(offered.count, 3);
+  assert.deepEqual(offered.names, ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5'], '要列五个列表的实际名称');
+  assert.deepEqual(offered.counts, [2, 1, 3, 1, 2], '每个列表后面要带自己当前的歌曲数');
+  assert.equal(offered.pick, null, '还没选就不该有选中项');
+  assert.equal(offered.canConfirm, false, '没选列表就不许确认');
+  assert.equal(adoptBox(ui.box).hidden, false, '选取器要真的显示出来');
+  assert.equal(JSON.stringify(ui.doc()), before, '弹出选取器本身不是写操作：五个列表与记录逐字节不变');
+  assert.deepEqual(ui.plays, [], '同步是数据操作，不许顺手开播');
+});
+
+test('only the list the user picked is overwritten, and both cursors stay exactly where they were', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  const rows = adoptRows(ui.box);
+  assert.deepEqual(rows.map(row => row.textContent), ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (1)', '列表 5 (2)'], '选择器列的是实际名称与各自歌曲数');
+  await rows[2].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).pick, 2);
+  assert.equal(adoptState(ui.box).canConfirm, true, '选了列表之后才允许确认');
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const doc = ui.doc().accounts['900000001'];
+  assert.deepEqual(doc.lists[2].items.map(item => item.id), ['X', 'Y', 'Z'], '被选中的列表由新队列整份覆盖');
+  assert.deepEqual(doc.lists.map(list => list.items.length), [2, 1, 3, 1, 2], '其余四个列表一个元素都不许动');
+  assert.deepEqual(doc.lists[0].items.map(item => item.id), ['A', 'B']);
+  assert.deepEqual(doc.lists[4].items.map(item => item.id), ['H', 'I']);
+  assert.equal(doc.records[2], null, '原记录曲不在新队列里、前后也没有幸存者时记录必须清空，不许指向索引相同但歌不同的那首');
+  assert.equal(doc.current, 1, '选中列表不因为这次选择变成当前列表');
+  assert.equal(doc.browsing, 3, '浏览列表也不许改');
+  assert.deepEqual(ui.plays, [], '同步不得开播');
+  assert.deepEqual(ui.pauses, [], '同步不得暂停');
+  assert.equal(named(ui.box, '已同步到「列表 3」').length > 0, true, '结果要写回面板');
+  assert.equal(adoptState(ui.box).active, false, '确认之后选取器收起');
+});
+
+test('cancelling writes nothing, never repeats itself, and a genuinely new replacement asks again', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  // Esc 是明确的取消路径，而且选取器里的按键绝不能冒泡给宿主播放器（PlayerControl 在 document 上注册）。
+  let stopped = false;
+  let prevented = false;
+  adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } });
+  await ui.flush();
+  assert.equal(stopped, true, '选取器里的键盘事件不许冒泡到宿主');
+  assert.equal(prevented, true, '取消键不许触发宿主默认行为');
+  assert.equal(adoptState(ui.box).active, false, 'Esc 要收起选取器');
+  assert.equal(JSON.stringify(ui.doc()), before, '取消不许写任何列表、任何记录');
+  assert.equal(named(ui.box, '已取消同步').length > 0, true, '取消要在面板上留一句「已取消同步」');
+  // 同一次替换不许再问第二遍。
+  await ui.tick(); await ui.tick();
+  assert.equal(adoptState(ui.box).active, false, '取消过的同一次替换不许反复弹');
+  assert.equal(JSON.stringify(ui.doc()), before);
+  // 但换了一份真正不同的队列，还是要问。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' }, { hash: 'O', name: 'O' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true, '新的一次整体替换要重新问');
+  assert.equal(adoptState(ui.box).count, 3);
+});
+
+test('a queue that only gained one song never opens the picker and never writes', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.push({ hash: 'C', name: 'C' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, false, '单曲插入不是整体替换，不该弹选取器');
+  assert.equal(JSON.stringify(ui.doc()), before, '单曲插入不许写任何列表');
+});
+
+test('a play the plugin itself started never looks like a replacement', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 种子里浏览的是列表 4，先浏览列表 1 才能点到 A（点列表名只换浏览，不改当前列表）。
+  await named(listRows(ui.box)[0], '列表 1', 'button')[0].click(); await ui.flush();
+  await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, false, '插件自己发起的播放不许被误判成宿主替换队列');
+  assert.equal(ui.plays.length, 1);
+  // 只有当前列表的记录变了（宿主真的开播），条目一首都没多。
+  assert.equal(ui.doc().accounts['900000001'].records[0].id, 'A');
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['A', 'B']);
+  assert.notEqual(JSON.stringify(ui.doc()), before, '记录确实更新了');
+});
+
+test('a queue over the limit is explained and the confirm button stays disabled', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }] } });
+  const before = JSON.stringify(ui.doc());
+  const many = Array.from({ length: 501 }, (unused, at) => ({ hash: 'H' + at, name: 'H' + at }));
+  ui.songs.splice(0, ui.songs.length, ...many);
+  await ui.tick();
+  const offered = adoptState(ui.box);
+  assert.deepEqual(offered.tooMany, { count: 501, limit: 500 }, '超限要按整份算，不许截断成 500');
+  assert.equal(offered.count, 501);
+  assert.equal(named(ui.box, '无法同步').length > 0, true, '要说明超过上限无法同步');
+  assert.equal(adoptConfirmButton(ui.box).disabled, true, '超限时确认按钮必须禁用');
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).canConfirm, false, '就算选了列表也不许确认');
+  assert.equal(adoptConfirmButton(ui.box).disabled, true);
+  assert.equal(JSON.stringify(ui.doc()), before, '超限时一个字段都不许写');
+});
+
+test('a cross-source hash inside the new queue needs an explicit source choice before anything is written', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'dup', name: '在线那首' }, { hash: 'dup', fileid: 7, isCloud: true, name: '云盘那首' });
+  await ui.tick();
+  const offered = adoptState(ui.box);
+  assert.deepEqual(offered.conflict, { hash: 'dup', sources: ['online', 'cloud'] }, '同 hash 跨来源要显式选，不许静默合并');
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).canConfirm, false, '还没选来源就不许确认');
+  assert.deepEqual(adoptSources(ui.box).map(button => button.getAttribute('data-moekoe-adopt-source')), ['online', 'cloud']);
+  await adoptSources(ui.box)[1].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).canConfirm, true, '选定来源之后才允许确认');
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.deepEqual(
+    ui.doc().accounts['900000001'].lists[0].items,
+    [{ source: 'cloud', id: 'dup', hash: 'dup', name: '云盘那首' }],
+    '只采用用户选定的那一个来源'
+  );
+  assert.notEqual(JSON.stringify(ui.doc()), before, '确认之后确实落地');
+});
+
+test('a replacement confirmed after the account switched is refused and the picker closes itself', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001' } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  const oldBefore = JSON.stringify(ui.doc().accounts['900000001']);
+  // 弹窗到确认之间切了账号：旧租约必须被拒，旧账号的列表一个字段都不许动。
+  ui.host.accountId = '900000002';
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001']), oldBefore, '切账号后的确认不许写进旧账号');
+  assert.deepEqual(ui.doc().accounts['900000002'].lists.map(list => list.items.length), [0, 0, 0, 0, 0], '更不许写进新账号');
+  assert.equal(named(ui.box, '账号已切换').length > 0, true, '失败原因要显示出来');
 });

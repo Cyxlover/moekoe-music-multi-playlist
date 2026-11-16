@@ -182,6 +182,135 @@ export function importQueue(root, accountId, entries) {
   return { imported: true, count: items.length };
 }
 
+// 队列整体替换（规格 7 的「原生播放全部更新当前列表」）：宿主把整份队列换掉时，由用户挑一个列表
+// 被这份新队列整份覆盖。判定只用**可观测状态**——两次快照里条目的身份与顺序，不看调用了哪个函数，
+// 也不看调用次数，所以这一层全是纯函数：条目数组进、结论出，绝不在这里改任何列表。
+// 不自动写：这些函数只产出计划，落不落地由 adapter 在用户确认之后决定。
+const identityOf = value => (
+  plain(value) && SOURCES.includes(value.source) && typeof value.id === 'string' && value.id !== ''
+    ? identify(value)
+    : null
+);
+
+// 读不懂的条目（缺来源、缺身份）不参与比较：宁可少算一首，也不把无法持久化的东西当成歌。
+const entriesOf = entries => {
+  if (!Array.isArray(entries)) return [];
+  const kept = [];
+  for (const raw of entries) {
+    const key = identityOf(raw);
+    if (key !== null) kept.push({ key, raw });
+  }
+  return kept;
+};
+
+const describedEntry = raw => {
+  const shaped = entryShape(raw);
+  if (shaped) return shaped;
+  return {
+    source: raw.source,
+    id: String(raw.id),
+    hash: typeof raw.hash === 'string' ? raw.hash : '',
+    name: typeof raw.name === 'string' && raw.name !== '' ? raw.name : String(raw.id)
+  };
+};
+
+// 队列指纹：身份与顺序的完整描述。幂等靠它——同一个队列第二次观测到指纹相同，就不再打扰用户。
+export function queueKey(entries) {
+  const keys = entriesOf(entries).map(entry => entry.key);
+  return keys.length ? JSON.stringify(keys) : '';
+}
+
+// 两次观测之间的因果判定。只有「整份内容被换掉」才需要问用户：
+//   same    —— 完全没变
+//   insert  —— 只多出一首（下一首播放、单曲追加），不弹也不写
+//   reorder —— 同一批歌换了顺序（宿主轮转队列），不是换了内容
+//   empty   —— 队列被清空，没有可同步的内容
+//   replace —— 内容被换掉（播放全部、换专辑），这才是要弹选择器的那一类
+export function classifyQueue(before, after) {
+  const from = entriesOf(before);
+  const to = entriesOf(after);
+  if (from.length === to.length && from.every((entry, index) => entry.key === to[index].key)) return { kind: 'same' };
+  if (to.length === 0) return { kind: 'empty' };
+  if (to.length === from.length + 1) {
+    let at = 0;
+    while (at < from.length && from[at].key === to[at].key) at += 1;
+    const rest = to.slice(0, at).concat(to.slice(at + 1));
+    if (rest.every((entry, index) => entry.key === from[index].key)) {
+      return { kind: 'insert', item: describedEntry(to[at].raw) };
+    }
+  }
+  if (to.length === from.length) {
+    const sortedFrom = JSON.stringify(from.map(entry => entry.key).sort());
+    const sortedTo = JSON.stringify(to.map(entry => entry.key).sort());
+    if (sortedFrom === sortedTo) return { kind: 'reorder' };
+  }
+  return { kind: 'replace' };
+}
+
+// 记录跟身份重建：原记录曲还在新队列里就继续指向它；不在了就按既有规则挑幸存者
+// （优先原记录之后那首，否则前一首，都没有就清空）。绝不指向「索引相同但歌不同」的那一首。
+function adoptRecord(oldItems, record, items) {
+  if (!record) return null;
+  const kept = indexOfItem(items, record);
+  if (kept >= 0) return { ...items[kept] };
+  const at = indexOfItem(oldItems, record);
+  if (at < 0) return null;
+  for (let index = at + 1; index < oldItems.length; index += 1) {
+    const found = indexOfItem(items, oldItems[index]);
+    if (found >= 0) return { ...items[found] };
+  }
+  for (let index = at - 1; index >= 0; index -= 1) {
+    const found = indexOfItem(items, oldItems[index]);
+    if (found >= 0) return { ...items[found] };
+  }
+  return null;
+}
+
+// 整份覆盖的计划。只产出计划，不改任何数据（要求 1：没有用户点击确认前列表一个字节都不许变）。
+// options.record   该列表当前的记录曲；options.sources  用户在来源冲突里选定的来源（hash → source）。
+export function adoptPlan(list, entries, options = {}) {
+  const oldItems = Array.isArray(list?.items) ? list.items : [];
+  const record = entryShape(options.record) ?? null;
+  const chosen = plain(options.sources) ? options.sources : {};
+  const items = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(entries) ? entries : []) {
+    const item = entryShape(raw);
+    if (!item) continue;
+    const key = identify(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(item);
+  }
+  if (items.length === 0) return { kind: 'empty' };
+  // 超限整份拒绝，绝不截断：截断会让用户以为歌存进去了，实际丢了（规格 11）。
+  if (items.length > LIMITS.items) return { kind: 'too-many', count: items.length, limit: LIMITS.items };
+  // 同 hash 跨来源必须由用户指定采用哪一种，不静默合并、不静默丢弃。
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.hash)) groups.set(item.hash, []);
+    const group = groups.get(item.hash);
+    if (!group.includes(item.source)) group.push(item.source);
+  }
+  const picked = new Map();
+  for (const [hash, sources] of groups) {
+    if (sources.length < 2) continue;
+    const choice = Object.prototype.hasOwnProperty.call(chosen, hash) ? chosen[hash] : null;
+    if (typeof choice !== 'string' || !sources.includes(choice)) return { kind: 'conflict', hash, sources };
+    picked.set(hash, choice);
+  }
+  const adopted = [];
+  const placed = new Set();
+  for (const item of items) {
+    const source = picked.get(item.hash);
+    if (source === undefined) { adopted.push({ ...item }); continue; }
+    if (item.source !== source || placed.has(item.hash)) continue;
+    placed.add(item.hash);
+    adopted.push({ ...item });
+  }
+  return { kind: 'adopt', items: adopted, record: adoptRecord(oldItems, record, adopted), count: adopted.length };
+}
+
 // 追加语义（规格 13）：同来源已存在只提示，不移动、不改记录；同 hash 跨来源必须由用户明确选择。
 //
 // 本票把「要不要写」和「写什么」拆成两步：planAdd 只判断，绝不改列表；调用方拿到 conflict 之后
