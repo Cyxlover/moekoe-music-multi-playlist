@@ -1142,12 +1142,14 @@ function createLists({ capability, worker }) {
       } catch (error) { return failed(error); }
     },
     // 取消：记下「这次替换已经问过了」，同一次替换不再反复弹（要求 5）。取消不写任何列表。
+    // 和别的方法一样交回一份完整视图：面板把每次结果都当成新的 view 用，缺字段会让它画不出来。
     async dismissQueue(key) {
       try {
+        const snapshot = await sync();
         const dismissed = session.dismissQueue(key);
         if (dismissed) pendingAdopt = null;
         await session.settled();
-        return { ok: true, dismissed };
+        return { ...view(snapshot), dismissed };
       } catch (error) { return failed(error); }
     },
     async close() { await session.close(); }

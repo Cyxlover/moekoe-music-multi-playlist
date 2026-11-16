@@ -660,7 +660,11 @@ test('cancelling a replacement writes nothing and the same replacement is never 
   const again = await lists.queueOffer();
   assert.equal(again.offer.key, first.offer.key, '用户还没回答时，同一次替换的选取器一直挂着，不会自己消失');
   const cancelled = await lists.dismissQueue(first.offer.key);
-  assert.deepEqual(cancelled, { ok: true, dismissed: true });
+  // 和其它方法一样交回完整视图（面板把每次结果都当新 view 用，缺字段就画不出来）。
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.dismissed, true, '取消要被记下来');
+  assert.equal(cancelled.offer, null, '收起之后没有待办');
+  assert.deepEqual(cancelled.lists.map(list => list.count), [2, 1, 3, 1, 2], '取消不改任何列表');
   assert.deepEqual(store.doc(), before, '取消了就什么都不写：五个列表与记录逐字节不变');
   const after = await lists.queueOffer();
   assert.equal(after.offer, null, '用户取消过的这一次替换不许反复弹');
