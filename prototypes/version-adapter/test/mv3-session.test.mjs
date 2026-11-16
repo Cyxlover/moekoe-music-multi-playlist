@@ -484,12 +484,32 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(adopt.storeBefore, adopt.storeAfter, '取消之前/之后落盘内容变了：' + adoptDump);
       // Esc：关掉、留一句「已取消同步」、一个列表都没写。
       assert.ok(adopt.esc, '选取器没有可派发 Esc 的节点：' + adoptDump);
+      // #17：弹出时弹窗必须能被聚焦（div 默认不可聚焦，元素级 keydown 就永远收不到键）。
+      assert.equal(adopt.esc.tabIndex, -1, '选取器没有设 tabindex=-1，拿不到焦点：' + adoptDump);
+      assert.equal(adopt.esc.focusInside, true, '选取器弹出后焦点不在它身上：' + JSON.stringify(adopt.esc));
+      // #17：Esc 走的是 document 级监听——事件在 document.body 上派发（真机按键的路径），
+      // 捕获阶段的监听把它吃掉，宿主那个冒泡阶段的替身监听器一条都收不到。
+      assert.deepEqual(adopt.esc.reachedBubble, [], 'Esc 冒到了 document 冒泡阶段（宿主 PlayerControl 会当成快捷键）：' + JSON.stringify(adopt.esc));
+      assert.equal(adopt.esc.prevented, true, 'Esc 没有被 preventDefault：' + JSON.stringify(adopt.esc));
       assert.ok(adopt.closed, 'Esc 没有关掉选取器：' + adoptDump);
       assert.equal(adopt.closed.active, false, 'Esc 之后选取器还开着：' + adoptDump);
       assert.ok(String(adopt.hintAfter || '').includes('已取消同步'), '取消了却没有留下提示：' + JSON.stringify({ hintAfter: adopt.hintAfter }));
       assert.deepEqual(adopt.viewAfter.lists, file.view.lists, '取消之后列表被改了：' + adoptDump);
       assert.equal(adopt.viewAfter.current, file.view.current, adoptDump);
       assert.equal(adopt.viewAfter.browsing, file.view.browsing, adoptDump);
+      // 关掉之后监听要摘掉：同一个 Esc 必须重新冒到替身监听器（宿主）那里。
+      assert.deepEqual(adopt.escAfter.reachedBubble, ['Escape'], '选取器关掉后 Esc 还是被吃掉了，document 上的监听没摘：' + JSON.stringify(adopt.escAfter));
+      // #16 现场的真实形状：焦点根本不在弹窗上。换第二次队列、把焦点丢回 body 再按 Esc，
+      // 依然要能关，且落到存储里一个字节都不变。
+      assert.equal(adopt.reswap.ok, true, '第二次整份替换失败：' + adoptDump);
+      assert.ok(adopt.reopened, '第二次整份替换没有重新弹出选取器：' + JSON.stringify({ reopenError: adopt.reopenError }));
+      assert.equal(adopt.reopened.active, true, adoptDump);
+      assert.ok(adopt.escUnfocused, '焦点不在弹窗上时没有可派发 Esc 的节点：' + adoptDump);
+      assert.equal(adopt.escUnfocused.nodeFocusedBefore, false, '这条用例的前提是焦点不在弹窗上：' + JSON.stringify(adopt.escUnfocused));
+      assert.deepEqual(adopt.escUnfocused.reachedBubble, [], '焦点在 body 时 Esc 冒到了宿主那里：' + JSON.stringify(adopt.escUnfocused));
+      assert.ok(adopt.reclosed, '焦点在 body 时 Esc 没有关掉选取器：' + JSON.stringify({ reclosed: adopt.reclosed }));
+      assert.equal(adopt.reclosed.active, false, '焦点在 body 时 Esc 之后选取器还开着：' + adoptDump);
+      assert.equal(adopt.storeReclosed, adopt.storeBefore, '焦点在 body 时取消却写进了存储：' + adoptDump);
       return;
     }
     if (writable) {

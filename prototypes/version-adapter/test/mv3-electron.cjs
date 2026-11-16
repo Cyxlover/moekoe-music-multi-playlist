@@ -310,6 +310,8 @@ app.whenReady().then(async () => {
       const m = await import('./adapter.mjs');
       const bytes = url => new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = () => (x.status === 0 || x.status === 200) ? resolve(x.response) : reject(new Error('fixture script')); x.onerror = reject; x.send(); });
       const host = m.connectHost(document, await m.verifyBuild(document, bytes));
+      // 留给后面「再换一次队列、把选取器重新叫出来」用：同一个宿主实例，不重复 connectHost。
+      try { window.__t17HostApi = host; } catch {}
       const before = host.rawQueue().map(song => song.hash || song.cacheKey || song.fileid || '');
       try { await host.player.addPlaylistToQueue([{ hash: 'B', name: 'B', author: 'fixture', timelen: 1200 }, { hash: 'C', name: 'C', author: 'fixture', timelen: 1200 }], false); }
       catch (error) { return { ok: false, before, error: String((error && error.message) || error) }; }
@@ -374,12 +376,31 @@ app.whenReady().then(async () => {
       detail.probeKey = probeKey;
       return detail;
     })()`);
-    // Esc 是明确的取消路径：关掉选取器、留一句「已取消同步」、并且一个列表都没写。
+    // Esc 是明确的取消路径（#17）。真机上它不是从选取器元素本身派发的：用户按键盘，事件从当前
+    // 焦点元素冒泡到 document，而宿主的 PlayerControl 正是在 document 上按冒泡阶段挂 keydown。
+    // 所以这里照真机路径走——在 document.body 上派发，并在 document 上按冒泡阶段挂一个替身
+    // 监听器（与宿主同位置、同阶段），看它还能不能收到。
     const adoptEsc = await run(`(() => {
-      const node = ${badge}.querySelector('.moekoe-panel__adopt');
+      const panel = ${badge};
+      const node = panel && panel.querySelector('.moekoe-panel__adopt');
       if (!node) return null;
-      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
-      return { active: true };
+      const seen = [];
+      const stand = event => { seen.push({ code: String(event.code || event.key || ''), prevented: event.defaultPrevented === true }); };
+      document.addEventListener('keydown', stand);
+      window.__t17Stand = stand;
+      const press = (code, target) => (target || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: code, code, bubbles: true, cancelable: true }));
+      window.__t17Press = press;
+      const active = document.activeElement;
+      // dispatchEvent 的返回值就是「没有被 preventDefault」——手动构造的事件也能这么判。
+      const notPrevented = press('Escape');
+      return {
+        tabIndex: node.tabIndex,
+        nodeFocused: active === node,
+        focusInside: Boolean(active && (active === node || node.contains(active))),
+        activeTag: active ? active.tagName.toLowerCase() : null,
+        prevented: notPrevented === false,
+        reachedBubble: seen.slice()
+      };
     })()`);
     let adoptClosed = null;
     try { adoptClosed = await waitFor(async () => { const value = await readData('adopt'); return value && value.active === false ? value : null; }); }
@@ -387,6 +408,43 @@ app.whenReady().then(async () => {
     const adoptViewAfter = await waitFor(async () => readData('view'));
     const adoptStoreAfter = await run(`(() => { try { return localStorage.getItem('moekoe-multi-playlist:lists'); } catch { return null; } })()`);
     const adoptHintAfter = await run(`(() => { const node = ${badge}; const hint = node && node.querySelector('.moekoe-panel__hint'); return hint ? String(hint.textContent || '') : null; })()`);
+    // 关掉之后 document 上那条监听必须已经摘掉：同一个 Esc 要重新冒到替身（宿主）那里。
+    const adoptEscAfter = await run(`(() => {
+      const seen = [];
+      const stand = event => { seen.push(String(event.code || event.key || '')); };
+      document.addEventListener('keydown', stand);
+      try { window.__t17Press('Escape'); } finally { document.removeEventListener('keydown', stand); document.removeEventListener('keydown', window.__t17Stand); }
+      return { reachedBubble: seen.slice() };
+    })()`);
+    // #16 现场的真实形状：焦点根本不在弹窗上（用户没点过它）。再换一次队列把选取器叫出来，
+    // 把焦点挪到 body 再按 Esc —— 仍然要能关，写操作仍然是零。
+    const adoptReswap = await run(`(async () => {
+      try {
+        await window.__t17HostApi.player.addPlaylistToQueue([{ hash: 'D', name: 'D', author: 'fixture', timelen: 1200 }, { hash: 'E', name: 'E', author: 'fixture', timelen: 1200 }], false);
+        return { ok: true };
+      } catch (error) { return { ok: false, error: String((error && error.message) || error) }; }
+    })()`);
+    let adoptReopened = null;
+    let adoptReopenError = null;
+    try { adoptReopened = await waitFor(async () => { const value = await readData('adopt'); return value && value.active === true ? value : null; }); }
+    catch (error) { adoptReopenError = String((error && error.message) || error); }
+    const adoptEscUnfocused = await run(`(() => {
+      const node = ${badge}.querySelector('.moekoe-panel__adopt');
+      if (!node) return null;
+      const seen = [];
+      const stand = event => { seen.push(String(event.code || event.key || '')); };
+      document.addEventListener('keydown', stand);
+      try {
+        if (typeof node.blur === 'function') node.blur();
+        const focusedBefore = document.activeElement === node || node.contains(document.activeElement);
+        window.__t17Press('Escape');
+        return { nodeFocusedBefore: focusedBefore, activeTag: document.activeElement ? document.activeElement.tagName.toLowerCase() : null, reachedBubble: seen.slice() };
+      } finally { document.removeEventListener('keydown', stand); }
+    })()`);
+    let adoptReclosed = null;
+    try { adoptReclosed = await waitFor(async () => { const value = await readData('adopt'); return value && value.active === false ? value : null; }); }
+    catch (error) { adoptReclosed = { waitError: String((error && error.message) || error) }; }
+    const adoptStoreReclosed = await run(`(() => { try { return localStorage.getItem('moekoe-multi-playlist:lists'); } catch { return null; } })()`);
     // 从装好的目录读产品文件：匹配模式、守卫里是否还留着测试钩子、Worker 是否靠 sender.url。
     const installedRoot = path.join(profile, 'extensions');
     const installed = fs.readdirSync(installedRoot).map(name => path.join(installedRoot, name)).find(item => fs.existsSync(path.join(item, 'capability-main.js')));
@@ -410,7 +468,14 @@ app.whenReady().then(async () => {
           viewAfter: adoptViewAfter,
           storeBefore: adoptStoreBefore,
           storeAfter: adoptStoreAfter,
-          hintAfter: adoptHintAfter
+          hintAfter: adoptHintAfter,
+          escAfter: adoptEscAfter,
+          reswap: adoptReswap,
+          reopened: adoptReopened,
+          reopenError: adoptReopenError,
+          escUnfocused: adoptEscUnfocused,
+          reclosed: adoptReclosed,
+          storeReclosed: adoptStoreReclosed
         },
         time: { afterPlay: timeAfterPlay, later: timeLater, mediaStarted: mediaStarted.length },
         installed: { matches: manifest.content_scripts.map(entry => entry.matches), guards }
