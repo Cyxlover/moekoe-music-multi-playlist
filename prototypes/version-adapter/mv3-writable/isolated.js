@@ -589,12 +589,18 @@
   // 观察 DOM 变化时顺手看一眼宿主队列有没有被整份换掉（原生「播放全部」就是这种）。
   // 同一时刻只允许一次观测在飞：既避免并发下把同一份队列问两遍，也避免观测自己触发的
   // 重画又把观测叫起来。已经有待办在问用户时直接返回——同一次替换不重复弹。
+  // 但「忙」不等于「可以丢事件」：一次观测在飞的时候宿主又换了一份队列，那次 DOM 变化本身
+  // 就是要问的新事件。丢了它，等在飞的应答回来时带的是换队列之前的那一份（会被作废标记正确拒收），
+  // 之后就没有任何东西再去问，选取器一直不弹，直到用户碰巧又触发一次 DOM 变化（#21 的真机现场）。
+  // 所以忙的时候只记一个待办，这一轮走完立刻补一次。
   let queueTickBusy = false;
+  let queueTickPending = false;
   const queueTick = async () => {
-    if (queueTickBusy || closed || !ui || !view || view.ok !== true) return;
+    if (closed || !ui || !view || view.ok !== true) return;
     // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
     // 作废的那份留在 adoptOffer 上也绝不能把它永久短路（#21）。
     if (adoptOffer && !isVoided(adoptOffer.key)) return;
+    if (queueTickBusy) { queueTickPending = true; return; }
     queueTickBusy = true;
     try {
       const seen = await ui.queueOffer();
@@ -608,6 +614,11 @@
       // 观测失败不打扰用户：下一次 DOM 变化还会再试。
     } finally {
       queueTickBusy = false;
+      // 补跑一次在飞期间被记下的观测。只补一次：这一轮里再来的变化会重新置位。
+      if (queueTickPending && !closed) {
+        queueTickPending = false;
+        void queueTick();
+      }
     }
   };
 
