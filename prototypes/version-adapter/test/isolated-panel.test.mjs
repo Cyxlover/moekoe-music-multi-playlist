@@ -1280,3 +1280,82 @@ test('a refused adoption is explained in Chinese, refreshes the five counts and 
   assert.equal(adoptState(ui.box).active, false, '成功之后弹窗收起');
   assert.notEqual(JSON.stringify(ui.doc()), before);
 });
+
+// ---- 本票（#24 / 7o）：选取器的失败说明与取消回执不许常驻面板底部 ----
+// 现场（2026-11-17 真机截图，右下角那行）：一次「整体替换」被正确拒绝之后，那句
+// 「宿主队列已变化，已取消本次同步；请重新选择列表」就永久占住了底部提示行 ——
+// 之后点列表、点歌、刷新、重命名，它都在（用户原话「右下角那行一直没清」）。
+// 根因不是文案，是生命周期：paint() 的提示链里 adoptProblem / adoptNotice 只有
+// 「打开新选取器」与「重新选行」两条清空路径，而且两条都在弹窗那一侧；adoptNotice
+// 干脆只被覆盖、从来没被主动清过。于是一次选取器动作的结论绑死了整块面板的常驻状态。
+// 修法是给它们一个确定性生命周期（不用定时器，只认命令完成这个事件）：
+// ①下一条成功命令（result.ok === true）完成后清掉；②打开新选取器时两个都清；
+// ③「播放失败：…」「保存失败：…」是持久事实，一律不许被顺手清掉。
+const bottomHint = box => String(box.children[1].textContent);
+
+// 列表 4 故意一首都不放：点它的「从上次歌曲播放」只会得到 effect.kind === 'hint'。
+const adoptSeedWithEmptyFourth = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'));
+  account.lists[1].items.push(online('C'));
+  account.lists[2].items.push(online('D'), online('E'), online('F'));
+  account.lists[4].items.push(online('H'), online('I'));
+  account.records[2] = online('E');
+  account.current = 1;
+  account.browsing = 3;
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+
+test('a refused adoption stops occupying the bottom hint line after the next successful command', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  // 弹窗开着的时候宿主又整份换了一次队列（面板还没观察到）：这次确认必然被按 key 拒绝。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' });
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.equal(view(ui.box).kind, 'stale', '先要真的被拒');
+  assert.equal(bottomHint(ui.box).includes('宿主队列已变化，已取消本次同步；请重新选择列表'), true, '被拒的当下要把话说清楚');
+  // 用户放弃这次同步，转去点面板上的列表名 —— 这是一次货真价实的成功命令。
+  await named(listRows(ui.box)[0], '列表 1', 'button')[0].click(); await ui.flush();
+  assert.equal(view(ui.box).browsing, 0, '点列表名把浏览切到列表 1：这一次是成功命令');
+  assert.equal(bottomHint(ui.box).includes('宿主队列已变化'), false, '被拒说明只属于那一次选取器动作，下一条成功命令之后不该还占着底部');
+  assert.equal(bottomHint(ui.box), '', '这一轮没有别的话要说，底部提示行就该空着');
+});
+
+test('the cancel receipt leaves the bottom hint line after the next successful command', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
+  await ui.flush();
+  assert.equal(bottomHint(ui.box), '已取消同步', '取消当场就要留下回执，不许延后到下一次命令');
+  await named(listRows(ui.box)[1], '列表 2', 'button')[0].click(); await ui.flush();
+  assert.equal(bottomHint(ui.box).includes('已取消同步'), false, '回执只属于那一次选取器动作');
+  assert.equal(bottomHint(ui.box), '');
+});
+
+// 空列表点「从上次歌曲播放」拿到的是 effect.kind === 'hint'（列表为空），会话层照样返回
+// ok: true —— 它就是一次成功命令，同样要清掉上一轮的「已取消同步」。这条语义在这里钉死，
+// 免得以后有人把 hint 当成「没有成功」，让它绕过清理、又把回执留在面板上。
+test('an empty-list hint is still a successful command, so it clears the previous cancel receipt', async () => {
+  const ui = await panel({ seed: adoptSeedWithEmptyFourth(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
+  await ui.flush();
+  assert.equal(bottomHint(ui.box), '已取消同步');
+  // 直接点列表 4 的「从上次歌曲播放」：中间不许先点列表名，否则那一次浏览自己就把回执清了。
+  await named(listRows(ui.box)[3], '从上次歌曲播放', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 成功路径写的是 {accountId,current,browsing,lists,effect,…} 这一形；失败路径写的是原始结果对象。
+  assert.equal(Array.isArray(painted.lists), true, '空列表提示走的也是成功路径');
+  assert.deepEqual(painted.effect, { kind: 'hint', hint: '列表为空' }, '这一次的效果是 hint，不是失败');
+  assert.equal(bottomHint(ui.box).includes('已取消同步'), false, '成功命令（哪怕是 hint）都要清掉上一轮的回执');
+  assert.equal(bottomHint(ui.box), '');
+});
