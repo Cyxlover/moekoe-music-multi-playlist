@@ -33,7 +33,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, holdSave = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, holdSave = false } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
@@ -104,9 +104,14 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
           ? { ok: false, kind: 'signed-out', error: '未登录' }
           : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: Boolean(now) })
         : message.action === 'play'
+          // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
+          // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
+          // 而调用方已经在调用返回的那一刻把它当成播放成功并写记录。
           ? (failPlay
             ? { ok: false, ...failPlay }
-            : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true }))
+            : playAcceptedOnly
+              ? (plays.push({ ...message.payload }), { ok: true, playing: true })
+              : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true }))
           : message.action === 'pause'
             ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
             : { ok: false, error: 'unsupported action' };
@@ -446,6 +451,48 @@ test('a cloud entry that cannot be resolved after login expiry keeps its place a
     expectedReason: null,
     expectedError: '云盘解析失败：登录状态已失效，请重新登录'
   });
+});
+
+// #15 缺陷 1：宿主「答应了」不等于「开播了」。
+// 能力层 play 返回 ok:true，但宿主的当前曲一直没换（断网时 kLoad 失败、宿主自己在重试，
+// 调用却先返回）——这条必须报失败，不能写记录、不能提交当前列表，也不能靠暂停掩盖。
+test('a play the host accepted but never started is reported as a failure, not a success', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    playAcceptedOnly: true
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  const before = {
+    items: JSON.stringify(doc().lists[1].items),
+    records: JSON.stringify(doc().records),
+    current: doc().current,
+    stored: JSON.stringify(ui.doc())
+  };
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 播放调用确实发出并被宿主接受了——失败不是因为插件没去播。
+  assert.equal(ui.plays.length, 1, '这一首要真的被交给宿主一次');
+  assert.equal(painted.effect.kind, 'failed', '宿主没真的开播就不许报成功');
+  assert.equal(painted.effect.reason, 'not-started', '失败种类要说明是「没开播」，不是宿主抛错');
+  assert.equal(typeof painted.effect.error, 'string');
+  assert.match(painted.effect.error, /\p{Script=Han}/u, '原因要是给人看的中文，不许是空串');
+  assert.equal(named(ui.box, '播放失败：' + painted.effect.error).length > 0, true, '面板要显示原因（验收 8）');
+  assert.equal(JSON.stringify(doc().lists[1].items), before.items, '失败不得删条目、不得改顺序');
+  assert.equal(JSON.stringify(doc().records), before.records, '失败不得写播放记录');
+  assert.equal(JSON.stringify(ui.doc()), before.stored, '整个存档逐字节不变');
+  assert.equal(doc().current, before.current, '失败的播放不提交当前列表变更');
+  assert.equal(painted.current, before.current, '界面上也不能显示成已经切过去了');
+  assert.deepEqual(ui.pauses, [], '不许靠暂停掩盖没开播');
+  assert.equal(view(ui.box).playing, true, '原来在放的歌不许被这次失败打断');
 });
 
 // ---- 本票（#6）：账号代次与失败归属 ----
