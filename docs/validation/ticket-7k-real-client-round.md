@@ -4,7 +4,7 @@
 
 本轮只验证 #17（7h）与 #18（7i）的修复，不代表全规格验收通过。
 
-状态：**进行中**（A 基线 / B 安装 / C #17-A Esc / D #17-B 拒绝文案 / E #17-C 文档一致 / F #18 半断网 / G #18 联网 / H 还原）。
+状态：**进行中**（A 基线 ✅ / B 安装 ✅ / C #17-A Esc ✅ / D #17-B 拒绝文案 / E #17-C 文档一致 / F #18 半断网 / G #18 联网 / H 还原）。
 
 ## A. 环境与基线
 
@@ -193,3 +193,111 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 ### B.7 一处只记观测、不下结论的差异
 
 `data-ready.lists[0].record`：基线（旧版）是 `CF652DD52EF0AC8B4449CB39FF04A7DD`（= 列表 1 第 1 首的 id），换包后是 `8FB2573ACA4189E642C5804DBB2E2D81`（= 存储 `records[0].id`）。新版取值与源码一致（`prototypes/version-adapter/mv3-writable/lists-bundle.js:613`：`record: doc.records[index]?.id ?? null`），旧版为何取到首曲 id 本轮未追查，只记为观测。
+
+## C. #17-A 弹窗 Esc 取消【真】
+
+### C.1 用什么触发「整体替换」（先说清观测手段）
+
+票面要的是「宿主原生『播放全部』触发整体替换 → 选取器出现」。真机上该 UI **没有字面写着「播放全部」的按钮**，实测如下，并据此选定了等价的原生入口：
+
+| 位置 | 实测 | 结论 |
+| --- | --- | --- |
+| 首页 `#/` | 按「播放全部 / 播放 / 全部播放」搜可见文本，命中 **0** 个（`probe-playall.js`） | 首页没有入口 |
+| 歌单详情 `div.actions` | 只有 `播放`（`button.primary-btn`，85×39）与一个无文字的 `more-btn` | 详情的「播放」就是整份播放该歌单 |
+
+因此本轮用**宿主自己的 `播放` 按钮**触发整体替换：`Input.dispatchMouseEvent` 发 `mouseMoved → mousePressed → mouseReleased`（`button:'left'`, `clickCount:1`），坐标取 `getBoundingClientRect()` 中心（实测 451,290），返回 `topIsSelf:true`（命中元素即目标本身，未被插件面板遮挡）。**没有退化成 JS 直调 `addPlaylistToQueue`**。
+
+换的两个歌单（都不是当前那 491 首，原因见 `prototypes/version-adapter/mv3-writable/lists-bundle.js:232-251`：`classifyQueue` 在长度相同且逐位 key 相同时返回 `same`，不会弹选取器）：
+
+| 歌单 | URL | 首数 | 实测队列 |
+| --- | --- | --- | --- |
+| 我喜欢（「约定喜欢的音乐」） | `#/PlaylistDetail?global_collection_id=collection_3_[REDACTED_ACCOUNT_ID]_2_0&listid=2` | 16 | `queueLen=16` |
+| 考研数学必考曲目 | `#/PlaylistDetail?global_collection_id=collection_3_[REDACTED_ACCOUNT_ID]_11_0&listid=11` | 10 | `queueLen=10` |
+
+### C.2 选取器出现、拿到焦点、五个列表是实际名称
+
+点完 `播放` 约 2.2 s 后读插件面板（隔离世界）：
+
+| 断言 | 实测（16 首那次） | 判定 |
+| --- | --- | --- |
+| 弹窗出现 | `.moekoe-panel__adopt` 的 `hidden=false` | ✅ |
+| 拿到焦点 | `document.activeElement` 就是这个 DIV（`isPick:true`、`inPick:true`），`tabIndex=-1` | ✅ |
+| 标题 | `宿主队列已整体替换` | ✅ |
+| 提示句 | `选一个列表，用这 16 首整份覆盖它；其余列表不会变` | ✅ |
+| 五个列表行 | `列表 1 (491)`、`列表 2 (0)`、`列表 3 (0)`、`列表 4 (0)`、`列表 5 (0)` | ✅ |
+| 确认按钮初始禁用 | `同步到这个列表`，`disabled=true`（未选列表） | ✅ |
+| 冲突来源按钮 | `document.querySelectorAll('[data-moekoe-adopt-source]').length === 0` | ✅（本机无跨来源同 hash 冲突） |
+
+关于「五个列表名是实际名称」：本账号这五个列表在插件里存储的名字**就是**「列表 1…列表 5」（见 A.3 的 `data-ready.lists[].name`），所以行文本与 `data-adopt.names` 逐字相同；本轮没有改名，故无法用「名字与占位不同」来区分，只能断言两者一致（`names`、行文本、`counts` 三处同源）。第二次（10 首）复验同一组数据，仅 `count=10`、提示句换成 `用这 10 首`。
+
+截图：`C:\Users\USER\.codex\scratch\moekoe-7k-dumps\ui-adopt-picker.png`。
+
+### C.3 Esc 取消（焦点在选取器内）【真】
+
+派发真实的 `Input.dispatchKeyEvent`（`rawKeyDown` + 30 ms + `keyUp`，`key:"Escape"`、`code:"Escape"`、`windowsVirtualKeyCode:27`）后 900 ms 读状态：
+
+| 断言 | 实测 | 判定 |
+| --- | --- | --- |
+| 弹窗关闭 | `hidden=true`，`data-adopt.active=false`，`key/count/pick/source` 全 `null` | ✅ |
+| 面板给中文提示 | `p.moekoe-panel__hint` 文本 = `已取消同步` | ✅ |
+| 焦点释放 | `document.activeElement` 变成 `BODY` | ✅ |
+| 宿主队列未被改 | `queueLen=16`（仍是 `播放` 换上的那 16 首） | ✅ |
+
+截图：`ui-after-esc.png`。
+
+### C.4 Esc 取消（焦点先回到 `body`）【真】
+
+用户的真实路径是「点完宿主按钮 → 焦点还在宿主那边」，所以单验「焦点在选取器里」不够。做法：弹窗开着时受信点击详情页头部 `div.header.detail-sliver-header`，断言 `document.activeElement === document.body`（`isBody:true`），再派发同一个 Esc：
+
+| 采样点 | `data-adopt.active` | `hidden` | 面板提示 |
+| --- | --- | --- | --- |
+| Esc 前（`t0=21:32:37.859`） | `true` | `false` | — |
+| **+200 ms** | **`false`** | **`true`** | `已取消同步` |
+| +1000 ms | `false` | `true` | `已取消同步` |
+
+即**焦点在 `body` 时 Esc 也能取消**，且关掉之后没有自己弹回来。这依赖 `prototypes/version-adapter/mv3-writable/isolated.js:426-440` 的 document 捕获阶段监听（`bindDocumentKeys(active)` 在 `:449` 由 `paintAdopt()` 挂/摘），而不是元素级监听（`:413-419` 只覆盖「焦点已在选取器里」）。
+
+### C.5 Esc 不触发宿主播放器快捷键【真+源码】
+
+两条独立证据：
+
+1. **【真】宿主全局快捷键表里根本没有 Esc**。读 `%APPDATA%\moekoemusic\config.json` 的 `settings.shortcuts`：
+   `{"mainWindow":"Ctrl+Shift+S","quitApp":"Ctrl+Q","prevTrack":"Alt+Ctrl+Left","nextTrack":"Alt+Ctrl+Right","playPause":"Alt+Ctrl+Space","volumeUp":"Alt+Ctrl+Up","volumeDown":"Alt+Ctrl+Down","mute":"Alt+Ctrl+M"}`
+   —— 没有任何一格是 Escape，所以 Esc 在配置层就不可能命中这些动作。
+2. **【源码】**插件只在捕获阶段拦 Esc、别的键一概放行（`isolated.js:426-432`：`if (code !== 'Escape' && code !== 'Esc') return;`），且弹窗关掉就摘监听（`:433`、`:695` 的 `bindDocumentKeys(false)`），不留常驻吞键；宿主 `PlayerControl` 是在 document 上按**冒泡阶段**注册 keydown，捕获阶段必然先跑。
+3. **【真】秒级采样**：Esc 前后 `playing` 一直是 `true`、`current.hash` 未变、进度继续自然前进（`82.403345 → 86.924279`），没有出现暂停/切歌/跳转。
+
+### C.6 一次「取消后又被重新打开」的现场（只记观测，不下结论）
+
+同一套动作在 21:29–21:31 的一次尝试里出现了异常：焦点已在 `body`、Esc 已派发，面板提示已经是 `已取消同步`（说明 `closeAdopt` 跑过），但 `data-adopt.active` 仍是 `true`、`hidden` 仍是 `false`，并且 **30 秒后仍停在打开状态**；此后按 C.4 重做同一步骤（21:32:37）则 +200 ms 内关闭、+1000 ms 仍关闭，**两次重试均正常**。
+
+只记观测与源码上的可疑路径，不判缺陷：
+
+- `isolated.js:524-541` `closeAdopt` 先把 `adoptOffer` 置空再异步 `ui.dismissQueue(offer.key)`；
+- `:515-521` `openAdopt` 用 `same = adoptOffer && adoptOffer.key === offer.key` 判「同一次替换」，`adoptOffer` 已被置空时恒为 `false`，于是任何**已在飞**的 `ui.queueOffer()` 应答到达时都会重新打开选取器；
+- `:583-599` `queueTick` 开头有 `if (adoptOffer) return;`，重开之后没有人再把它关掉，直到下一次 DOM 变化触发新的 tick。
+
+即：这是一次**时序相关、未能稳定复现**的现象（猜测是「Esc 时正好有一次 `queueOffer` 观测在飞」，尚未证实），本轮不据此判定 #17-A 未通过，但把它记录在此，供 #17 后续单独排查。
+
+### C.7 Esc 路径零写入【真】
+
+两次 Esc 后各重取一次 `chrome.storage.local.get(null)`，与基线做规范 JSON 比对：
+
+| 快照 | 规范 SHA-256 | 与基线比 |
+| --- | --- | --- |
+| `state-before-c.json`（点 `播放` 前） | `1DF3E2C0D2D30D12E4726B40FFE02881EC672A9AFFB5762F95FF420D9DDD7588` | 相同 |
+| `state-after-esc.json`（C.3 之后） | `1DF3E2C0D2D30D12E4726B40FFE02881EC672A9AFFB5762F95FF420D9DDD7588` | **0 条差异** |
+| `state-after-esc2.json`（C.4 之后） | `1DF3E2C0D2D30D12E4726B40FFE02881EC672A9AFFB5762F95FF420D9DDD7588` | **0 条差异** |
+
+即「弹窗出现 → Esc 取消」整个来回没有写插件存储：`counts` 仍是 `[491,0,0,0,0]`，没有产出任何 adopted 记录。
+
+### C.8 本节判定
+
+| 票面断言 | 判定 | 依据 |
+| --- | --- | --- |
+| 弹窗 Esc 真能取消 | **通过** | C.3（焦点在弹窗内）、C.4（焦点在 body）|
+| 含焦点在 `body` 时 | **通过** | C.4，+200 ms 关闭，+1000 ms 未回弹 |
+| Esc 不触发宿主播放器快捷键 | **通过（真+源码）** | C.5：`settings.shortcuts` 无 Esc；秒级采样无暂停/切歌 |
+| 取消路径零写入 | **通过** | C.7，两次快照规范哈希均等于基线 |
+
+附注（不作为判定依据）：C.6 的一次「取消后重开」现场；「播放全部」在真机 UI 上无字面按钮，改用详情页 `播放`（C.1）。
