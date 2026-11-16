@@ -376,3 +376,59 @@ MediaImage src can only be of http/https/data/blob scheme: file:///…/dist/asse
 同一 `setQueue` 还原动作，在 B（本地 blob 源）之后音频被暂停，在 C（云盘 http 源）之后**没有**暂停（`paused:false`，125.49→127.89 继续走）。两次结果不同，说明"`setQueue` 会停音频"不是必然规律，具体触发条件未查明；只如实记录两次原始读数，不据此下结论。另：C 还原后宿主 `current_song` 仍指向那首已不在队列里的云盘歌（`currentIndex = -1`），宿主继续播放它——这与「队列是队列、当前曲是当前曲」的实现一致。
 
 ---
+
+## 7. E：系统控制入口（托盘 / 任务栏缩略图 / 全局快捷键 / 实体媒体键）
+
+### 7.1 三个入口在源码上收敛到同一组 IPC
+
+对本机 `app.asar`（`F7AA9DF0E31B7174BBAAA43C4A0935607073ABCE5E8C373B9273BA7F3DEAAB59`）做 Latin1 保字节偏移扫描（`[System.Text.Encoding]::GetEncoding(28591)`）所得：
+
+- **托盘菜单**（`tray = new Tray(getIconPath('tray-icon.ico'))`，`tray.setToolTip('MoeKoe Music')`，`Menu.buildFromTemplate([...])`）中三项文案取 `t('prev-track')` / `t('pause')` / `t('next-track')`，accelerator 分别为 `Alt+CommandOrControl+Left` / `Alt+CommandOrControl+Space` / `Alt+CommandOrControl+Right`，`click` 分别 `mainWindow.webContents.send('play-previous-track' | 'toggle-play-pause' | 'play-next-track')`。
+- **任务栏缩略图**：`export function setThumbarButtons(mainWindow, isPlaying = false) { const buttons = [ { tooltip: t('prev-track'), icon: getIconPath('prev.png'), click: () => { mainWindow.webContents.send('play-previous-track'); … } }, { tooltip: t('pause') /* 或 t('play') */, click: () => { mainWindow.webContents.send('toggle-play-pause'); … } }, { tooltip: t('next-track'), icon: getIconPath('next.png'), click: () => { mainWindow.webContents.send('play-next-track'); … } } ]; … mainWindow.setThumbarButtons(buttons); }`，且仅在 `if (process.platform === 'win32') { setThumbarButtons(mainWindow); }` 时注册（`createWindow` 内）。
+- 符号计数：`setThumbarButtons` = 9、`play-next-track` = 9、`play-previous-track` = 9、`new Tray` = 1、`setContextMenu` = 1、`tray.setToolTip` = 2、`globalShortcut` = 26。
+- 注意：源码里的菜单文案是 i18n key（`t('next-track')`），ASAR 中**没有**中文字面量“下一首”（`下一首` 计数 0），文案来自语言包。
+
+**结论【源码】**：托盘「下一首」、任务栏缩略图「下一首」、全局快捷键「下一首」发送的是同一个 `play-next-track` IPC，渲染进程由同一个监听器处理；三者只差触发方式。因此下面用真实按键把该 IPC 的落点验证到"真的换歌且真的出声"，只能证明这条链路本身可用，**不能**替代"用户真的点了托盘/缩略图"。
+
+### 7.2 全局快捷键：真机通过【真】
+
+本机 `config.json` 的 `settings.shortcuts`：`mainWindow: "Ctrl+Shift+S"`、`quitApp: "Ctrl+Q"`、`prevTrack: "Alt+Ctrl+Left"`、`nextTrack: "Alt+Ctrl+Right"`、`playPause: "Alt+Ctrl+Space"`、`volumeUp: "Alt+Ctrl+Up"`、`volumeDown: "Alt+Ctrl+Down"`、`mute: "Alt+Ctrl+M"`。
+
+用真实按键（`WScript.Shell.SendKeys`）同时用 CDP 抓渲染进程 console 与 Media 域事件：
+
+| 按键 | 时间 | 渲染进程 console 关键行 | 按键后音频与身份 |
+| --- | --- | --- | --- |
+| `^%{RIGHT}`（Ctrl+Alt+Right） | 07:57:06 | `[PlayerControl] 从队列播放下一首` → `当前歌曲索引: 0` → `目标歌曲索引: 162` → `开始播放目标歌曲: 沉默是金` → `[SongQueue] 获取歌曲: B8998ACCE42295A457337E7108F0EC41 沉默是金` → `[SongQueue] 获取到音乐URL: …/v3/86c3b6add58778d271dfce49a0b27e94/…` → `[AudioController] play事件: playing=true` | Media：`kLoad`/`kStarting`/`kPlaying`/`kDurationChanged 249.626508`/`kPlay`，flac 44100，`kTotalBytes 0x1a98179`。按键前为 伤心太平洋 `CF652DD52EF0AC8B4449CB39FF04A7DD`（progress 61.09） |
+| `^%{LEFT}`（Ctrl+Alt+Left） | 08:34:25 | `[PlayerControl] 从队列播放上一首` → `当前歌曲索引: 226` → `目标歌曲索引: 486` → `开始播放目标歌曲: 擦干你的泪水` → `[SongQueue] 获取歌曲: BF8425DE6CFFDA98D44E328D12B287B2` → URL `…/v3/7cfb64a94da6eb7e68947e0c9c146d28/…` | `current_song {hash:"BF8425DE6CFFDA98D44E328D12B287B2", playHash:"7CFB64A94DA6EB7E68947E0C9C146D28", name:"擦干你的泪水"}`，progress 7.657531，`{paused:false, currentTime:8.022937, duration:240.973333, src:…/7cfb64a9…}` |
+
+**结论：通过【真】**。两个方向都满足"身份真的变成前/后一首 + 音频真的在播 + `audio.src` 的 hash 段等于 `playHash` 小写"。
+
+诚实记录：`下一首` 按键后的即时状态读数被一段约 37 分钟的上游报错空档污染（期间宿主自然播到 青花瓷 `37A8F50A9EC3B267C3CC6BEC633D9C4A`，progress 189），所以下一首只能以按键当次的 console+Media 事件定案；`上一首` 是干净的即时读数。
+
+### 7.3 票面描述与源码实际不一致
+
+票面 E 项写的是裸 `Alt+Left` / `Alt+Right`；本机实际绑定是 `Alt+Ctrl+Left` / `Alt+Ctrl+Right`（源码模板为 `Alt+CommandOrControl+Left/Right`）。裸 `Alt+←/→` 在本机不成立。此后一律按实测的 `Alt+Ctrl+←/→` 取证。
+
+### 7.4 托盘菜单「下一首」真机点击：未通过
+
+- 现状：`minimizeToTray="on"`，客户端窗口长期收在托盘；本机任务栏托盘区只暴露 `显示隐藏的图标`（`automationId=SystemTrayIcon`，中心 `(1559,1170)`）与 `安装最新的功能更新`（`NotifyItemIcon`，中心 `(1599,1170)`）等系统图标，**MoeKoe 图标在“隐藏的图标”溢出浮出层里，UIA 不按名字暴露**（`find query="MoeKoe"` 只命中任务栏按钮；`element_info` 在托盘任意点只返回 `Shell_TrayWnd`，托盘图标不可命中测试）。溢出浮出层窗口类为 `TopLevelWindowForOverflowXamlIsland`（`hwnd 132996`），其图标网格无法按名枚举。
+- 尝试与代价：盲点坐标先后误触 `安装最新的功能更新`（打开 Windows 更新设置）与 `音量`（打开快速设置浮出面板），均已用 `close_window` / `SendKeys ESC` 关闭；证明"盲点坐标不可靠"，已停止该做法。
+- **缺什么**：一次"用户真的在托盘菜单点了『下一首』→ 宿主真的换歌且出声"的成对观测。我可以用源码证明该菜单项确实 `send('play-next-track')`，也证明了该 IPC 落点真实（§7.2），但无法在不移动真实鼠标、且托盘图标不被 UIA 定位的前提下，拿到"点到那一刻"的证据。
+- 结论：**未通过（受观测手段限制）**。不以 `webContents.send('play-next-track')` 的调用记录冒充用户点击。
+
+### 7.5 任务栏缩略图按钮真机点击：未通过
+
+- 任务栏按钮 `MoeKoe Music - 1 个运行窗口`（`Appid: cn.MoeKoe.Music`，`{x:1376,y:1140,w:55,h:60}`，中心 `(1404,1170)`）可点、可把窗口提到前台（已实测拉开窗口并恢复播放）。
+- 但把指针悬停到该按钮后，`list_windows` 中始终**没有**出现 `TaskListThumbnailWnd`（缩略图预览窗口），也就没有预览里的 `上一首/播放暂停/下一首` 三个按钮可取。原因是本会话存在全屏计算机使用叠加层窗口与前台抢占（每次工具调用后前台被 DSH/Codex 叠加层夺回），合成悬停无法维持 DWM 缩略图预览的驻留。
+- 源码侧已确认 `setThumbarButtons` 三个按钮存在且 `process.platform==='win32'` 时注册（§7.1）。
+- 结论：**未通过（受观测手段限制）**，缺"真点了缩略图『下一首』"的成对观测。
+
+### 7.6 实体媒体键：不适用
+
+ASAR 中 `MediaNextTrack` / `MediaPreviousTrack` / `MediaPlayPause` / `MediaStop` 计数**全部为 0**；`globalShortcut` 26 次全部是普通组合键（`Alt+CommandOrControl+*`、`CmdOrCtrl+Shift+S`、`Ctrl+Q` 等），没有 `globalShortcut.register('MediaNextTrack', …)` 之类的注册。即宿主根本没有接管系统媒体键，按媒体键不会有任何宿主行为，故判**不适用**，依据为上述源码计数。
+
+### 7.7 原生「下一首播放」内部待播：未做
+
+宿主自身的「下一首播放」会在宿主内部建一条待播（host-internal pending）。本轮未对"用户在宿主里手工点下一首播放在插件当前列表场景下是否影响普通队列"做真机复现：该操作需要用户手工介入宿主菜单，且属于宿主内部行为、插件不介入。按票面允许的口径记「未做」，并在 §11 移交项里交给 #12 的矩阵。
+
+---
