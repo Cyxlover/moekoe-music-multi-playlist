@@ -251,6 +251,12 @@
 
   // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。
   const identityOf = item => item ? item.source + ':' + item.id : null;
+  // 会话层给的 currentSong 就是 describeSong 的形状（source/id/hash/name，见 isolated-lists.mjs:102）。
+  // 点歌成功后就地更新当前曲时保持同一形状：identityOf 认的是 source + ':' + id，
+  // 所以 id 必须原样带上（不是 hash），否则高亮认不出这一行。
+  const describeItem = item => item
+    ? { source: item.source, id: String(item.id), hash: item.hash || '', name: item.name || '' }
+    : null;
   const playingIdentity = () => identityOf(view?.currentSong);
   let armedClear = null;
   let dragSource = null;
@@ -348,7 +354,16 @@
           if (view) paint();
           return result;
         }
-        view = { ...result, effect: await perform(result.effect) };
+        const requested = result.effect;
+        view = { ...result, effect: await perform(requested) };
+        // #23（7n）：result 里的 currentSong 是命令**开始时** sync() 取到的快照，画的是点歌之前的那一首；
+        // 而走到这里的 'play' 已经过了 confirmStarted（宿主真的出声了，规格 16/18）。
+        // 此刻就把当前曲换成刚播的这一首，紧接着的 paint() 才能立刻把该行标成正在播放，
+        // 不必等用户再点一次「刷新」。只在 'play' 之后更新：失败（宿主不收 / 没确认到出声）
+        // 一律不动，高亮维持原样 —— 提前乐观更新就是 #18 修掉的「假开播」。
+        if (view.effect && view.effect.kind === 'play' && requested && requested.item) {
+          view = { ...view, currentSong: describeItem(requested.item) };
+        }
         // 记录与「当前列表」都只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）
         // 都不改记录、也不改当前列表，这样“旧账号迟到的云盘结果”既不会写进新账号，
         // 也不会顶掉用户原本的记录或骗用户“已经切过去了”（验收 3/5/7/8）。
