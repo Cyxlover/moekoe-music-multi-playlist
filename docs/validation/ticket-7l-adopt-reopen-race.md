@@ -4,7 +4,7 @@
 
 - 票据：#21「7l 取消覆盖选取器后弹窗自己重开并卡住」，父票 #7。
 - 工作树：`C:\Users\USER\.codex\worktrees\moekoe-ticket-21\MoeKoe Music plugin`；分支 `implement/ticket-21`；基线 `e980ed8`（`integration/multi-playlist` 当时的 tip）。
-- 实现提交：`014d03b`（用例 1，先红）、`fd90719`（用例 2，先红）、`41af3bf`（反向用例，先红）、`ea83661`（会话层修复）、`ae8cbb3`（夹具 id 修正）、`6670560`（面板层修复）、`af2098c`（钉子用例）。
+- 实现提交（按时间序）：`014d03b`（用例 1，先红）、`fd90719`（用例 2，先红）、`41af3bf`（反向用例，先红）、`ea83661`（会话层修复）、`ae8cbb3`（夹具 id 修正）、`6670560`（面板层修复）、`af2098c`（钉子用例）、`ec7f34d`（用例 4：在飞观测被吞，先红，含夹具改为「收到请求即定应答内容」）、`ff403e3`（`queueTick` 忙时不丢事件）。
 - 一句话：用户按 `Esc` 取消覆盖选取器之后，**先前发起的那次观测应答**在路上回来，会话层把同一份 offer 又挂回去，面板看到「当前没有 offer」就照开，之后 `queueTick` 因 `if (adoptOffer) return` 一路短路，弹窗再也关不掉。
 - 本票**不**启动、不操作真实客户端；不 push、不建 PR、不做 `gh` 写操作。
 - 本票**不动**：`adapter.mjs` 的 `adoptQueue`/`queueKey`/`classifyQueue`/`adoptPlan` 语义（尤其 `adoptQueue` 的「队列已变化：拒绝同步」保护一字未改）、`commitPlay`/`beginPlay` 与记录语义、`manifest.json` 的 `matches`/`permissions`。`kind:'stale'` 的语义也没变。
@@ -22,6 +22,8 @@
 1. 面板收起之后，`data-adopt.active` 又变回 `true`，`key` 仍是**已取消的那一份**；
 2. 提示仍是「已取消同步」（取消确实落地了，所以它不是「没取消」）；
 3. 之后的每一次观测都进不了弹窗（`queueTick` 短路），于是「卡住」。
+
+同一个现场还有第二种形状，只有把第 1 条修好之后才看得见：取消之后宿主又换了一份队列，而那次 DOM 变化正好落在一次观测在飞的时候，被 `queueTickBusy` 丢掉 ⇒ 选取器**长时间不弹**，要等用户再碰一下页面（见 5.4）。两种形状的成因是同一条缝：取消与在飞应答的先后。
 
 ## 3. 根因：两条链路，缺一不可
 
@@ -51,6 +53,7 @@
 - `openAdopt` 第一行就不收作废的 offer：`isolated.js:520` → `if (!offer || isVoided(offer.key)) { adoptOffer = null; paintAdopt(); return; }`
 - `queueTick` 的短路只对**还活着**的待办生效：`isolated.js:597` → `if (adoptOffer && !isVoided(adoptOffer.key)) return;` —— 陈旧的 `adoptOffer` 哪怕还挂着，也绝不把观测永久短路。
 - 会话层 `isolated-lists.mjs:17-18`：`const cancelledKeys = new Set(); const isCancelled = ...`；`offerView()`（`:112`）首行 `if (!pendingAdopt || isCancelled(pendingAdopt.key)) return null;`；`noteQueue()`（`:168-169`）开头清掉作废待办、登记条件加 `&& !isCancelled(seen.key)`；`dismissQueue` **入口**（`:362`）就 `cancelledKeys.add(key)`，不等 `sync()` 回来。
+- `queueTick` 忙时不再丢事件（`isolated.js:592-611`）：`let queueTickPending = false;`，`if (queueTickBusy) { queueTickPending = true; return; }`，`finally` 里 `queueTickBusy = false;` 之后 `if (queueTickPending && !closed) { queueTickPending = false; void queueTick(); }`。这一处是作废记账的**配套**，理由见 5.4：拒收旧 offer 之后，必须有东西去问新那一份。
 
 **为什么键必须是 `queueKey`，不能是时间窗或布尔标记：**
 
@@ -113,6 +116,37 @@ AssertionError [ERR_ASSERTION]: 数字要是新队列的 3 首，不是取消掉
 
 绿（修复后）：`✔ after a cancel, a genuinely different queue still opens a usable picker`。取消之后宿主真的换成另一份（不同 `queueKey`）时，选取器**应当**再次弹出，且是活的：数字是新的 3 首，选列表确认后新队列真的写进存储。
 
+### 5.4 第四条用例（`ec7f34d` 红 → `ff403e3` 绿）：作废交换来的第二个缺陷
+
+第一条用例修好之后，全份 `test:all` 里 `the writable extension injects…` 偶发红（三次全份里中了一次，295/296）：
+
+```
+AssertionError [ERR_ASSERTION]: 第二次整份替换没有重新弹出选取器：
+{"reopenError":"Timed out waiting for diagnostic session"}
+ at ... test/mv3-session.test.mjs:505:14
+```
+
+单跑该条 3.6s 通过，全份里 23.5s 超时（`test/mv3-electron.cjs:21-25` 的 `waitFor` 上限 20000ms）。不是夹具抖，是**作废记账把一条真实时序暴露出来**：
+
+1. 取消之后面板发起一次观测，应答在飞（等 MAIN 的 `snapshot` 往返）。
+2. 就在这段窗口里，宿主又整份换了一份新队列并重画列表 —— 观察器叫 `queueTick`，而它 `if (queueTickBusy) return` **把这次事件直接丢了**。
+3. 在飞的应答落地，带的是**换队列之前**的那份 offer；作废标记正确拒收（修复前它会照开，于是这条测试「靠 bug 通过」）。
+4. 之后没有新的 DOM 变化，没有人再观测 ⇒ 选取器一直不弹，直到用户碰巧再动一下。真机上就是「取消之后要等很久才弹」。
+
+`a queue change that lands while an observation is in flight is not swallowed`（`test/isolated-panel.test.mjs:1003`）用 `holdSnapshots` + `poke()`（只叫一次观察器、不 flush）把「在飞 → 换队列 → 释放 → 之后再无 DOM 变化」钉成确定顺序。
+
+红（修复前）：
+
+```
+✖ a queue change that lands while an observation is in flight is not swallowed (14.0467ms)
+  AssertionError [ERR_ASSERTION]: 在飞观测期间换的新队列被吞掉了：选取器再也没弹
+ at ... test/isolated-panel.test.mjs:1025:10
+```
+
+绿（修复后）：`✔ a queue change that lands while an observation is in flight is not swallowed`，断言 `active === true`、`count === 3`、`key !== cancelledKey`。
+
+这一片的夹具也顺手改对了一处语义：应答内容改成**收到请求那一刻**就算好（`build(message)`），扣住的只是送达（`send(message, result)`）。原先在释放时才读队列，扣住的「旧应答」会读到测试后来改过的队列 —— 那样造出来的竞态是假的，红绿都不作数。
+
 ## 6. 钉子用例（`af2098c`）
 
 `在同一次登录里反复观测不会抹掉「已取消」的记账，只有换账号才重新问`
@@ -131,18 +165,20 @@ AssertionError [ERR_ASSERTION]: 数字要是新队列的 3 首，不是取消掉
 
 ## 8. 测试结果
 
-- 三个核心测试文件：`node --test test/isolated-panel.test.mjs test/isolated-lists.test.mjs test/adapter.test.mjs` = **102 tests / 102 pass / 0 fail**。
+- 三个核心测试文件：`node --test test/isolated-panel.test.mjs test/isolated-lists.test.mjs test/adapter.test.mjs` = **103 tests / 103 pass / 0 fail**。
 - 全份（前台，`MOEKOE_TEST_ELECTRON` 指向运行时副本；跑前已把 `test/mv3-electron.cjs` 覆盖到 `C:\Users\USER\.codex\scratch\moekoe-copied-runtime\resources\app\index.cjs` 并核 SHA-256 相等：`C42407CCC43786A6799523C164CDF37AAF598C51C0136EADB34936F1C869D347`）：
 
 ```
-ℹ tests 309
-ℹ pass 296
+ℹ tests 310
+ℹ pass 297
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 13
 ```
 
-基线 305 / 292 / 0 / 13，本票新增 3 条用例 + 1 条钉子 + 1 条会话层用例，全部计入 296 → 数目自洽。
+基线 305 / 292 / 0 / 13，本票新增 3 条用例 + 1 条钉子 + 1 条会话层用例 + 1 条「在飞观测被吞」= 5 条，297 与之自洽。
+
+修复过程中全份跑过四次，其中一次 295/296（`test/mv3-session.test.mjs:505` 等重开超时，23.5s；单跑同条 3.6s 通过），其余三次全绿。那次红就是 5.4 挖出的第二个缺陷，不是夹具抖动；修完之后 310/297/0/13 复跑通过。
 
 ## 9. 生成物 = 源码
 
@@ -150,15 +186,15 @@ AssertionError [ERR_ASSERTION]: 数字要是新队列的 3 首，不是取消掉
 
 - 工作树 `mv3-writable/lists-bundle.js` blob：`d0c8808e8b6fb73f83263c6e133d1d7b4919f491`
 - `HEAD:prototypes/version-adapter/mv3-writable/lists-bundle.js` blob：`d0c8808e8b6fb73f83263c6e133d1d7b4919f491` → **一致**
-- 工作树 `mv3-writable/isolated.js` blob：`8ecbeb8b7467e2811a681d199d3348c53637d6a5`
+- 工作树 `mv3-writable/isolated.js` blob：`3d3abad85714bea55e53179f0ce0ff68e5364c1b`（等于 `HEAD:` 同路径，手改文件本身就是源）
 
 `worker-bridge.txt` 未改，`worker.js` 无需重跑 `build-worker.mjs`。
 
 ## 10. 重新打包
 
-旧包先改名留档（`C:\Users\USER\.codex\scratch\moekoe-package.old-20261116-230601`），再 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package` 连跑两次：
+旧包先改名留档（`C:\Users\USER\.codex\scratch\moekoe-package.old-20261116-235902`），再 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package` 连跑两次：
 
-- 两次 ZIP SHA-256 相同：`52AB6176AD061E05624AF1B9C95ED41AAD897A439EE57593D094742B140B4D38`（62103 字节）→ 可复现。
+- 两次 ZIP SHA-256 相同：`DEB5B6B6986C91BE8FBF82970FFBE7C6DF2D53E3BBDA408E37741151E6EF7C2D`（62397 字节）→ 可复现。
 - `node verify-package.mjs <zip>` → `"ok": true`，`"errors": []`。
 - 六个条目与 `git cat-file blob HEAD:<path>` 逐字节比（`git hash-object --no-filters` 全部等于 HEAD blob id，且字节数相同）：
 
@@ -168,12 +204,12 @@ AssertionError [ERR_ASSERTION]: 数字要是新队列的 3 首，不是取消掉
 | `moekoe-multi-playlist/panel.css` | 12037 | `1e9ae40661565165760b518c5b4a1279cad364de29a00a8cb2db85acb9bea4db` |
 | `moekoe-multi-playlist/worker.js` | 24129 | `43bd86b0e6695607000c3553510d2eccf504649851b68819d16e85db53517eaa` |
 | `moekoe-multi-playlist/lists-bundle.js` | 72476 | `0f1b30b91633b77f86b12156a53deac0dd0e79c591b822ebdb9472f352c6d3df` |
-| `moekoe-multi-playlist/isolated.js` | 41068 | `300cc189d1582b9c2c43f04ea1a063b16f6265367f392113c700427940cbeea4` |
+| `moekoe-multi-playlist/isolated.js` | 41864 | `8840cf4c512bb192c13b9cc1933a4aff21ba2ebb7cdf6f7a3034d10dd6a0b84d` |
 | `moekoe-multi-playlist/capability-main.js` | 25888 | `2341950121a980d334c08930930f45f9228549172346ef9d21159a9358041577` |
 
 ## 11. 分级与未完成项
 
-【隔离】面板层与会话层的作废记账、`queueTick` 短路条件、`openAdopt` 拒收作废 key，全部由隔离用例（假 DOM + 真 Worker + 假 MAIN 能力层、可控应答时机）确认。
+【隔离】面板层与会话层的作废记账、`queueTick` 短路条件与忙时补跑、`openAdopt` 拒收作废 key，全部由隔离用例（假 DOM + 真 Worker + 假 MAIN 能力层、可控应答时机）确认。
 
 【源码】两条链路（`isolated.js` 与 `isolated-lists.mjs`/`adapter.mjs`）的行号来自本票实际读到的文件，不是推测；`adoptQueue` 的 key 复查保护与 `kind:'stale'` 归类均未改动（diff 可核）。
 
