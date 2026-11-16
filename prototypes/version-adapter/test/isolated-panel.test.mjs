@@ -957,6 +957,37 @@ test('a queue reply that lands after Esc never reopens the picker, and later tic
   assert.equal(JSON.stringify(ui.doc()), before);
 });
 
+// #21 的另一半：取消只作废「这一次」替换。宿主队列真的又换了一份（新的 queueKey）时，
+// 那是新事件，仍然要问 —— 而且这时候选取器必须是活的（数字是新的、确认能真的同步进去）。
+// 修复前失败的方式不是「不弹」，而是「卡在旧的那份上」：陈旧 offer 一回来就占了 adoptOffer，
+// queueTick 从此短路，新队列再多变化都进不了弹窗，用户看到的是旧数字、确认还会被拒。
+test('after a cancel, a genuinely different queue still opens a usable picker', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  const cancelledKey = adoptState(ui.box).key;
+  ui.holdSnapshots(true);
+  adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
+  await ui.flush();
+  await ui.tick();
+  ui.releaseSnapshots();
+  await ui.flush();
+  // 宿主真的换了一份完全不同的队列：这是新事件，必须重新问（修复前这里会一直停在旧那份的 2 首上）。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' }, { hash: 'O', name: 'O' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true, '新的一次整体替换要重新弹');
+  assert.equal(adoptState(ui.box).count, 3, '数字要是新队列的 3 首，不是取消掉的那份的 2 首');
+  assert.notEqual(adoptState(ui.box).key, cancelledKey, '弹的必须是新那份，不是取消掉的那份');
+  // 而且它得是活的：选一个列表确认下去，新队列真的写进去。
+  const rows = adoptRows(ui.box);
+  await rows[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const doc = ui.doc().accounts['900000001'];
+  assert.deepEqual(doc.lists[2].items.map(item => item.id), ['M', 'N', 'O'], '新队列能正常同步进去');
+  assert.equal(adoptState(ui.box).active, false, '同步之后收起');
+});
+
 // #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
 // 原因是键盘监听只挂在选取器自身上，而焦点从没进过选取器 —— 用户点完宿主的「播放全部」，
 // 焦点还留在宿主那一侧。元素级监听仍要保留（选取器自己的按键不许冒给宿主），但它单独存在时形同虚设。
