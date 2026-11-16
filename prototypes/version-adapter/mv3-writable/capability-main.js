@@ -190,7 +190,11 @@ window.__moekoeCapabilityBridge = true;
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
 const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause']);
-const LIMITS = { name: 200, hash: 64, id: 128 };
+// 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
+// 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
+// （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
+//   unsupported payload，到不了会话层。见 docs/validation/ticket-7d-*.md §10.8。）
+const LIMITS = Object.freeze({ name: 200, hash: 128, id: 128 });
 
 function bytes(url) {
   return new Promise((resolve, reject) => {
@@ -203,6 +207,19 @@ function bytes(url) {
 }
 
 const text = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
+// 拒绝时把实际上限写进文本：面板会把失败原因原样显示给用户（规格 18），只说
+// "unsupported payload" 用户没法知道是哪个字段太长、长多少。形状不符（字段多了/少了）
+// 仍然只回一句 unsupported payload——那是调用方的编程错误，不是用户能处理的事。
+const unsupported = payload => {
+  if (payload && typeof payload === 'object') {
+    for (const field of ['hash', 'name', 'id']) {
+      if (typeof payload[field] === 'string' && payload[field].length > LIMITS[field]) {
+        return { ok: false, error: `unsupported payload: ${field} ${payload[field].length} 字符超过上限 ${LIMITS[field]}` };
+      }
+    }
+  }
+  return { ok: false, error: 'unsupported payload' };
+};
 const song = value => {
   if (!value || typeof value !== 'object') return null;
   if (Object.keys(value).sort().join(',') !== 'hash,name') return null;
@@ -250,7 +267,7 @@ async function perform(action, payload) {
     if (action === 'context') { installMenuCapture(host); return { ok: true, context: lastContext }; }
     if (action === 'append') {
       const target = song(payload);
-      if (!target) return { ok: false, error: 'unsupported payload' };
+      if (!target) return unsupported(payload);
       await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
       return { ok: true, ...summary(host) };
     }
@@ -260,7 +277,7 @@ async function perform(action, payload) {
     // 云盘用 `addCloudMusicToQueue(hash, name, author, timelen, album)`，见同文件的 startCloud。
     // 本地用 `addLocalMusicToQueue(song)`，宿主自己按 hash 找到文件（见 docs/validation/ticket-5-*.md）。
     const chosen = entry(payload);
-    if (!chosen) return { ok: false, error: 'unsupported payload' };
+    if (!chosen) return unsupported(payload);
     if (chosen.source === 'online') { await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture'); return { ok: true, ...summary(host) }; }
     if (chosen.source === 'local') {
       // 先判定再调用：宿主的本地分支解析不出文件时会先 pause、把曲名改成「获取本地音乐失败」
