@@ -242,11 +242,26 @@ const entry = value => {
 const current = host => {
   try { const song = unref(host.player.currentSong); return song ? describeSong(song) : null; } catch { return null; }
 };
+// 播放位置（秒）。1.7.2 的 `PlayerControl.expose({...})` 只有 11 个键，**没有** currentTime /
+// progress / audio；音频元素是 `new Audio` 且从不进 DOM（document.querySelector('audio') 在真实
+// 客户端取不到）。宿主自己把播放位置持久化在 localStorage['player_progress']：AudioController 的
+// timeupdate 回调以 200ms 节流写入 audio.currentTime，换歌时由宿主写成 '0'。源码位置与偏移见
+// docs/validation/ticket-7i-play-confirmation.md。这里只读这一处：不订阅、不包装、不写宿主。
+// 读不到就回 null —— 绝不拿 0 冒充「在放」（0 和「没读出来」必须能区分）。
+const position = () => {
+  try {
+    const raw = window.localStorage.getItem('player_progress');
+    if (typeof raw !== 'string' || raw === '') return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  } catch { return null; }
+};
 const summary = host => ({
   accountId: host.account().id,
   queue: host.rawQueue().map(entry => describeSong(entry)),
   current: current(host),
-  playing: unref(host.player.playing) === true
+  playing: unref(host.player.playing) === true,
+  position: position()
 });
 
 async function perform(action, payload) {

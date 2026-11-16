@@ -173,12 +173,24 @@
 
   // 宿主「答应了」不等于「开播了」：断网时 kLoad 失败、宿主自己还在重试，而 play 调用先返回 ok
   // （证据见 docs/validation/ticket-7d-real-playback-and-system-entries.md §9.2）。
-  // 所以只认可观察事实——快照里的当前曲与目标条目身份一致。这里只做「确认」：
-  // 不重试播放、不加跳过策略、不改宿主的失败与重试规则（规格 18）。
-  // 窗口取 ~5s（30 × 170ms），与 §9.2 记录里宿主那轮重试的时长同一量级；上限是必须的，
-  // 否则宿主一直不开播时面板会永远转下去。
-  const PLAY_CONFIRM_INTERVAL_MS = 170;
-  const PLAY_CONFIRM_ATTEMPTS = 30;
+  // #18：还有更坏的一种——宿主的 currentSong 是**乐观**写的：addSongToQueue 在取到音频 URL 之前
+  // 就把 currentSong.hash 改成目标歌（源码核对见 docs/validation/ticket-7i-play-confirmation.md）。
+  // 所以「当前曲 == 目标」根本不是开播证据：半断网时它成立、playing 也可能报 true，但一点声音都
+  // 没有。这里要求**正向的在出声证据**：快照报告 playing === true，且播放位置在两次采样之间严格
+  // 递增（位置由能力层从宿主持久化的播放位置只读取得，见 capability-bridge.txt 的 position()）。
+  // 只做「确认」：不重试播放、不加跳过策略、不改宿主的失败与重试规则（规格 18）。
+  // 两次采样至少跨 600ms（一次 timeupdate 到下一次之间要真的走过时间），总预算 5.6s，与 §9.2
+  // 记录里宿主那轮重试同一量级；上限是必须的，否则宿主一直不开播时面板会永远转下去。
+  const PLAY_CONFIRM_INTERVAL_MS = 200;
+  const PLAY_CONFIRM_SPAN_MS = 600;
+  const PLAY_CONFIRM_BUDGET_MS = 5600;
+  // 失败原因分三种，都落到同一句「宿主没有真正开始播放：…」，用户看得懂是哪一步没成。
+  const NOT_STARTED = {
+    current: '当前曲一直没切到这首',
+    playing: '宿主报告的状态不是在播放',
+    position: '播放位置没有推进',
+    closed: '面板已卸载，没能确认'
+  };
   // 身份 = 来源 + hash。本地条目额外要求真的落在本地播放路径上，不许被同 hash 的在线版本顶替（规格 13）。
   const sameSong = (current, item) => {
     if (!current || typeof current.hash !== 'string' || current.hash !== item.hash) return false;
@@ -187,16 +199,33 @@
   };
   // 只读确认：快照读不出来（未登录、桥超时、宿主正在重建播放器）只当「还没确认到」，继续等，
   // 不抛给调用方、不碰宿主的播放状态。
+  // 采样跨度用**标称**累加（attempt × 间隔），不用 Date.now()：每一轮都真的 sleep 了一个间隔，
+  // 真实耗时只会更长，所以标称值是实际跨度的下界 —— 它不会把「还没到 600ms」误判成到了。
+  const PLAY_CONFIRM_SAMPLES = Math.floor(PLAY_CONFIRM_BUDGET_MS / PLAY_CONFIRM_INTERVAL_MS);
   const confirmStarted = async item => {
-    for (let attempt = 0; attempt < PLAY_CONFIRM_ATTEMPTS; attempt += 1) {
+    let base = null;        // 第一次看到「目标曲 + 在放 + 位置可读」的采样
+    let sawTarget = false;  // 只用来给出更准确的失败原因，不参与判定
+    let sawPlaying = false;
+    for (let attempt = 0; attempt <= PLAY_CONFIRM_SAMPLES; attempt += 1) {
       if (attempt > 0) await delay(PLAY_CONFIRM_INTERVAL_MS);
-      if (closed) return false;
-      try {
-        const snapshot = await capability('snapshot');
-        if (snapshot && snapshot.ok === true && sameSong(snapshot.current, item)) return true;
-      } catch { /* 这一轮读不到就再等一轮；不改宿主状态 */ }
+      if (closed) return { started: false, why: 'closed' };
+      let snapshot = null;
+      try { snapshot = await capability('snapshot'); } catch { continue; }
+      if (!snapshot || snapshot.ok !== true) { base = null; continue; }
+      // 身份不对（还没切到目标曲、或者已经自动切到下一首）就不算数，继续等。
+      if (!sameSong(snapshot.current, item)) { base = null; continue; }
+      sawTarget = true;
+      if (snapshot.playing !== true) { base = null; continue; }
+      sawPlaying = true;
+      // 位置读不出来就不算证据：宁可判「没确认到」，也不拿 playing 单独当成功。
+      const at = typeof snapshot.position === 'number' && Number.isFinite(snapshot.position) ? snapshot.position : null;
+      if (at === null) { base = null; continue; }
+      const waited = attempt * PLAY_CONFIRM_INTERVAL_MS;
+      // 位置回退（换歌归零、用户拖动进度条）就重新取基准，绝不让一次回退也算成「推进」。
+      if (base === null || at < base.at) { base = { at, waited }; continue; }
+      if (at > base.at && waited - base.waited >= PLAY_CONFIRM_SPAN_MS) return { started: true };
     }
-    return false;
+    return { started: false, why: sawTarget ? (sawPlaying ? 'position' : 'playing') : 'current' };
   };
 
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
@@ -208,9 +237,12 @@
     const item = effect.item;
     const played = await capability('play', { source: item.source, id: item.id, hash: item.hash, name: item.name });
     if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
-    // 宿主收下了调用，但记录与当前列表只能在看见它真的开播之后才提交：
+    // 宿主收下了调用，但记录与当前列表只能在看见它真的出声之后才提交：
     // 等不到就是失败，调用方因此不会 commit，存档一个字节都不变（规格 16/18）。
-    if (!(await confirmStarted(item))) return { kind: 'failed', reason: 'not-started', error: '宿主没有真正开始播放：超时未确认' };
+    const confirmation = await confirmStarted(item);
+    if (!confirmation.started) {
+      return { kind: 'failed', reason: 'not-started', error: '宿主没有真正开始播放：' + (NOT_STARTED[confirmation.why] || NOT_STARTED.position) };
+    }
     return { kind: 'play', hash: item.hash };
   };
 
