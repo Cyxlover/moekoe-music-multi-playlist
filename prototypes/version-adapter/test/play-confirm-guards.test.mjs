@@ -233,3 +233,15 @@ test('a playback position that cannot be read never counts as started playback',
   assert.equal(context.painted.effect.error, '宿主没有真正开始播放：播放位置没有推进');
   assert.equal(context.painted.hint, '播放失败：宿主没有真正开始播放：播放位置没有推进');
 });
+
+// 用例 2：小步推进、总跨度不到 600ms —— 不许当成开播。
+test('a position that only creeps forward under the 600ms span is not started playback', async () => {
+  // 位置每拍只前进 0.2s（200ms 量级）：1.0 → 1.2 → 1.4，累计 400ms 就退回起点 1.0 并停住。
+  // 这是「缓冲卡住」的形状：总共只走过 400ms，跨不住 600ms 的确认跨度，必须判失败；
+  // 也不许拿最早那一次 200ms 的前进来提前放行。
+  const context = await clickB([1, 1.2, 1.4, 1]);
+  assert.equal(context.ui.plays.length, 1, '这一首要真的被交给宿主一次');
+  // 600ms 跨度 = 4 次采样（attempt 0 起每拍 200ms）；不到第 4 次就结束，说明提前放行了。
+  assert.equal(context.ui.confirmSamples() >= 4, true, '必须在跨过 600ms 之后才允许判成功');
+  assertNothingWritten(context);
+});
