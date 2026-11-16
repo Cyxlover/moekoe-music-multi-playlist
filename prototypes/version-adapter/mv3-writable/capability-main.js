@@ -238,9 +238,40 @@ const entry = value => {
 // `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
 // currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
 // （test/mv3-electron.cjs 的 current()/identity()/timeProbe()，证据见
-// docs/validation/ordinary-queue-file-fixture.md）。这里只读，不写、不包装、不订阅。
+// docs/validation/ordinary-queue-file-*.md）。这里只读，不写、不包装、不订阅。
 const current = host => {
-  try { const song = unref(host.player.currentSong); return song ? describeSong(song) : null; } catch { return null; }
+  try { const item = unref(host.player.currentSong); return item ? describeSong(item) : null; } catch { return null; }
+};
+// 宿主的播放条与播放页显示的是 `currentSong` 的 `author` 与 `img`：`addSongToQueue` 把第 3 参
+// 当封面、第 4 参当歌手原样写进去（bundle 偏移 413631），云盘入口的第 3/4/5 参分别是
+// author / timelen / img（偏移 417984）。所以点播与追加必须把**真实**元数据一起交给宿主，
+// 否则用户看到的就是占位歌手与默认封面（#22）。
+// 真实值只从宿主自己已有的数据里只读取：① 宿主队列里 hash 命中的那一条；② 同 hash 的
+// `currentSong`；③ 两处都没有就不传该字段（undefined），由宿主走它自己的默认分支
+// （img 回默认占位图、author 留空）。绝不编占位符，也不为显示去写宿主、订阅或包装。
+// 封面字段名有两种：队列条目用 `img`；在线原始歌曲对象用 `cover`（形如「协议 + 主机 + 路径 +
+// `{size}.jpg`」的模板，宿主自己用 `cover.replace('{size}', 480)` 补尺寸）。两种都认，img 优先。
+const coverOf = value => {
+  if (!value || typeof value !== 'object') return undefined;
+  if (typeof value.img === 'string' && value.img !== '') return value.img;
+  if (typeof value.cover === 'string' && value.cover !== '') return value.cover.replace('{size}', 480);
+  return undefined;
+};
+const authorOf = value => value && typeof value.author === 'string' && value.author !== '' ? value.author : undefined;
+const timeOf = value => value && typeof value.timeLength === 'number' && Number.isFinite(value.timeLength) && value.timeLength > 0 ? value.timeLength : undefined;
+// 三个字段各自独立降级：队列条目缺封面时，同 hash 的 currentSong 还能补上；都没有就是 undefined。
+const metadata = (host, hash) => {
+  const found = { author: undefined, img: undefined, timeLength: undefined };
+  const take = value => {
+    if (!value || typeof value !== 'object') return;
+    if (found.author === undefined) found.author = authorOf(value);
+    if (found.img === undefined) found.img = coverOf(value);
+    if (found.timeLength === undefined) found.timeLength = timeOf(value);
+  };
+  const same = value => Boolean(value) && typeof value === 'object' && (value.hash || value.FileHash) === hash;
+  try { for (const item of host.rawQueue()) if (same(item)) take(item); } catch { /* 队列读不到就只用 currentSong */ }
+  try { const item = unref(host.player.currentSong); if (same(item)) take(item); } catch { /* 读不到就不传 */ }
+  return found;
 };
 // 播放位置（秒）。1.7.2 的 `PlayerControl.expose({...})` 只有 11 个键，**没有** currentTime /
 // progress / audio；音频元素是 `new Audio` 且从不进 DOM（document.querySelector('audio') 在真实
@@ -283,17 +314,23 @@ async function perform(action, payload) {
     if (action === 'append') {
       const target = song(payload);
       if (!target) return unsupported(payload);
-      await host.player.addSongToQueue(target.hash, target.name, '', 'fixture');
+      // 菜单追加也走在线入口，参数顺序与在线点播相同（封面第 3、歌手第 4）；元数据同样只读取。
+      const meta = metadata(host, target.hash);
+      await host.player.addSongToQueue(target.hash, target.name, meta.img, meta.author);
       return { ok: true, ...summary(host) };
     }
-    // `play` 的宿主入口与 #2 已实测的点播一致：`addSongToQueue(hash, name, album, author)` 会真的开始播放
+    // `play` 的宿主入口与 #2 已实测的点播一致：`addSongToQueue(hash, name, img, author)` 会真的开始播放
     // 这一首（test/mv3-electron.cjs 的 selectD/start/playRestored 都走它，证据见
-    // docs/validation/ordinary-queue-file-fixture.md 的 ordinary-select-start / ordinary-restore）。
-    // 云盘用 `addCloudMusicToQueue(hash, name, author, timelen, album)`，见同文件的 startCloud。
+    // docs/validation/ordinary-queue-file-*.md 的 ordinary-select-start / ordinary-restore）。
+    // 云盘用 `addCloudMusicToQueue(hash, name, author, timelen, img)`，见同文件的 startCloud。
     // 本地用 `addLocalMusicToQueue(song)`，宿主自己按 hash 找到文件（见 docs/validation/ticket-5-*.md）。
     const chosen = entry(payload);
     if (!chosen) return unsupported(payload);
-    if (chosen.source === 'online') { await host.player.addSongToQueue(chosen.hash, chosen.name, '', 'fixture'); return { ok: true, ...summary(host) }; }
+    if (chosen.source === 'online') {
+      const meta = metadata(host, chosen.hash);
+      await host.player.addSongToQueue(chosen.hash, chosen.name, meta.img, meta.author);
+      return { ok: true, ...summary(host) };
+    }
     if (chosen.source === 'local') {
       // 先判定再调用：宿主的本地分支解析不出文件时会先 pause、把曲名改成「获取本地音乐失败」
       // 再在 3 秒后自动切下一首（源码核对见本票证据文档）。那条路径会毁掉用户正在听的东西，
@@ -316,7 +353,8 @@ async function perform(action, payload) {
     // 云盘：解析是异步的，而宿主没有给云盘分支做 stale 守卫（在线分支有自增序号守卫）。
     // 所以把发起时的账号代次与返回后的代次比一次，代次变了就如实报告作废，不当成成功。
     const before = host.account();
-    await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, '', 0, '');
+    const cloudMeta = metadata(host, chosen.hash);
+    await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, cloudMeta.author, cloudMeta.timeLength, cloudMeta.img);
     const after = host.account();
     if (!isSameAccount(before, after)) return { ok: false, kind: 'stale-account', error: CLOUD_FAILURES['stale-account'] };
     const cloud = current(host);
