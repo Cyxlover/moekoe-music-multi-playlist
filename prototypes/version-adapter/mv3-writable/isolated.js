@@ -69,6 +69,9 @@
   adoptBox.className = 'moekoe-panel__adopt';
   adoptBox.dataset.moekoeAdopt = '';
   adoptBox.hidden = true;
+  // #17：div 默认不可聚焦。不给 tabindex 就永远拿不到焦点，元素级 keydown 也就永远收不到键
+  // （#16 真机现场：按键确实到了页面，选取器却没关）。-1 = 可编程聚焦、不进 Tab 序列。
+  adoptBox.setAttribute('tabindex', '-1');
   const adoptTitle = document.createElement('p');
   adoptTitle.className = 'moekoe-panel__adopt-title';
   adoptTitle.textContent = '宿主队列已整体替换';
@@ -402,9 +405,35 @@
   };
   adoptBox.addEventListener('keydown', adoptKeydown);
 
+  // #17：焦点常常根本不在选取器里 —— 用户刚点完宿主的「播放全部」，焦点还留在宿主那一侧，
+  // 于是元素级监听收不到那次 Esc（#16 真机现场 escSeen:1）。所以再挂一层 document 级监听，
+  // 且必须挂在**捕获阶段**：宿主的 PlayerControl 是在 document 上按冒泡阶段注册的，
+  // 冒泡阶段同处 document 时只能靠注册先后取胜，捕获阶段则必然先跑。
+  // 只处理 Esc：别的键一概不拦，宿主的播放快捷键照常。
+  const documentKeydown = event => {
+    const code = event.code || event.key;
+    if (code !== 'Escape' && code !== 'Esc') return;
+    event.stopPropagation();
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    closeAdopt(true);
+  };
+  // 弹窗开着才挂，关掉就摘：不留常驻的全局键盘监听，宿主之后收到的 Esc 不再被插件吞掉。
+  let documentBound = false;
+  const bindDocumentKeys = on => {
+    if (on === documentBound) return;
+    documentBound = on;
+    if (on) document.addEventListener('keydown', documentKeydown, true);
+    else document.removeEventListener('keydown', documentKeydown, true);
+  };
+
   function paintAdopt() {
     const active = Boolean(adoptOffer);
+    const wasActive = adoptBox.hidden === false;
     adoptBox.hidden = !active;
+    // #17：弹出来就把焦点抢过来（先取消 hidden 再聚焦，隐藏元素聚焦无效）。
+    // 元素级监听只覆盖「焦点已经在选取器里」，document 级监听才覆盖「焦点还在宿主那边」。
+    if (active && !wasActive && typeof adoptBox.focus === 'function') adoptBox.focus();
+    bindDocumentKeys(active);
     adoptRows.replaceChildren(...(active && Array.isArray(view?.lists) ? view.lists.map(list => {
       const row = document.createElement('button');
       row.type = 'button';
@@ -627,6 +656,7 @@
   window.addEventListener('pagehide', async () => {
     closed = true;
     if (timer) clearTimeout(timer);
+    bindDocumentKeys(false);
     window.removeEventListener('message', receive);
     observer.disconnect();
     menu?.hide();
