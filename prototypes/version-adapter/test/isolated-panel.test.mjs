@@ -302,6 +302,25 @@ test('a song click the host never really starts leaves the playing highlight exa
   assert.deepEqual(songRows(ui.box).map(row => row.children[0].textContent), ['• B'], '歌曲行维持原样');
 });
 
+// 身份判定用的是 `identityOf = item => item.source + ':' + item.id`（isolated.js:253），是 **id** 不是 hash：
+// 云盘条目的 id 可以是 kv_id、hash 是音频 hash，两者不是一回事。就地更新当前曲时字段必须照
+// describeSong 的形状给全、id 原样带上，否则高亮按 hash 一认就认不出来（本用例钉住这一点）。
+test('the playing highlight of a cloud entry follows its id, not its hash', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push({ source: 'cloud', id: 'kv_9', hash: 'H9', name: '云盘 X' });
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  await named(ui.box, '列表 2', 'button')[0].click(); await ui.flush();
+  await named(songRows(ui.box)[0], '• 云盘 X', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.deepEqual(painted.effect, { kind: 'play', hash: 'H9' });
+  assert.deepEqual(painted.currentSong, { source: 'cloud', id: 'kv_9', hash: 'H9', name: '云盘 X' }, '当前曲按 describeSong 的形状给全字段，id 不许换成 hash');
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 1, '按 id 认得出这一行');
+  assert.equal(named(songRows(ui.box)[0], '正在播放', 'span').length, 1);
+});
+
 test('a save the worker refuses is shown on the panel', async () => {
   const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }] } });
   const input = all(ui.box).find(item => item.tagName === 'input');
