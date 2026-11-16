@@ -33,7 +33,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, holdSave = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
@@ -45,6 +45,14 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const messages = [];
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
+  // 宿主报告的 playing 与播放位置（audio.currentTime，秒）。能力层只从宿主持久化的位置读这一处
+  // （见 capability-bridge.txt 的 position()），夹具每被采样一次就前进 0.3s，相当于 timeupdate 在走。
+  // stallPlay：宿主把 current 设成目标歌、playing 也报 true，但一点声音都没有、位置不动 ——
+  // 这正是 #18 要拦下的形状（currentSong 是乐观写的，playing 也可能已经是 true）。
+  let playingNow = Boolean(now);
+  let spot = 0;
+  let stalled = false;
+  const sample = () => { if (now && playingNow && !stalled) spot += 0.3; return spot; };
   globalThis.chrome = {
     runtime: {
       id,
@@ -115,7 +123,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
         // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
         ? (host?.signedOut
           ? { ok: false, kind: 'signed-out', error: '未登录' }
-          : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: Boolean(now) })
+          : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: playingNow, position: sample() })
         : message.action === 'play'
           // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
           // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
@@ -124,9 +132,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
             ? { ok: false, ...failPlay }
             : playAcceptedOnly
               ? (plays.push({ ...message.payload }), { ok: true, playing: true })
-              : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true }))
+              // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
+              : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
           : message.action === 'pause'
-            ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
+            ? (pauses.push(true), now = null, playingNow = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
             : { ok: false, error: 'unsupported action' };
       panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
     }
@@ -515,6 +524,81 @@ test('a play the host accepted but never started is reported as a failure, not a
   assert.equal(painted.current, before.current, '界面上也不能显示成已经切过去了');
   assert.deepEqual(ui.pauses, [], '不许靠暂停掩盖没开播');
   assert.equal(view(ui.box).playing, true, '原来在放的歌不许被这次失败打断');
+});
+
+// ---- 本票（#18）：只看 current 不够，必须有正向的「在出声」证据 ----
+// 宿主的 `currentSong` 是**乐观**写的：`addSongToQueue` 在取到音频 URL 之前就把它改成目标歌
+// （源码核对见 docs/validation/ticket-7i-play-confirmation.md）。所以「当前曲 == 目标」和
+// 「playing == true」可以同时成立，而一点声音都没有 —— 这就是 7g §C 第 11 项的现场：
+// 半断网时 records[0] 被写、error 是 null、面板一片安静。判据因此必须是播放位置在两次采样之间
+// 严格递增；位置不动一律判失败。
+test('a host that flips the current song but never moves the playback position is a failure', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  // 这一条已经有播放记录：没播成的那首绝不许把它换掉。
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    // 宿主把 current 设成目标歌、playing 也报 true，但播放位置一动不动。
+    stallPlay: true
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  const before = {
+    items: JSON.stringify(doc().lists[1].items),
+    records: JSON.stringify(doc().records),
+    current: doc().current,
+    stored: JSON.stringify(ui.doc()),
+    hostQueue: JSON.stringify(ui.songs)
+  };
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 播放调用确实发出并被宿主接受了——失败不是因为插件没去播，而是宿主没出声。
+  assert.equal(ui.plays.length, 1, '这一首要真的被交给宿主一次');
+  assert.equal(painted.effect.kind, 'failed', '位置没动就是没出声，不许报成功');
+  assert.equal(painted.effect.reason, 'not-started');
+  assert.equal(painted.effect.error, '宿主没有真正开始播放：播放位置没有推进', '要说清楚是哪一步没成');
+  assert.equal(named(ui.box, '宿主没有真正开始播放：播放位置没有推进').length > 0, true, '面板必须把这句中文显示出来');
+  assert.equal(painted.hint, '播放失败：宿主没有真正开始播放：播放位置没有推进');
+  assert.equal(JSON.stringify(ui.doc()), before.stored, '整个存档逐字节不变');
+  assert.equal(JSON.stringify(doc().lists[1].items), before.items, '条目逐字节不变');
+  assert.equal(JSON.stringify(doc().records), before.records, '记录逐字节不变');
+  assert.equal(doc().current, before.current, '失败的播放不提交当前列表变更');
+  assert.equal(painted.current, before.current, '界面上也不能显示成已经切过去了');
+  assert.equal(JSON.stringify(ui.songs), before.hostQueue, '宿主队列也不许被这次失败改动');
+  assert.deepEqual(ui.pauses, [], '不许靠暂停掩盖没开播');
+  assert.equal(view(ui.box).playing, true, '原来在放的歌不许被这次失败打断');
+});
+
+test('a host whose playback position really advances is confirmed and the record is committed', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 位置真的在推进 = 真的在出声：必须判成功，而且记录与当前列表都要落。
+  assert.deepEqual(painted.effect, { kind: 'play', hash: 'B' }, '真的出声了才判成功');
+  assert.equal(painted.hint, '', '成功不显示失败提示');
+  assert.equal(painted.current, 1, '点歌把该列表设为当前列表');
+  assert.deepEqual(doc().records[1], online('B', 'B'), '确认出声之后才写记录');
+  assert.equal(doc().current, 1, '当前列表提交到列表 2');
+  assert.deepEqual(ui.plays, [{ source: 'online', id: 'B', hash: 'B', name: 'B' }], '这一首真的被交给宿主一次');
+  assert.deepEqual(ui.pauses, []);
 });
 
 // ---- 本票（#6）：账号代次与失败归属 ----
