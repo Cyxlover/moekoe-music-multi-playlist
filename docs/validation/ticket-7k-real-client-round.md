@@ -704,17 +704,21 @@ $.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].name  �
 
 ## 本轮判定汇总
 
+节号与正文一致（A–H）。
+
 | 节 | 票面 | 判定 | 一句话结论 |
 | --- | --- | --- | --- |
-| A | 安装与升级（#17/#18 前置） | **通过【真】** | 新包六文件与 ZIP 逐一哈希相等；`Ctrl+Q` 优雅退出后重启，日志 `8128` 行 `成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`；`aside[data-moekoe-writable]` 存在、`data-ready` 账号 `[REDACTED_ACCOUNT_ID]`、列表 1 = 491 首、`imported` 为空；升级本身零写入（规范哈希仍是 `1DF3E2C0…`） |
-| B | #17-A 弹窗 Esc 真能取消 | **通过【真】**（正常路径） | 焦点在弹窗内与焦点先回 `body` 两种情形，Esc 后均 ≤ 200 ms 关闭、提示 `已取消同步`、焦点回 `BODY`、队列不变；`settings.shortcuts` 里没有 Escape 一格，`isolated.js:426-432` 只拦 Esc，实测 `playing` 未变、进度自然前进 |
-| B（附） | 同路径时序缺陷（C.6） | **未通过（已开 #21，修复中）** | 5 次自然路径 2 次复现「Esc 后弹窗又被打开并停住」，第二次 Esc 必关；源码链路唯一，已开票 #21，本轮不修 |
-| C | #17-B 队列变化后点确认 | **通过【真】** | 提示为中文短句 `宿主队列已变化，已取消本次同步；请重新选择列表`（无裸 JSON）、弹窗不关、`count` 10→16 与文案刷新、拒绝路径规范哈希 = 基线（零写入）；重选后真的落地 `lists[2]=16` 且其余列表/`current`/`browsing` 不动 |
-| D | #17-C 文档与 DOM 一致 | **通过【真+源码】** | 四次取样 `[data-moekoe-adopt-source]` 均为 0；源码中该属性只在 `isolated.js:475-491` 的冲突分支创建；`ticket-7e2-queue-adoption.md` §2.6 与 `README.md` §3 措辞均为「非常驻、其余情况写进 hint」，无相反说法 |
-| E | #18 半断网点歌 | **通过【真】** | CDP 真断网（三条信号全中）后点歌，8.6 s 观察窗内存储规范哈希 `BF267348…` 前后完全相同（0 条差异）、`records`/`items`/`current` 逐字节未变、宿主队列未变；+7.2 s 面板出现 `播放失败：宿主没有真正开始播放：播放位置没有推进`，全程无「已播放」字样 |
-| F | #18 恢复联网后真开播才写记录 | **通过【真】** | 两次独立测量：位置首次 > 0 在 +886 ms / +865 ms，`records[0]` 首次写入在 +1323 ms / +1286 ms（晚 **437 ms / 421 ms**），`progress=0` 期间零写入；写入值 = 该曲真实 hash；`items`/`current`/`browsing` 无差异 |
-| G | 还原队列与存储 | **通过【真】** | 队列 22 → 491，`queue-after-restore.txt` SHA-256 `B380D535…` 与基线**逐字节相同**（491 行 0 差异）；存储 `clear()+set()` 后规范哈希回到 `1DF3E2C0…`、唯一键 same=true、`lists[0]=491`、`records[0]=8FB2573A 心要让你听见`；未还原项 4 条已在 H.4 逐条列明 |
+| A | 环境与基线（前置） | **通过【真】** | 真实客户端、账号 `[REDACTED_ACCOUNT_ID]`、队列 491 首、插件存储规范哈希 `1DF3E2C0…` / 61987 B 全部落盘留证；冷备 19 个文件逐文件 SHA-256 + `RESTORE.md` |
+| B | 安装与升级 | **通过【真】** | 新包六文件与 ZIP 逐一哈希相等；`Ctrl+Q` 优雅退出后以 9333 重启，日志 `8128: 成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`；`aside[data-moekoe-writable]` 存在、`data-ready` 账号对、列表 1 = 491 首、`imported` 为空；升级本身零写入 |
+| C | #17-A 弹窗 Esc 真能取消 | **通过【真】**（正常路径） | 焦点在弹窗内与焦点先回 `body` 两种情形，Esc 后均 ≤ 200 ms 关闭、提示 `已取消同步`、焦点回 `BODY`、队列不变；`settings.shortcuts` 里没有 Escape 一格，`isolated.js:426-432` 只拦 Esc，实测 `playing` 未变、进度自然前进 |
+| C.6 | 同上路径的时序缺陷（附注） | **未通过（已开 #21，修复中）** | 5 次自然路径 2 次复现「Esc 后弹窗又被打开并停住」，第二次 Esc 必关；源码链路唯一；#21 修复中，真机复验待合并后补 |
+| D | #17-B 队列变化后点确认 | **通过【真】** | 提示为中文短句 `宿主队列已变化，已取消本次同步；请重新选择列表`（无裸 JSON）、弹窗不关、`count` 10→16 与文案刷新、拒绝路径规范哈希 = 基线（零写入）；重选后真的落地 `lists[2]=16` 且其余列表/`current`/`browsing` 不动 |
+| E | #17-C 文档与 DOM 一致 | **通过【真+源码】** | 四次取样 `[data-moekoe-adopt-source]` 均为 0；源码中该属性只在 `isolated.js:475-491` 的冲突分支创建；`ticket-7e2-queue-adoption.md` §2.6 与 `README.md` §3 措辞均为「非常驻、其余情况写进 hint」，无相反说法 |
+| F | #18 半断网点歌 | **通过【真】** | CDP 真断网（三条信号全中）后点歌，8.6 s 观察窗内存储规范哈希 `BF267348…` 前后完全相同（0 条差异）、`records`/`items`/`current` 逐字节未变、宿主队列未变；+7.2 s 面板出现 `播放失败：宿主没有真正开始播放：播放位置没有推进`，全程无「已播放」字样 |
+| G | #18 恢复联网后真开播才写记录 | **通过【真】** | 两次独立测量：位置首次 > 0 在 +886 ms / +865 ms，`records[0]` 首次写入在 +1323 ms / +1286 ms（晚 **437 ms / 421 ms**），`progress=0` 期间零写入；写入值 = 该曲真实 hash；`items`/`current`/`browsing` 无差异 |
+| H | 还原队列与存储 | **通过【真】** | 队列 22 → 491，`queue-after-restore.txt` SHA-256 `B380D535…` 与基线**逐字节相同**（491 行 0 差异）；存储 `clear()+set()` 后规范哈希回到 `1DF3E2C0…`、唯一键 same=true、`lists[0]=491`、`records[0]=8FB2573A 心要让你听见`；未还原项 4 条已在 H.4 逐条列明 |
 
+一句话总评：**除 C.6（同一条取消路径上的时序缺陷，已开 #21 修复中）外，本轮票面各项全部通过。**
 **观测手段限制（不是「通过」，是「本轮证不了」）**：
 
 1. **Media 域 `kPlaying`**：Media 域实测 229 条事件里没有 `kPlaying` 这个属性名（只有 `kFrameUrl`/`kMaxDuration`/`kStartTime`/`kBitrate`/`kAudioTracks` 等 15 个）。改用 `playing === true` + `player_progress` 两次以上严格递增证明出声——这是**等价的间接证据**，不是票面字面要求的那个信号。
