@@ -493,3 +493,74 @@ ASAR 中 `MediaNextTrack` / `MediaPreviousTrack` / `MediaPlayPause` / `MediaStop
 不改账号数据、不登出真实账号是本票红线，因此没有做真实账号切换。该项在 `docs/validation/ordinary-queue-file-fixture.md` 的隔离夹具里已有结论（`ordinary-clear-host-pending`：插件无权取消已进入宿主的播放任务），本票如实记为**未做（会触碰真实账号数据，超出授权）**，并把该已知结论原样移交 §12。
 
 ---
+
+## 10. 夹具前置下的条目级真机取证【真+构造前置】
+
+### 10.1 为什么必须用夹具（这不是取证缺陷）
+
+**v1 的插件列表永远不会自动出现 local/cloud 条目，这是入口规则与 `note()` 语义共同决定的，不是本票的取证缺陷。** 三条依据：
+
+1. `docs/requirements/limited-v1-scope.md` 与 ADR 0004：只有**在线**歌曲有新的右键「添加到播放列表」入口，本地/云盘没有新入口。
+2. `prototypes/version-adapter/adapter.mjs` 的 `note(index, song, lease)`：`const at = indexOfItem(...); if (at < 0) throw new Error('记录歌曲不在列表中')` —— 只能给"已在列表里的成员"写记录，绝不可能把一首新的本地/云盘歌写进列表。
+3. 首次挂载的 `importQueue` 已消费（`imported.done = true`），且当时宿主队列 491 首全是在线。
+
+因此要验「列表里的一条 local/cloud 记录 → 按 source 分发到宿主对应入口 → 真实开播」这条链，只能先把条目放进列表。按父代理 m00212 的授权与七条严格条件做，**只构造"条目怎么进的列表"这一步前置，音频/来源/hash 全部是真的**。
+
+### 10.2 写入内容
+
+- 目标：`chrome.storage.local` 的**唯一键** `moekoe-multi-playlist:lists`（插件自己的键），先整段备份到 `C:\Users\USER\.codex\scratch\moekoe-7d-backup\storage-lists-before-fixture.json`（61943 B，SHA-256 `07F7D7BDBF8351194496D915131B9267D301C47A56266008E1F403C41A207817`）。
+- 只改 `accounts.<[REDACTED_ACCOUNT_ID]>.lists[1].items`（列表 2），**列表 1 的 491 首逐字节不动**，`records / active / imported / version` 不动。
+- 四条条目，每条**严格四字段** `{hash, id, name, source}`（`list-store.mjs` 的 `entryShape` 用 `sameKeys` 精确比对，多一个字段就判损坏；`id` 必须等于 `hash`）：
+  1. 本地：`hash=id=local_1780804189713-571zfd8y7o3:《丁 咔》/1-《丁 咔》-1080P 高清-AVC.aac`，`name=1-《丁 咔》-1080P 高清-AVC.aac`，`source=local`
+  2. 云盘：`hash=id=3E00DF5DFB494158C17EB37370C15EC6`，`name=Lemon-《Unnatural》日剧主题曲-米津玄師-40602735.mp3`，`source=cloud`
+  3. 在线：`hash=id=B47479970DDE5312419CE2DB6A854551`，`name=爱情码头`，`source=online`
+  4. 在线：`hash=id=47E1B66648543854C417FD776DC15279`，`name=爱情码头`，`source=online`
+- 前后对比（`backup-store.mjs` 读回）：写入前 `listCounts [491,0,0,0,0]`、`record0 E5CC5B3EFAF927A85B97EDADD3266239`；写入后 `listCounts [491,4,0,0,0]`、`record0` 未变 —— 列表 1 仍是 491。
+
+### 10.3 写入过程踩的两个真坑（记下来给 #12）
+
+1. `chrome.storage.local` 里这个键存的是**对象**不是字符串（`worker-bridge.txt:18-19` 的 `read/write` 直接存取对象；`list-store.mjs:95 checkRoot` 第一句 `if (!plain(value)) return { reason: '根数据不是对象' }`）。第一版写成字符串 → 面板 `data-view.output = "列表读取失败：已存数据损坏：拒绝写入"`，`listCounts/listRecords/current/browsing/playing` 全 null。改成写对象即恢复。
+2. 把整段 JSON 塞进 argv → `spawnSync ... ENAMETOOLONG`。改成把表达式写文件、再 `node cdp.mjs worker evalfile <file>`（`cdp.mjs:93-98` 的 `evalfile` 对 worker 也生效）。
+3. worker 空闲即退出（`ERR no extension service_worker target`）。可靠唤醒法：`worker-eval.mjs <exprFile> --reload` —— 先 reload 页面（内容脚本启动会唤醒 MV3 worker），再轮询 `/json/list` 抓 `type === 'service_worker'` 目标后求值。
+
+### 10.4 条目级真机取证 · 本地条目【真+构造前置】
+
+前置又加了一步（也是父代理 m00466 授权的真实点击）：先到宿主「本地音乐」页点一首**真实**本地歌 `1-《丁 咔》-1080P 高清-AVC.aac`，让宿主队列里有一条活的本地条目（`current_song.hash` 变成该 `local_…` hash，队列 491→492，progress 2.143086 真在播）。这样 `localSourceFact` 才能走 `state === 'file'` 分支。
+
+随后从**插件面板**点列表 2 第 0 行（本地条目）：
+
+- 渲染进程 console 14 行，首行 `[PlayerControl] 外部调用addLocalMusicToQueue: 1-《丁 咔》-1080P 高清-AVC.aac`，含 `[SongQueue] 创建本地音乐URL: blob:file:///55d4ed83-9a09-4c7d-9a6a-237937bcfe54`、`[PlayerControl] 设置音频源: <同 blob>`、`[AudioController] play事件: playing=true`、`[PlayerControl] 成功开始播放歌曲`、`[PlayerControl] 本地音乐播放成功: …`。
+- Media 6 条：`kLoad url blob:file:///55d4ed83-…` → `kStarting` → `kPlaying` → `kDurationChanged 245.813566` → `BUFFERING_HAVE_ENOUGH` ×2 → `kPlay`；属性 `kAudioDecoderName FFmpegAudioDecoder`、`kAudioTracks` = `aac / 48000 / STEREO / Float 32-bit planar`、**`kTotalBytes 0x4e135b = 5116763`，与该文件在 IndexedDB 里的 `size` 精确相等**（证明解码的是磁盘上那个真文件）、`kBitrate 166524`、`kIsStreaming false`。
+- 音频：`{paused:false, currentTime:32.115925, duration:245.813566, readyState:4, src:"blob:file:///55d4ed83-9a09-4c7d-9a6a-237937bcfe54"}`；宿主 `current_song` 仍是该本地 hash、progress 32.114322；队列仍 492（宿主 `addLocalMusicToQueue` 找到同 hash 行就**原地更新**，不新增）；面板 `current:1`（列表 2 成为当前列表）、`playing:true`、`currentSong.source:"local"`、`listRecords[1]` 写成该本地 hash，`listRecords[0]` 仍 `E5CC5B3E…` 未动。
+
+### 10.5 条目级真机取证 · 云盘条目【真+构造前置】
+
+从插件面板点列表 2 第 1 行（云盘条目）：
+
+- console 14 行，含 `[PlayerControl] 外部调用addCloudMusicToQueue: Lemon-《Unnatural》…`、`[SongQueue] 获取云盘歌曲: 3E00DF5DFB494158C17EB37370C15EC6 …`、`[SongQueue] 获取到云盘音乐URL: http://musiccloundbssdlbig.kugou.com/202611161130/52fe11cb448bfcdaef43998782f69040/3e00df5dfb494158c17eb37370c15ec6`（路径段 = hash 小写，证明 `/user/cloud/url` 真解析）、`[AudioController] play事件: playing=true`。
+- Media 6 条：`kLoad <云盘直链>` → `kStarting` → `kPlaying` → `kDurationChanged 255.51093` → `kPlay`；`mp3 / 44100 / STEREO / Signed 16-bit planar`、`kTotalBytes 0x5d9db0 = 6135216`、`kBitrate 192092`。
+- 音频：`{paused:false, currentTime:28.941822, duration:255.51093, src:"<云盘直链>"}`；宿主 `current_song {id:493, hash:3E00DF5D…}`、progress 28.935172、队列 493（云盘分支在当前曲之后插入）；`listRecords[1]` 变成 `3E00DF5DFB494158C17EB37370C15EC6`。
+
+### 10.6 与 §5/§6 的差别（别混为一谈）
+
+§5、§6 证明的是「宿主自己的页面点本地/云盘歌能开播」；§10.4/§10.5 证明的是「**插件列表里的一条 local/cloud 记录 → 按 `source` 分发到宿主对应入口 → 真实开播**」这条完整链，这才是本票验收项 1 要的东西。
+
+### 10.7 队列与存储的精确还原（逐位对齐）
+
+- 队列：`restore-fixture-queue.js` 经 `document.querySelector('[id="app"]').__vue_app__.config.globalProperties.$pinia._s.get('MusicQueue')` 过滤掉那两条 hash、`id = i+1`、`setQueue` → `{removedCount:2, lenBefore:493, lenAfter:491}`；`queue-restored-fixture.txt` = **491 行 / 31842 B / SHA-256 `A4F3600F85F977767CD3B284698953F3FD93249911E208B8FE654CB4342AAE21`**，与 `queue-before-fixture.txt`、以及票初的 `queue-before.txt` **三者完全相同**。
+- 插件存储：`node set-store.mjs ..\moekoe-7d-backup\storage-lists-before-fixture.json` 写回后读回 `counts [491,0,0,0,0]`、`list2 []`、`record0 E5CC5B3E…`；随后 `node backup-store.mjs ..\moekoe-7d-backup\storage-lists-final.json` 导出，`Get-FileHash` 两次比对：备份 `07F7D7BDBF8351194496D915131B9267D301C47A56266008E1F403C41A207817` = 还原后 `07F7D7BDBF8351194496D915131B9267D301C47A56266008E1F403C41A207817`，**61943 B 完全一致**。
+- 说明：§9.2 的断网测试又把列表 1 的 `records[0]` 写成了 `CF652DD5…`，所以这次还原是**第二次**还原；上面的 SHA-256 就是第二次还原后的实测值。
+
+### 10.8 夹具条目的点播被本地守卫拒绝：v1 从不调用 requestPermission（能力缺口）
+
+在**没有**先让宿主队列出现一条活本地条目之前，从插件面板点列表 2 的第 0 行（本地条目）**完全播不起来**：
+
+- 观测：`consoleCount 0 / mediaCount 0`（消息根本没到宿主），面板 `effect = {kind:'failed', reason:'no-record', error:'本地文件记录已不存在：宿主找不到这首歌的文件，请从本地音乐重新加入队列'}`。
+- 根因链（源码）：
+  - `prototypes/version-adapter/mv3-writable/capability-bridge.txt:12` 的 `LIMITS.hash = 64`，`:37 entry()` 要求 `text(value.hash, LIMITS.hash)`；而 `list-store.mjs:13` 的 `LIMITS.hash = 128` —— **两处 LIMITS 不一致**（见 §12 移交项）。真实本地 hash 是 `local_<folderId>:<相对路径>`，实测 22 首长度为 62/72/73/73/74/74/82/82/94/96/96/98/102/104/104/106/106/108/110/114/116/120，只有《丁 咔》那首是 62 ≤ 64。用 102 字符的《抽风了》点播时 `entry()` 返回 null → 面板 `hint = 播放失败：unsupported payload`、`effect = {kind:'failed', reason:null, error:'unsupported payload'}`。
+  - 换用 62 字符的《丁 咔》后过了 payload 这一关，却卡在 `adapter.mjs:149 localSourceFact(hash, queue)`：宿主队列里没有该 hash 的活条目时，它退回 `localHandleRecord(hash)`（`adapter.mjs:78-80`：`LOCAL_DB='LocalMusicDB'`、`LOCAL_STORE='folderHandles'`、`LOCAL_KEY='localSong:'`），按 `localSong:<hash>` 去 `folderHandles` 找句柄；而 26 个 key 里 22 个是**旧格式** `localSong:<文件名>_<字节数>_<时间戳>`，只有 1 个是 `<full hash>` 格式 —— 找不到 → `reason:'no-record'`。
+  - 即使键能对上，`localPlayGuard`（`adapter.mjs:93-99`）要求 `state === 'handle' && permission === 'granted'` 才放行；`permissionOf`（`adapter.mjs:108-113`）**只调 `handle.queryPermission`**，全仓 `requestPermission` 出现 **0 次**。实测 23 条 `localSong:` 句柄的 `queryPermission` 全是 `prompt`（granted 0 / denied 0）。
+  - 对照实验：带 `userGesture:true` 主动调 `requestPermission({mode:'read'})` 能返回 `granted`，随后 `getFile()` 成功（`size 7918408`）。
+- 结论：**这不是夹具缺陷，是 v1 从不请求权限（能力缺口）**。因此本票**不声称**「从插件面板点播本地条目」在真实客户端已通过；§10.4 的通过是在"宿主队列里已有该曲活条目 + 权限已被宿主自己打开过"的真实前提下取得的，条件写清、不夸大。
+
+---
