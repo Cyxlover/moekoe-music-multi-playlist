@@ -710,8 +710,48 @@ test('a queue reply that lands after dismissQueue with the same key does not han
   await lists.close();
 });
 
-test('a queue that only gained one song never opens the picker', async () => {
+// #21 / 票 7l 的钉子：作废标记按 queueKey 记，而且它的清理点只在「换账号」这一条路上
+// （`attach()` 里 `if (snapshot.accountId !== accountId)` 分支内的 `cancelledKeys.clear()`）。
+// 谁把 clear 挪出那个分支、挪到每次 attach 都会跑的位置，这条就会红：同账号连续观测会把
+// 刚记下的 key 抹掉，迟到的观测应答于是又能把同一份 offer 挂回来，真机上的弹窗自己回来就复发。
+test('在同一次登录里反复观测不会抹掉「已取消」的记账，只有换账号才重新问', async () => {
   const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const held = [];
+  let hold = false;
+  const capability = (action, payload) => (hold && action === 'snapshot'
+    ? new Promise(resolve => held.push(() => resolve(host.capability(action, payload))))
+    : host.capability(action, payload));
+  const lists = createLists({ capability, worker: store.worker });
+  await lists.open();
+  const before = structuredClone(store.doc());
+  host.setQueue(hostSongs('X', 'Y'));
+  const first = await lists.queueOffer();
+  assert.equal(typeof first.offer.key, 'string', '先有一份真替换挂着');
+  hold = true;
+  const dismissing = lists.dismissQueue(first.offer.key);
+  const offering = lists.queueOffer();
+  const batch = held.splice(0, held.length);
+  assert.equal(batch.length, 2, '取消与观测各有一条应答在飞');
+  for (const settle of batch.reverse()) settle();
+  hold = false;
+  await dismissing;
+  assert.equal((await offering).offer, null, '取消之后才落地的同一份 offer 不许挂回来');
+  // 同账号再观测两次：每次都走一遍 attach，但 cancelledKeys 不该被清掉。
+  assert.equal((await lists.queueOffer()).offer, null, '第二次观测也不许把作废的那份挂回来');
+  assert.equal((await lists.queueOffer()).offer, null, '第三次观测同理');
+  assert.deepEqual(store.doc(), before, '整条路径一个字节都不写');
+  // 换账号：新账号的队列是另一回事，旧 key 压不住它 —— clear 只该在这个时机发生。
+  host.switchTo('900000002');
+  assert.equal((await lists.queueOffer()).offer, null, '新账号的第一份队列只用来对齐，没有「变化」可问');
+  host.setQueue(hostSongs('P', 'Q'));
+  const other = await lists.queueOffer();
+  assert.equal(typeof other.offer?.key, 'string', '换了账号，新队列仍然要问');
+  assert.notEqual(other.offer.key, first.offer.key, '问的是新账号那份，不是被取消的那份');
+  await lists.close();
+});
+
+test('a queue that only gained one song never opens the picker', async () => {  const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
   const lists = createLists({ capability: host.capability, worker: store.worker });
   await lists.open();
