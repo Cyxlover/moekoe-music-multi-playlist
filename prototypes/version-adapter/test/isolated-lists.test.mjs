@@ -671,6 +671,44 @@ test('cancelling a replacement writes nothing and the same replacement is never 
   await lists.close();
 });
 
+// #21 / 票 7l：会话层的同一段窗口。dismissQueue(key) 要先走一轮 attach/settled 才把「已问过」
+// 记进 adapter（asked），而面板一收起选取器就立刻再观测一次。后发的观测应答若先落地，
+// noteQueue 看到的是「同一份队列、还没问过」，于是把同一份 offer 重新挂了回来 ——
+// 面板那边 adoptOffer 已被 Esc 清空，就照开不误，#21 的「弹窗自己回来」正是这么来的。
+// 用可以扣住 snapshot 应答的桩把两条应答的先后钉死：让观测抢在取消之前落地。
+test('a queue reply that lands after dismissQueue with the same key does not hang the picker back up', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const heldSnapshots = [];
+  let hold = false;
+  const capability = (action, payload) => {
+    if (hold && action === 'snapshot') return new Promise(resolve => heldSnapshots.push(() => resolve(host.capability(action, payload))));
+    return host.capability(action, payload);
+  };
+  const lists = createLists({ capability, worker: store.worker });
+  await lists.open();
+  const before = structuredClone(store.doc());
+  host.setQueue(hostSongs('X', 'Y'));
+  const first = await lists.queueOffer();
+  assert.equal(typeof first.offer.key, 'string', '先有一份真替换挂着');
+  // 用户按 Esc：面板立刻发 dismiss，收起又触发一次观测。两条都在飞。
+  hold = true;
+  const dismissing = lists.dismissQueue(first.offer.key);
+  const offering = lists.queueOffer();
+  const batch = heldSnapshots.splice(0, heldSnapshots.length);
+  assert.equal(batch.length, 2, '取消与观测各有一条应答在飞');
+  // 后发的观测先落地，取消的标记还在路上 —— 真机上就差这几个微任务。
+  for (const settle of batch.reverse()) settle();
+  const dismissed = await dismissing;
+  const late = await offering;
+  assert.equal(dismissed.dismissed, true, '取消确实被记下来了');
+  assert.equal(late.offer, null, '取消之后才落地的同一份 offer 不许重新挂回来');
+  const again = await lists.queueOffer();
+  assert.equal(again.offer, null, '同一次替换以后也不再问');
+  assert.deepEqual(store.doc(), before, '取消的整条路径上一个字节都不写');
+  await lists.close();
+});
+
 test('a queue that only gained one song never opens the picker', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
