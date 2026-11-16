@@ -65,7 +65,10 @@ export async function createFileFixture(archiveBytes, profile, sandboxPath, prod
   const js = await fs.readFile(path.join(root, 'assets', 'index-8oha73DT.js'));
   if (crypto.createHash('sha256').update(js).digest('hex') !== '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee') throw new Error('Renderer fingerprint mismatch');
   await fs.copyFile(sandboxPath, path.join(root, 'sandbox.js'));
+  // 页面世界要靠 adapter.mjs 拿到宿主句柄（队列/播放器）。adapter.mjs 自己 import 了
+  // list-store.mjs，两份必须一起放进夹具，否则动态 import 会在解析依赖时失败。
   await fs.copyFile(path.join(path.dirname(sandboxPath), 'adapter.mjs'), path.join(root, 'adapter.mjs'));
+  await fs.copyFile(path.join(path.dirname(sandboxPath), 'list-store.mjs'), path.join(root, 'list-store.mjs'));
   const index = path.join(root, 'index.html');
   const html = await fs.readFile(index, 'utf8');
   if (!html.includes('<head>')) throw new Error('Unexpected fixture HTML');

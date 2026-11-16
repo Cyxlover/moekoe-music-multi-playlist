@@ -185,6 +185,135 @@ function importQueue(root, accountId, entries) {
   return { imported: true, count: items.length };
 }
 
+// 队列整体替换（规格 7 的「原生播放全部更新当前列表」）：宿主把整份队列换掉时，由用户挑一个列表
+// 被这份新队列整份覆盖。判定只用**可观测状态**——两次快照里条目的身份与顺序，不看调用了哪个函数，
+// 也不看调用次数，所以这一层全是纯函数：条目数组进、结论出，绝不在这里改任何列表。
+// 不自动写：这些函数只产出计划，落不落地由 adapter 在用户确认之后决定。
+const identityOf = value => (
+  plain(value) && SOURCES.includes(value.source) && typeof value.id === 'string' && value.id !== ''
+    ? identify(value)
+    : null
+);
+
+// 读不懂的条目（缺来源、缺身份）不参与比较：宁可少算一首，也不把无法持久化的东西当成歌。
+const entriesOf = entries => {
+  if (!Array.isArray(entries)) return [];
+  const kept = [];
+  for (const raw of entries) {
+    const key = identityOf(raw);
+    if (key !== null) kept.push({ key, raw });
+  }
+  return kept;
+};
+
+const describedEntry = raw => {
+  const shaped = entryShape(raw);
+  if (shaped) return shaped;
+  return {
+    source: raw.source,
+    id: String(raw.id),
+    hash: typeof raw.hash === 'string' ? raw.hash : '',
+    name: typeof raw.name === 'string' && raw.name !== '' ? raw.name : String(raw.id)
+  };
+};
+
+// 队列指纹：身份与顺序的完整描述。幂等靠它——同一个队列第二次观测到指纹相同，就不再打扰用户。
+function queueKey(entries) {
+  const keys = entriesOf(entries).map(entry => entry.key);
+  return keys.length ? JSON.stringify(keys) : '';
+}
+
+// 两次观测之间的因果判定。只有「整份内容被换掉」才需要问用户：
+//   same    —— 完全没变
+//   insert  —— 只多出一首（下一首播放、单曲追加），不弹也不写
+//   reorder —— 同一批歌换了顺序（宿主轮转队列），不是换了内容
+//   empty   —— 队列被清空，没有可同步的内容
+//   replace —— 内容被换掉（播放全部、换专辑），这才是要弹选择器的那一类
+function classifyQueue(before, after) {
+  const from = entriesOf(before);
+  const to = entriesOf(after);
+  if (from.length === to.length && from.every((entry, index) => entry.key === to[index].key)) return { kind: 'same' };
+  if (to.length === 0) return { kind: 'empty' };
+  if (to.length === from.length + 1) {
+    let at = 0;
+    while (at < from.length && from[at].key === to[at].key) at += 1;
+    const rest = to.slice(0, at).concat(to.slice(at + 1));
+    if (rest.every((entry, index) => entry.key === from[index].key)) {
+      return { kind: 'insert', item: describedEntry(to[at].raw) };
+    }
+  }
+  if (to.length === from.length) {
+    const sortedFrom = JSON.stringify(from.map(entry => entry.key).sort());
+    const sortedTo = JSON.stringify(to.map(entry => entry.key).sort());
+    if (sortedFrom === sortedTo) return { kind: 'reorder' };
+  }
+  return { kind: 'replace' };
+}
+
+// 记录跟身份重建：原记录曲还在新队列里就继续指向它；不在了就按既有规则挑幸存者
+// （优先原记录之后那首，否则前一首，都没有就清空）。绝不指向「索引相同但歌不同」的那一首。
+function adoptRecord(oldItems, record, items) {
+  if (!record) return null;
+  const kept = indexOfItem(items, record);
+  if (kept >= 0) return { ...items[kept] };
+  const at = indexOfItem(oldItems, record);
+  if (at < 0) return null;
+  for (let index = at + 1; index < oldItems.length; index += 1) {
+    const found = indexOfItem(items, oldItems[index]);
+    if (found >= 0) return { ...items[found] };
+  }
+  for (let index = at - 1; index >= 0; index -= 1) {
+    const found = indexOfItem(items, oldItems[index]);
+    if (found >= 0) return { ...items[found] };
+  }
+  return null;
+}
+
+// 整份覆盖的计划。只产出计划，不改任何数据（要求 1：没有用户点击确认前列表一个字节都不许变）。
+// options.record   该列表当前的记录曲；options.sources  用户在来源冲突里选定的来源（hash → source）。
+function adoptPlan(list, entries, options = {}) {
+  const oldItems = Array.isArray(list?.items) ? list.items : [];
+  const record = entryShape(options.record) ?? null;
+  const chosen = plain(options.sources) ? options.sources : {};
+  const items = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(entries) ? entries : []) {
+    const item = entryShape(raw);
+    if (!item) continue;
+    const key = identify(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(item);
+  }
+  if (items.length === 0) return { kind: 'empty' };
+  // 超限整份拒绝，绝不截断：截断会让用户以为歌存进去了，实际丢了（规格 11）。
+  if (items.length > LIMITS.items) return { kind: 'too-many', count: items.length, limit: LIMITS.items };
+  // 同 hash 跨来源必须由用户指定采用哪一种，不静默合并、不静默丢弃。
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.hash)) groups.set(item.hash, []);
+    const group = groups.get(item.hash);
+    if (!group.includes(item.source)) group.push(item.source);
+  }
+  const picked = new Map();
+  for (const [hash, sources] of groups) {
+    if (sources.length < 2) continue;
+    const choice = Object.prototype.hasOwnProperty.call(chosen, hash) ? chosen[hash] : null;
+    if (typeof choice !== 'string' || !sources.includes(choice)) return { kind: 'conflict', hash, sources };
+    picked.set(hash, choice);
+  }
+  const adopted = [];
+  const placed = new Set();
+  for (const item of items) {
+    const source = picked.get(item.hash);
+    if (source === undefined) { adopted.push({ ...item }); continue; }
+    if (item.source !== source || placed.has(item.hash)) continue;
+    placed.add(item.hash);
+    adopted.push({ ...item });
+  }
+  return { kind: 'adopt', items: adopted, record: adoptRecord(oldItems, record, adopted), count: adopted.length };
+}
+
 // 追加语义（规格 13）：同来源已存在只提示，不移动、不改记录；同 hash 跨来源必须由用户明确选择。
 //
 // 本票把「要不要写」和「写什么」拆成两步：planAdd 只判断，绝不改列表；调用方拿到 conflict 之后
@@ -318,6 +447,11 @@ function accountLists(adapter, options = {}) {
   let saveErrorOwner = null;
   let chain = Promise.resolve();
   let detached = null;
+  // 宿主队列的观测记录（内存，按账号）。判定只看可观测状态：两次快照的条目身份与顺序，
+  // 不看调用了哪个函数、也不看调用次数（要求 2）。这里只是记录，绝不改任何列表。
+  const tracked = new Map();
+  // 「这次替换已经问过了」的记录：取消之后同一次替换不许反复弹（要求 5）。
+  const asked = new Map();
 
   function assertIndex(index) {
     if (!Number.isInteger(index) || index < 0 || index >= LIST_COUNT) throw new Error('列表编号无效');
@@ -621,6 +755,53 @@ function accountLists(adapter, options = {}) {
       persist(account.id);
       return { items: 0, record: null };
     },
+    // ── 宿主队列整体替换（票 14）─────────────────────────────────────────────
+    // 判定只用可观测状态：把宿主队列描述成条目数组，比较两次快照的身份与顺序（要求 2）。
+    // 这里**不写任何列表**：只登记现状并给出「要不要问用户」的结论（要求 1）。
+    observeQueue() {
+      let entries;
+      try { entries = queueEntries().entries; } catch { return { kind: 'unknown', key: '', asked: false }; }
+      const key = queueKey(entries);
+      const owner = adapter.account().id;
+      const previous = owner === null ? null : tracked.get(owner) ?? null;
+      if (owner !== null) tracked.set(owner, entries);
+      if (!previous) return { kind: 'same', key, asked: false };
+      const kind = classifyQueue(previous, entries).kind;
+      return { kind, key, asked: owner !== null && asked.get(owner) === key };
+    },
+    // 用户取消这次同步：记下「这份队列已经问过了」，同一次替换不再反复弹（要求 5）。
+    dismissQueue(key) {
+      const owner = adapter.account().id;
+      if (owner === null || typeof key !== 'string' || key === '') return false;
+      asked.set(owner, key);
+      return true;
+    },
+    // 只算计划、不改数据：选择器据此显示会覆盖成几首，或超限时说明无法同步（要求 6）。
+    adoptionPlan(index, options = {}) {
+      const entries = queueEntries().entries;
+      if (index === undefined) return adoptPlan({ name: '', items: [] }, entries, { sources: options.sources });
+      const { doc } = selected();
+      assertIndex(index);
+      return adoptPlan(doc.lists[index], entries, { record: doc.records[index], sources: options.sources });
+    },
+    // 用户确认之后：整份覆盖被选中的那**一个**列表，记录按身份重建；
+    // doc.current 与 doc.browsing 一概不动——同步是数据操作，不是播放操作（要求 3、4）。
+    adoptQueue(index, lease, options = {}, key) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
+      const entries = queueEntries().entries;
+      if (typeof key === 'string' && key !== '' && queueKey(entries) !== key) throw new Error('队列已变化：拒绝同步');
+      const plan = adoptPlan(doc.lists[index], entries, { record: doc.records[index], sources: options.sources });
+      if (plan.kind === 'too-many') return { status: 'too-many', count: plan.count, limit: plan.limit };
+      if (plan.kind === 'conflict') return { status: 'conflict', hash: plan.hash, sources: plan.sources };
+      if (plan.kind === 'empty') return { status: 'empty', count: 0, record: null };
+      doc.lists[index].items = plan.items;
+      doc.records[index] = plan.record;
+      epochs[index] += 1;
+      persist(account.id);
+      return { status: 'adopted', count: plan.count, record: plan.record };
+    },
     counts() { return selected().doc.lists.map(list => list.items.length); }
   };
 }
@@ -636,6 +817,10 @@ function createLists({ capability, worker }) {
   let accountId = null;
   let generation = 0;
   let queue = [];
+  // 待用户决定的「宿主队列整体替换」。登记在这里而不是每次现算，是因为会话层每观测一次
+  // 就会把基线推进到当前队列：只算一次的话，没等用户回答，第二次观测就变成「没变化」，
+  // 提示会凭空消失。这里只存观测到的事实与当时的租约，不含任何列表数据（要求 1）。
+  let pendingAdopt = null;
   const accountListeners = new Set();
   // 会话只认这个代理：账号与队列都来自 MAIN 的快照，代次由本层在账号变化时推进。
   // 它不持有任何宿主对象，rawQueue() 交回的是由来源描述重建的歌对象。
@@ -690,6 +875,8 @@ function createLists({ capability, worker }) {
       if (previous !== null) await stopPlayback();
       accountId = snapshot.accountId;
       generation += 1;
+      // 换了账号：上一个账号还没处理的「队列整体替换」作废，绝不能拿它去问新账号（要求 8）。
+      pendingAdopt = null;
       for (const fn of accountListeners) fn({ id: accountId, generation });
     }
     return snapshot;
@@ -715,8 +902,31 @@ function createLists({ capability, worker }) {
       // 第一次在已登录状态启用时导入了几首、跳过几首，面板据此给出一次性说明。
       imported: ready.firstImport ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped } : null,
       playing: snapshot ? snapshot.playing === true : null,
-      currentSong: snapshot && snapshot.current ? snapshot.current : null
+      currentSong: snapshot && snapshot.current ? snapshot.current : null,
+      // 待用户决定的整体替换：面板据此决定要不要弹选取器。只描述事实与当时的租约，
+      // 用户不点确认就什么都不会发生（要求 1）。
+      offer: offerView()
     };
+  }
+
+  // 选取器要显示的信息：会覆盖成几首、是不是超限（要求 6）、有没有跨来源同 hash 需要选（要求 7）。
+  // 只读：算不出来（列表未就绪）就先不给数量，面板照常能弹出并让用户取消。
+  function offerView() {
+    if (!pendingAdopt) return null;
+    const offer = {
+      key: pendingAdopt.key,
+      lease: pendingAdopt.lease ? { ...pendingAdopt.lease } : null,
+      count: 0,
+      tooMany: null,
+      conflict: null
+    };
+    try {
+      const plan = session.adoptionPlan();
+      if (plan.kind === 'adopt') offer.count = plan.count;
+      else if (plan.kind === 'too-many') { offer.count = plan.count; offer.tooMany = { count: plan.count, limit: plan.limit }; }
+      else if (plan.kind === 'conflict') offer.conflict = { hash: plan.hash, sources: plan.sources };
+    } catch { /* 列表未就绪：先不给数量 */ }
+    return offer;
   }
 
   // 宿主原生播放（含“播放全部”）会换掉当前曲：只更新当前列表的记录，浏览列表不动（规格 12）。
@@ -751,12 +961,28 @@ function createLists({ capability, worker }) {
     if (!lease || lease.id !== accountId || lease.generation !== generation) throw new Error('账号已切换：拒绝过期操作');
   }
 
+  // 观测宿主队列，判断这次换队列是不是「整体替换」。判定只看条目身份与顺序的前后对比，
+  // 不看调用了哪个函数、也不看调用次数（要求 2）；单曲插入、纯排序都不算替换，不会打断用户。
+  // 这里只登记事实，**一个列表都不写**：要写必须等用户在选取器里点确认（要求 1）。
+  function noteQueue() {
+    let seen;
+    try { seen = session.observeQueue(); } catch { return null; }
+    if (seen.kind === 'replace' && !seen.asked) {
+      pendingAdopt = { key: seen.key, lease: currentLease() };
+    } else if (seen.kind === 'replace' || seen.asked) {
+      // 已经被用户取消过的那一次替换，或旧账号遗留的待办：都不许再弹（要求 5、8）。
+      if (pendingAdopt && (seen.asked || pendingAdopt.key === seen.key)) pendingAdopt = null;
+    }
+    return seen;
+  }
+
   // 任何一次面板操作都先同步一次宿主状态：账号若已切换，attach 会推进代次、旧上下文立即失效（规格 6），
   // 并把宿主此刻播的歌记进当前列表（规格 12）。先 settled 再记录，才不会把记录写进旧账号的分区。
   async function sync() {
     const snapshot = await attach();
     await session.settled();
     recordNative(snapshot);
+    noteQueue();
     return snapshot;
   }
 
@@ -888,6 +1114,54 @@ function createLists({ capability, worker }) {
         await session.settled();
         const after = await attach();
         return { ...view(after), cleared, stopped: stopping };
+      } catch (error) { return failed(error); }
+    },
+    // 宿主把整个队列换掉时（原生「播放全部」、换队列）：同步一次再回报，view.offer 就是面板要弹的选取器。
+    // 判定依据是条目身份与顺序的前后对比，不是调用次数、也不是哪个函数被调过（要求 2）；
+    // 这里**不写任何列表**——弹出选取器本身不是写操作（要求 1）。
+    // 这一条是**只读**的观测：面板靠 MutationObserver 反复调用它（宿主自己重画也会触发），
+    // 所以它绝不能走 sync()——sync() 里的 recordNative 会把「宿主此刻播的歌」写进当前列表的记录，
+    // 于是用户什么都没做，记录也会随宿主实时漂移，甚至跨页面刷新前后不一致。
+    // 观测只做三件事：attach（幂等）、等写入落地、登记队列现状并给出待办。
+    async queueOffer() {
+      try {
+        const snapshot = await attach();
+        await session.settled();
+        noteQueue();
+        return view(snapshot);
+      } catch (error) { return failed(error); }
+    },
+    // 用户选定之后：整份覆盖那**一个**列表，其余四个与当前/浏览列表一概不动（要求 3）。
+    // 先按弹出时的租约对账再取快照，快照发现账号变了也再对一次：两处都不许把旧账号的选择写进新账号（要求 8）。
+    async adoptQueue(index, lease, key, options = {}) {
+      try {
+        assertCurrent(lease);
+        await session.settled();
+        const snapshot = await attach();
+        assertCurrent(lease);
+        const outcome = session.adoptQueue(index, session.lease(), options, key);
+        await session.settled();
+        // 只有真的落地才清掉待办：超限或还缺来源选择时，选取器要能留在原地让用户改。
+        if (outcome.status === 'adopted' || outcome.status === 'empty') pendingAdopt = null;
+        return { ...view(snapshot), outcome };
+      } catch (error) {
+        const result = failed(error);
+        // 队列在「弹出选取器」与「用户点确认」之间变了：adapter 按 key 复查后拒绝
+        // （「队列已变化：拒绝同步」）。那条保护逻辑一个字都不改，这里只把它归成可判定的
+        // 类别，好让面板讲成人话、并按现状重读列表与队列（#17）。
+        if (String(error?.message ?? error).includes('队列已变化')) result.kind = 'stale';
+        return result;
+      }
+    },
+    // 取消：记下「这次替换已经问过了」，同一次替换不再反复弹（要求 5）。取消不写任何列表。
+    // 和别的方法一样交回一份完整视图：面板把每次结果都当成新的 view 用，缺字段会让它画不出来。
+    async dismissQueue(key) {
+      try {
+        const snapshot = await sync();
+        const dismissed = session.dismissQueue(key);
+        if (dismissed) pendingAdopt = null;
+        await session.settled();
+        return { ...view(snapshot), dismissed };
       } catch (error) { return failed(error); }
     },
     async close() { await session.close(); }

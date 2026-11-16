@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activeComponents, connectHost, accountLists, describeSong, BUILD } from '../adapter.mjs';
+import { LIMITS } from '../list-store.mjs';
 
 function fixture() {
   const listeners = new Set();
@@ -204,4 +205,163 @@ test('a play intent cannot be replayed and dies with the account generation', ()
   const other = lists.beginPlay(1, lease);
   f.change(900000002);
   assert.throws(() => lists.commitPlay(other.token, lists.lease()), /播放意图已失效/);
+});
+
+// 队列整体替换（票 #14）。判定只用可观测状态：两次快照里条目的身份与顺序。
+const hostQueue = (...hashes) => hashes.map(hash => ({ hash, name: hash }));
+const stored = (...hashes) => hashes.map(hash => ({ source: 'online', id: hash, hash, name: hash }));
+const setHost = (f, songs) => f.raw.splice(0, f.raw.length, ...songs);
+
+test('observing a replaced host queue never changes a list on its own', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.add(0, { hash: 'a' }, lease);
+  lists.add(1, { hash: 'b' }, lease);
+  const before = { counts: lists.counts(), lists: [0, 1, 2, 3, 4].map(index => lists.items(index)), current: lists.current(), browsing: lists.browsing() };
+  assert.equal(lists.observeQueue().kind, 'same', '第一次观测只登记现状，不算替换');
+  setHost(f, hostQueue('x', 'y'));
+  const seen = lists.observeQueue();
+  assert.deepEqual({ kind: seen.kind, asked: seen.asked }, { kind: 'replace', asked: false }, '整份换掉就是替换，且还没问过');
+  assert.deepEqual(
+    { counts: lists.counts(), lists: [0, 1, 2, 3, 4].map(index => lists.items(index)), current: lists.current(), browsing: lists.browsing() },
+    before,
+    '只弹选择器、用户没点之前，五个列表与两个游标都必须逐字节不变'
+  );
+});
+
+test('a queue that only gained one song is an insertion and never prompts', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.add(0, { hash: 'same' }, lease);
+  lists.observeQueue();
+  f.raw.push({ hash: 'added', name: 'added' });
+  assert.deepEqual({ kind: lists.observeQueue().kind }, { kind: 'insert' }, '下一首播放/单曲插入不是整体替换');
+  assert.deepEqual(lists.counts(), [1, 0, 0, 0, 0], '插入不写任何列表');
+});
+
+test('an append the plugin itself performed never looks like a replacement', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.observeQueue();
+  assert.deepEqual(lists.append(0, { hash: 'later' }, lease), { status: 'appended', length: 1 });
+  assert.deepEqual({ kind: lists.observeQueue().kind }, { kind: 'same' }, '插件自己追加只动列表，不动宿主队列，因此不触发同步');
+});
+
+test('adopting a queue overwrites only the chosen list and leaves both cursors alone', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  for (const index of [0, 1, 2, 3, 4]) lists.add(index, { hash: `own-${index}` }, lease);
+  lists.activate(1, lease);
+  lists.browse(2, lease);
+  lists.observeQueue();
+  setHost(f, hostQueue('n1', 'n2'));
+  const seen = lists.observeQueue();
+  assert.deepEqual({ kind: lists.adoptionPlan().kind, count: lists.adoptionPlan().count }, { kind: 'adopt', count: 2 });
+  assert.deepEqual(lists.adoptQueue(3, lease, {}, seen.key), { status: 'adopted', count: 2, record: null });
+  assert.deepEqual(lists.items(3), stored('n1', 'n2'), '被选中的列表被新队列整份覆盖');
+  assert.deepEqual(
+    [0, 1, 2, 4].map(index => lists.items(index).map(item => item.id)),
+    [['own-0'], ['own-1'], ['own-2'], ['own-4']],
+    '其余四个列表一个元素都不许动'
+  );
+  assert.equal(lists.current(), 1, '同步是数据操作：选中的列表不因为这次选择变成当前列表');
+  assert.equal(lists.browsing(), 2, '浏览列表也不许改');
+});
+
+test('an adopted queue rebuilds the record by identity, never by position', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  // 名字也照宿主真实形状给全：持久化层要求条目的 name 非空，空名字的记录根本存不进去。
+  for (const hash of ['p', 'q']) lists.add(0, { hash, name: hash }, lease);
+  lists.note(0, { hash: 'q', name: 'q' }, lease);
+  for (const hash of ['a', 'b', 'c']) lists.add(1, { hash, name: hash }, lease);
+  lists.note(1, { hash: 'b', name: 'b' }, lease);
+  for (const hash of ['k', 'm', 'n']) lists.add(2, { hash, name: hash }, lease);
+  lists.note(2, { hash: 'm', name: 'm' }, lease);
+  for (const hash of ['r', 's', 't']) lists.add(3, { hash, name: hash }, lease);
+  lists.note(3, { hash: 't', name: 't' }, lease);
+  lists.observeQueue();
+  setHost(f, hostQueue('z', 'b', 'y'));
+  const seen = lists.observeQueue();
+  lists.adoptQueue(0, lease, {}, seen.key);
+  assert.deepEqual(lists.recordOf(0), null, '原记录曲与新队列里 index 1 的那首不是同一首：宁可不记录，也不指向索引相同但歌不同的歌');
+  lists.adoptQueue(1, lease, {}, seen.key);
+  assert.deepEqual(lists.recordOf(1), stored('b')[0], '原记录曲仍在新队列里，就继续指向它');
+  lists.adoptQueue(2, lease, {}, seen.key);
+  assert.deepEqual(lists.recordOf(2), null, '原记录曲没了，新队列里也没有它后面那首幸存者');
+  lists.adoptQueue(3, lease, {}, seen.key);
+  assert.deepEqual(lists.recordOf(3), null, '原记录曲没了，新队列里同样没有它前面那首幸存者');
+});
+
+test('a queue over the limit is refused whole instead of being truncated', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.observeQueue();
+  const many = Array.from({ length: LIMITS.items + 1 }, (_, index) => ({ hash: `m${index}`, name: `m${index}` }));
+  setHost(f, many);
+  const seen = lists.observeQueue();
+  assert.deepEqual(
+    { kind: lists.adoptionPlan().kind, count: lists.adoptionPlan().count, limit: lists.adoptionPlan().limit },
+    { kind: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items },
+    '超限的判定必须给出首数与上限，选择器才能照原话说明'
+  );
+  assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items });
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '整份拒绝，绝不截断成 500 首');
+});
+
+test('a cross-source hash inside the new queue needs an explicit choice', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.observeQueue();
+  setHost(f, [{ hash: 'dup', name: 'online dup' }, { hash: 'dup', fileid: 7, isCloud: true, name: 'cloud dup' }]);
+  const seen = lists.observeQueue();
+  assert.deepEqual(lists.adoptionPlan(), { kind: 'conflict', hash: 'dup', sources: ['online', 'cloud'] }, '同 hash 跨来源不许静默合并');
+  assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'conflict', hash: 'dup', sources: ['online', 'cloud'] });
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '没选来源之前不许写');
+  assert.equal(lists.adoptQueue(0, lease, { sources: { dup: 'cloud' } }, seen.key).status, 'adopted');
+  assert.deepEqual(
+    lists.items(0),
+    [{ source: 'cloud', id: 'dup', hash: 'dup', name: 'cloud dup' }],
+    '用户选定来源之后才落地，且只采用那一个来源'
+  );
+});
+
+test('the same replacement is asked once, and a cancelled one never again', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  lists.observeQueue();
+  setHost(f, hostQueue('x'));
+  const first = lists.observeQueue();
+  assert.deepEqual({ kind: first.kind, asked: first.asked }, { kind: 'replace', asked: false });
+  assert.deepEqual({ kind: lists.observeQueue().kind }, { kind: 'same' }, '同一个队列连观测两次不许重复弹');
+  assert.equal(lists.dismissQueue(first.key), true);
+  setHost(f, hostQueue('y'));
+  lists.observeQueue();
+  setHost(f, hostQueue('x'));
+  assert.deepEqual(
+    { kind: lists.observeQueue().kind, asked: lists.observeQueue().asked },
+    { kind: 'replace', asked: true },
+    '用户取消过的同一次替换不许反复弹'
+  );
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '取消就是什么都不写');
+});
+
+test('an adoption confirmed after an account switch is refused', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.observeQueue();
+  setHost(f, hostQueue('x'));
+  const seen = lists.observeQueue();
+  f.change(900000002);
+  assert.throws(() => lists.adoptQueue(0, lease, {}, seen.key), /过期操作/, '弹窗到确认之间切了账号，认领写入必须被拒');
+});
+
+test('an adoption is refused when the host queue moved since the prompt', () => {
+  const f = fixture(), adapter = connectHost(f.document, { hash: BUILD.sha256 }), lists = accountLists(adapter);
+  const lease = lists.lease();
+  lists.observeQueue();
+  setHost(f, hostQueue('x'));
+  const seen = lists.observeQueue();
+  setHost(f, hostQueue('x', 'late'));
+  assert.throws(() => lists.adoptQueue(0, lease, {}, seen.key), /队列已变化/, '用户确认的是他看到的那份队列，不是之后换上的另一份');
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0]);
 });

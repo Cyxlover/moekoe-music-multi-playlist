@@ -63,7 +63,35 @@
   handle.className = 'moekoe-panel__handle';
   handle.type = 'button';
   handle.textContent = '播放列表';
-  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output, collapseButton, handle);
+  // 宿主把队列整体换掉时的选取器。它是独立一层浮层（panel.css 里 position: fixed），
+  // 只出现在 aside 末尾，既不参与面板的网格布局，也不改既有 data-* 的语义。
+  const adoptBox = document.createElement('div');
+  adoptBox.className = 'moekoe-panel__adopt';
+  adoptBox.dataset.moekoeAdopt = '';
+  adoptBox.hidden = true;
+  // #17：div 默认不可聚焦。不给 tabindex 就永远拿不到焦点，元素级 keydown 也就永远收不到键
+  // （#16 真机现场：按键确实到了页面，选取器却没关）。-1 = 可编程聚焦、不进 Tab 序列。
+  adoptBox.tabIndex = -1;
+  const adoptTitle = document.createElement('p');
+  adoptTitle.className = 'moekoe-panel__adopt-title';
+  adoptTitle.textContent = '宿主队列已整体替换';
+  const adoptHint = document.createElement('p');
+  adoptHint.className = 'moekoe-panel__adopt-hint';
+  const adoptRows = document.createElement('div');
+  adoptRows.className = 'moekoe-panel__adopt-rows';
+  const adoptActions = document.createElement('div');
+  adoptActions.className = 'moekoe-panel__adopt-actions';
+  const adoptConfirm = document.createElement('button');
+  adoptConfirm.className = 'moekoe-panel__adopt-confirm';
+  adoptConfirm.type = 'button';
+  adoptConfirm.textContent = '同步到这个列表';
+  const adoptCancel = document.createElement('button');
+  adoptCancel.className = 'moekoe-panel__adopt-cancel';
+  adoptCancel.type = 'button';
+  adoptCancel.textContent = '取消';
+  adoptActions.append(adoptConfirm, adoptCancel);
+  adoptBox.append(adoptTitle, adoptHint, adoptRows, adoptActions);
+  box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output, collapseButton, handle, adoptBox);
 
   // 收起/展开：只切 data-collapsed，全部显隐由 panel.css 决定。收起后留下的就是 handle 那个按钮。
   const setCollapsed = collapsed => { box.dataset.collapsed = collapsed ? 'true' : 'false'; };
@@ -146,6 +174,63 @@
 
   const worker = message => chrome.runtime.sendMessage(message);
 
+  // 宿主「答应了」不等于「开播了」：断网时 kLoad 失败、宿主自己还在重试，而 play 调用先返回 ok
+  // （证据见 docs/validation/ticket-7d-real-playback-and-system-entries.md §9.2）。
+  // #18：还有更坏的一种——宿主的 currentSong 是**乐观**写的：addSongToQueue 在取到音频 URL 之前
+  // 就把 currentSong.hash 改成目标歌（源码核对见 docs/validation/ticket-7i-play-confirmation.md）。
+  // 所以「当前曲 == 目标」根本不是开播证据：半断网时它成立、playing 也可能报 true，但一点声音都
+  // 没有。这里要求**正向的在出声证据**：快照报告 playing === true，且播放位置在两次采样之间严格
+  // 递增（位置由能力层从宿主持久化的播放位置只读取得，见 capability-bridge.txt 的 position()）。
+  // 只做「确认」：不重试播放、不加跳过策略、不改宿主的失败与重试规则（规格 18）。
+  // 两次采样至少跨 600ms（一次 timeupdate 到下一次之间要真的走过时间），总预算 5.6s，与 §9.2
+  // 记录里宿主那轮重试同一量级；上限是必须的，否则宿主一直不开播时面板会永远转下去。
+  const PLAY_CONFIRM_INTERVAL_MS = 200;
+  const PLAY_CONFIRM_SPAN_MS = 600;
+  const PLAY_CONFIRM_BUDGET_MS = 5600;
+  // 失败原因分三种，都落到同一句「宿主没有真正开始播放：…」，用户看得懂是哪一步没成。
+  const NOT_STARTED = {
+    current: '当前曲一直没切到这首',
+    playing: '宿主报告的状态不是在播放',
+    position: '播放位置没有推进',
+    closed: '面板已卸载，没能确认'
+  };
+  // 身份 = 来源 + hash。本地条目额外要求真的落在本地播放路径上，不许被同 hash 的在线版本顶替（规格 13）。
+  const sameSong = (current, item) => {
+    if (!current || typeof current.hash !== 'string' || current.hash !== item.hash) return false;
+    if (typeof item.source !== 'string') return true;
+    return current.source === item.source;
+  };
+  // 只读确认：快照读不出来（未登录、桥超时、宿主正在重建播放器）只当「还没确认到」，继续等，
+  // 不抛给调用方、不碰宿主的播放状态。
+  // 采样跨度用**标称**累加（attempt × 间隔），不用 Date.now()：每一轮都真的 sleep 了一个间隔，
+  // 真实耗时只会更长，所以标称值是实际跨度的下界 —— 它不会把「还没到 600ms」误判成到了。
+  const PLAY_CONFIRM_SAMPLES = Math.floor(PLAY_CONFIRM_BUDGET_MS / PLAY_CONFIRM_INTERVAL_MS);
+  const confirmStarted = async item => {
+    let base = null;        // 第一次看到「目标曲 + 在放 + 位置可读」的采样
+    let sawTarget = false;  // 只用来给出更准确的失败原因，不参与判定
+    let sawPlaying = false;
+    for (let attempt = 0; attempt <= PLAY_CONFIRM_SAMPLES; attempt += 1) {
+      if (attempt > 0) await delay(PLAY_CONFIRM_INTERVAL_MS);
+      if (closed) return { started: false, why: 'closed' };
+      let snapshot = null;
+      try { snapshot = await capability('snapshot'); } catch { continue; }
+      if (!snapshot || snapshot.ok !== true) { base = null; continue; }
+      // 身份不对（还没切到目标曲、或者已经自动切到下一首）就不算数，继续等。
+      if (!sameSong(snapshot.current, item)) { base = null; continue; }
+      sawTarget = true;
+      if (snapshot.playing !== true) { base = null; continue; }
+      sawPlaying = true;
+      // 位置读不出来就不算证据：宁可判「没确认到」，也不拿 playing 单独当成功。
+      const at = typeof snapshot.position === 'number' && Number.isFinite(snapshot.position) ? snapshot.position : null;
+      if (at === null) { base = null; continue; }
+      const waited = attempt * PLAY_CONFIRM_INTERVAL_MS;
+      // 位置回退（换歌归零、用户拖动进度条）就重新取基准，绝不让一次回退也算成「推进」。
+      if (base === null || at < base.at) { base = { at, waited }; continue; }
+      if (at > base.at && waited - base.waited >= PLAY_CONFIRM_SPAN_MS) return { started: true };
+    }
+    return { started: false, why: sawTarget ? (sawPlaying ? 'position' : 'playing') : 'current' };
+  };
+
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
   // 交出去的是持久化描述本身（不猜来源、不带 File），能力层按 source 决定走哪个宿主入口。
   // 失败原因（本地文件没了、权限失效、账号已切换……）原样带回来给用户看，不吞成一句「失败」。
@@ -154,8 +239,14 @@
     if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
     const item = effect.item;
     const played = await capability('play', { source: item.source, id: item.id, hash: item.hash, name: item.name });
-    if (played.ok === true) return { kind: 'play', hash: item.hash };
-    return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
+    if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
+    // 宿主收下了调用，但记录与当前列表只能在看见它真的出声之后才提交：
+    // 等不到就是失败，调用方因此不会 commit，存档一个字节都不变（规格 16/18）。
+    const confirmation = await confirmStarted(item);
+    if (!confirmation.started) {
+      return { kind: 'failed', reason: 'not-started', error: '宿主没有真正开始播放：' + (NOT_STARTED[confirmation.why] || NOT_STARTED.position) };
+    }
+    return { kind: 'play', hash: item.hash };
   };
 
   // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。
@@ -163,6 +254,9 @@
   const playingIdentity = () => identityOf(view?.currentSong);
   let armedClear = null;
   let dragSource = null;
+  // 选取器的结果提示（已取消同步 / 已同步到某列表）：放在 paint() 里统一书写，
+  // 否则命令排队跑完后的重画会立刻把它盖掉。
+  let adoptNotice = '';
 
   const paint = () => {
     if (!view || view.ok !== true) return;
@@ -225,21 +319,35 @@
     }));
     // 保存失败与播放失败都必须让用户看见理由，而不是静默丢掉一次写入或一次点击。
     // 失败时条目照旧留在列表里（本层从不在失败路径删条目），用户可以从头再来。
+    // 提示优先级：失败 > 保存失败 > 选取器刚给出的结果 > 首次导入（一次性提示，不该把
+    // 「已取消同步 / 已同步到某列表」盖掉——用户刚做完一次选择，最想看到的就是它的结果）。
     const failed = view.effect && view.effect.kind === 'failed';
     hint.textContent = failed ? '播放失败：' + view.effect.error
       : view.save ? '保存失败：' + view.save
-        : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
-          : '';
+        : adoptProblem ? adoptProblem
+          : adoptNotice ? adoptNotice
+            : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
+              : '';
   };
 
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
   // 这里不能用「忙就丢掉这次点击」——用户点了列表名却毫无反应，等于把操作吞了。
   let queue = Promise.resolve();
+  // #17：拒绝也要说人话。会话层给的 reason 本来就是中文短句，这里只做兜底与归类，
+  // 免得把整个结果对象当成用户文案（#16 现场：output 里糊着一段 JSON，hint 一个字都没有）。
+  const STALE_ADOPT = '宿主队列已变化，已取消本次同步；请重新选择列表';
+  const readable = result => (result && result.kind === 'stale' ? STALE_ADOPT : String(result?.error ?? '未知原因'));
   const command = next => {
     const run = queue.then(async () => {
       try {
         const result = await next();
-        if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
+        if (result.ok !== true) {
+          box.dataset.view = JSON.stringify(result);
+          output.textContent = readable(result);
+          // 重画一次：拒绝之后界面不许停在旧画面上（列表与提示都要按当前 view 落地）。
+          if (view) paint();
+          return result;
+        }
         view = { ...result, effect: await perform(result.effect) };
         // 记录与「当前列表」都只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）
         // 都不改记录、也不改当前列表，这样“旧账号迟到的云盘结果”既不会写进新账号，
@@ -287,6 +395,211 @@
     try { return await worker({ action: 'alive', accountId: view.accountId }); } catch { return { ok: false }; }
   };
 
+  // ---- 宿主队列整体替换：选取器 ----------------------------------------------------------
+  // 用户已经决定：宿主把队列整份换掉时，弹选取器让用户挑一个列表，选定的那个被新队列整份覆盖；
+  // 不选就什么都不写。判定在会话层按条目身份与顺序做（不看调用次数），这里只负责问与不问。
+  let adoptOffer = null;   // 会话层给出的待办：{key, lease, count, tooMany, conflict}
+  let adoptPick = null;    // 用户选中的列表号；没选就是 null
+  let adoptSource = null;  // 跨来源同 hash 时用户选定的来源
+  let adoptBusy = false;
+  // 最近一次同步被拒的中文短句（#17）：有它就先显示它，且弹窗留在原地让用户按现状重选。
+  let adoptProblem = '';
+
+  const adoptCanConfirm = () => Boolean(adoptOffer) && !adoptBusy && adoptPick !== null
+    && !adoptOffer.tooMany && !(adoptOffer.conflict && !adoptSource);
+
+  // 选取器自己的键盘事件一律不往上冒：宿主 PlayerControl 在 document 上按冒泡阶段注册 keydown，
+  // 焦点在选取器里按空格/方向键绝不能变成播放、暂停或上一首。Esc 是明确的取消路径。
+  const adoptKeydown = event => {
+    event.stopPropagation();
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    const code = event.code || event.key;
+    if (code === 'Escape' || code === 'Esc') closeAdopt(true);
+  };
+  adoptBox.addEventListener('keydown', adoptKeydown);
+
+  // #17：焦点常常根本不在选取器里 —— 用户刚点完宿主的「播放全部」，焦点还留在宿主那一侧，
+  // 于是元素级监听收不到那次 Esc（#16 真机现场 escSeen:1）。所以再挂一层 document 级监听，
+  // 且必须挂在**捕获阶段**：宿主的 PlayerControl 是在 document 上按冒泡阶段注册的，
+  // 冒泡阶段同处 document 时只能靠注册先后取胜，捕获阶段则必然先跑。
+  // 只处理 Esc：别的键一概不拦，宿主的播放快捷键照常。
+  const documentKeydown = event => {
+    const code = event.code || event.key;
+    if (code !== 'Escape' && code !== 'Esc') return;
+    event.stopPropagation();
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    closeAdopt(true);
+  };
+  // 弹窗开着才挂，关掉就摘：不留常驻的全局键盘监听，宿主之后收到的 Esc 不再被插件吞掉。
+  let documentBound = false;
+  const bindDocumentKeys = on => {
+    if (on === documentBound) return;
+    documentBound = on;
+    if (on) document.addEventListener('keydown', documentKeydown, true);
+    else document.removeEventListener('keydown', documentKeydown, true);
+  };
+
+  function paintAdopt() {
+    const active = Boolean(adoptOffer);
+    const wasActive = adoptBox.hidden === false;
+    adoptBox.hidden = !active;
+    // #17：弹出来就把焦点抢过来（先取消 hidden 再聚焦，隐藏元素聚焦无效）。
+    // 元素级监听只覆盖「焦点已经在选取器里」，document 级监听才覆盖「焦点还在宿主那边」。
+    if (active && !wasActive && typeof adoptBox.focus === 'function') adoptBox.focus();
+    bindDocumentKeys(active);
+    adoptRows.replaceChildren(...(active && Array.isArray(view?.lists) ? view.lists.map(list => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'moekoe-panel__adopt-row';
+      // 列五个列表的**实际名称**与各自的歌曲数，用户才知道哪个会被覆盖。
+      row.textContent = list.name + ' (' + list.count + ')';
+      row.setAttribute('data-moekoe-adopt-row', String(list.index));
+      if (list.index === adoptPick) row.setAttribute('aria-pressed', 'true');
+      row.addEventListener('click', () => {
+        if (!adoptOffer || adoptBusy) return;
+        adoptPick = list.index;
+        // 用户已经重新选过了，上一句「被拒」就没必要再挂在提示行里。
+        adoptProblem = '';
+        paintAdopt();
+      });
+      return row;
+    }) : []));
+    if (active) {
+      // 超限只说明、不截断；跨来源同 hash 就必须让用户选一种来源，不静默合并。
+      let words;
+      if (adoptOffer.tooMany) words = '队列 ' + adoptOffer.count + ' 首超过上限 ' + adoptOffer.tooMany.limit + '，无法同步';
+      else if (adoptOffer.conflict) words = '队列里有同一 hash 的不同来源，请选择采用哪一种';
+      else words = '选一个列表，用这 ' + adoptOffer.count + ' 首整份覆盖它；其余列表不会变';
+      // #17：被拒之后先说清刚才发生了什么，再说现在该做什么。N 与五个数字都已经是重读过的现状。
+      adoptHint.textContent = adoptProblem ? adoptProblem + '　' + words : words;
+      if (adoptOffer.conflict) {
+        const choice = document.createElement('div');
+        choice.className = 'moekoe-panel__adopt-sources';
+        for (const source of adoptOffer.conflict.sources) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = source;
+          button.setAttribute('data-moekoe-adopt-source', source);
+          if (source === adoptSource) button.setAttribute('aria-pressed', 'true');
+          button.addEventListener('click', () => {
+            if (!adoptOffer || adoptBusy) return;
+            adoptSource = source;
+            paintAdopt();
+          });
+          choice.append(button);
+        }
+        adoptRows.append(choice);
+      }
+    } else {
+      adoptHint.textContent = '';
+      adoptPick = null;
+      adoptSource = null;
+    }
+    adoptConfirm.disabled = !adoptCanConfirm();
+    adoptCancel.disabled = !active || adoptBusy;
+    // 新状态一律用新字段：既有 data-* 的语义一个都不改。
+    box.dataset.adopt = JSON.stringify({
+      active,
+      key: active ? adoptOffer.key : null,
+      count: active ? adoptOffer.count : null,
+      tooMany: active ? adoptOffer.tooMany : null,
+      conflict: active ? adoptOffer.conflict : null,
+      pick: adoptPick,
+      source: adoptSource,
+      canConfirm: adoptCanConfirm(),
+      names: Array.isArray(view?.lists) ? view.lists.map(list => list.name) : [],
+      counts: Array.isArray(view?.lists) ? view.lists.map(list => list.count) : []
+    });
+  }
+
+  function openAdopt(offer) {
+    if (!offer) { adoptOffer = null; paintAdopt(); return; }
+    const same = adoptOffer && adoptOffer.key === offer.key;
+    adoptOffer = offer;
+    if (!same) { adoptPick = null; adoptSource = null; }
+    paintAdopt();
+  }
+
+  // 取消 = 什么都不写：先记下「这次替换已经问过了」（同一次替换不再反复弹），再收起选取器。
+  function closeAdopt(dismiss) {
+    if (!adoptOffer) return;
+    const offer = adoptOffer;
+    adoptOffer = null;
+    adoptPick = null;
+    adoptSource = null;
+    adoptProblem = '';
+    adoptNotice = '已取消同步';
+    paintAdopt();
+    // 立刻在面板上给出结果：提示由 paint() 统一书写，收起之后紧接着的命令排队不该让
+    // 「已取消同步」迟到一拍才出现（用户按了 Esc，就该当场看到反馈）。
+    if (view) paint();
+    if (dismiss) void command(async () => {
+      const result = await ui.dismissQueue(offer.key);
+      adoptNotice = result.ok === true ? '已取消同步' : '取消失败：' + String(result.error ?? '未知原因');
+      return result;
+    });
+  }
+
+  const confirmAdopt = () => {
+    if (!adoptCanConfirm()) return;
+    const offer = adoptOffer;
+    const index = adoptPick;
+    const options = offer.conflict && adoptSource ? { sources: { [offer.conflict.hash]: adoptSource } } : {};
+    adoptBusy = true;
+    paintAdopt();
+    void command(async () => {
+      const result = await ui.adoptQueue(index, offer.lease, offer.key, options);
+      adoptBusy = false;
+      if (result.ok === true && result.outcome && (result.outcome.status === 'adopted' || result.outcome.status === 'empty')) {
+        const picked = Array.isArray(result.lists) ? result.lists.find(list => list.index === index) : null;
+        adoptNotice = '已同步到「' + String(picked ? picked.name : '列表 ' + (index + 1)) + '」';
+        adoptProblem = '';
+        adoptOffer = null;
+        adoptPick = null;
+        adoptSource = null;
+      } else if (result.ok !== true) {
+        // #17：这次同步被拒（队列在弹窗与确认之间变了、或账号切了）。保护逻辑照旧拒绝，
+        // 但要①说清一句话，②按现状重读一次（五个列表数字与「用这 N 首」的 N 都可能是旧的），
+        // ③弹窗留在原地，让用户按新数字重新选。
+        adoptProblem = readable(result);
+        adoptNotice = adoptProblem;
+        const seen = await ui.queueOffer();
+        if (seen.ok === true) {
+          view = seen;
+          openAdopt(seen.offer);
+        }
+        if (view) paint();
+      }
+      paintAdopt();
+      return result;
+    });
+  };
+  adoptConfirm.addEventListener('click', confirmAdopt);
+  adoptCancel.addEventListener('click', () => closeAdopt(true));
+
+  // 观察 DOM 变化时顺手看一眼宿主队列有没有被整份换掉（原生「播放全部」就是这种）。
+  // 同一时刻只允许一次观测在飞：既避免并发下把同一份队列问两遍，也避免观测自己触发的
+  // 重画又把观测叫起来。已经有待办在问用户时直接返回——同一次替换不重复弹。
+  let queueTickBusy = false;
+  const queueTick = async () => {
+    if (queueTickBusy || closed || !ui || !view || view.ok !== true) return;
+    if (adoptOffer) return; // 已经在问用户了，不再重复问
+    queueTickBusy = true;
+    try {
+      const seen = await ui.queueOffer();
+      if (closed || seen.ok !== true) return;
+      if (seen.offer) {
+        // 新的一次整体替换：上一轮留下的「被拒」说明不该跟着弹出来。
+        adoptProblem = '';
+        openAdopt(seen.offer);
+      }
+    } catch {
+      // 观测失败不打扰用户：下一次 DOM 变化还会再试。
+    } finally {
+      queueTickBusy = false;
+    }
+  };
+
   // ---- 在线右键菜单：文档里出现宿主的 .context-menu 时，往里加一项「添加到播放列表」----
   // 载荷（hash/name）只在 MAIN 读得到，本层经能力层的 context 动作取回；列表名来自本层自己的会话，
   // 所以 MAIN 拿不到列表名，也替面板写不了列表。租约在注入那一刻抓，点击时过期就拒绝（规格 9）。
@@ -329,7 +642,11 @@
 
   // 没有 MutationObserver 的环境（Node 里的假 DOM）照样能跑面板，只是没有在线菜单这一项。
   const observer = typeof MutationObserver === 'function'
-    ? new MutationObserver(() => { void menuTick().catch(() => {}); })
+    ? new MutationObserver(() => {
+      void menuTick().catch(() => {});
+      // 原生「播放全部」换掉队列时宿主会重画自己的列表，观察一次就够问一次。
+      void queueTick().catch(() => {});
+    })
     : { observe() {}, disconnect() {} };
 
   // 未登录就启用插件时，列表功能不启用：不建列表、不显示面板、不接管任何播放入口。
@@ -363,7 +680,10 @@
     const answer = await probe();
     mount();
     paint();
+    paintAdopt();
     observer.observe(document.body, { childList: true, subtree: true });
+    // 刚接管时先看一眼：宿主可能在本层起来之前就已经把队列换掉了。
+    void queueTick().catch(() => {});
     box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance: answer?.instance ?? null, lists: opened.lists, imported: opened.imported });
   };
 
@@ -372,6 +692,7 @@
   window.addEventListener('pagehide', async () => {
     closed = true;
     if (timer) clearTimeout(timer);
+    bindDocumentKeys(false);
     window.removeEventListener('message', receive);
     observer.disconnect();
     menu?.hide();

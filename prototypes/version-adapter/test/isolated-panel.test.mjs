@@ -13,12 +13,19 @@ const WORKER = pathToFileURL(path.join(here, '..', 'mv3-writable', 'worker.js'))
 const PANEL = await readFile(new URL('../mv3-writable/isolated.js', import.meta.url), 'utf8');
 
 // 最小 DOM：只提供面板真正用到的节点能力，点击回调就是用户点击。
+// 选取器要用 setAttribute 标出「选中了哪一个」，所以这里补上属性字典与 hidden/disabled 两个布尔量。
 function node(tag) {
   const made = {
     tagName: tag, dataset: {}, textContent: '', value: '', children: [], removed: false,
+    attributes: {}, hidden: false, disabled: false, type: '',
     append(...kids) { made.children.push(...kids); },
     replaceChildren(...kids) { made.children = kids; },
     addEventListener(name, fn) { made['on' + name] = fn; },
+    // #17：选取器要自己抢焦点才有键盘。假 DOM 也照实记下 focus()，否则「挂载时 focus()」测不出来。
+    focus() { made.focused = true; if (made.ownerDocument) made.ownerDocument.activeElement = made; },
+    setAttribute(name, value) { made.attributes[name] = String(value); },
+    getAttribute(name) { return name in made.attributes ? made.attributes[name] : null; },
+    removeAttribute(name) { delete made.attributes[name]; },
     click() { return made.onclick?.({}); },
     remove() { made.removed = true; }
   };
@@ -28,7 +35,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, holdSave = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
@@ -40,6 +47,14 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const messages = [];
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
+  // 宿主报告的 playing 与播放位置（audio.currentTime，秒）。能力层只从宿主持久化的位置读这一处
+  // （见 capability-bridge.txt 的 position()），夹具每被采样一次就前进 0.3s，相当于 timeupdate 在走。
+  // stallPlay：宿主把 current 设成目标歌、playing 也报 true，但一点声音都没有、位置不动 ——
+  // 这正是 #18 要拦下的形状（currentSong 是乐观写的，playing 也可能已经是 true）。
+  let playingNow = Boolean(now);
+  let spot = 0;
+  let stalled = false;
+  const sample = () => { if (now && playingNow && !stalled) spot += 0.3; return spot; };
   globalThis.chrome = {
     runtime: {
       id,
@@ -60,6 +75,18 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   };
   await import(`${WORKER}?v=${Math.random()}`);
 
+  // 真实页面里的桥是异步的（postMessage 往返 MAIN），夹具里则是同步应答；
+  // 而 #15 的「确认真的开播了」必须真的等一段时间。所以给一个可推进的假时钟：
+  // flush() 每轮把已经排队的**短**延时回调跑掉，被测代码因此能在测试里走完整个确认窗口。
+  // 桥自己的 5s 超时（正好 5000ms）不许被推进：推进它等于伪造一次「桥没回应」，
+  // 会把在途请求 reject 掉，测出来的就是假失败。
+  const timers = new Map();
+  let timerId = 0;
+  const BRIDGE_TIMEOUT_MS = 5000;
+  const runTimers = () => {
+    const due = [...timers.entries()].filter(([, item]) => item.ms < BRIDGE_TIMEOUT_MS);
+    for (const [id, item] of due) { timers.delete(id); item.fn(); }
+  };
   const requests = [];
   const panelListeners = {};
   const box = node('aside');
@@ -68,21 +95,39 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     removeEventListener: name => { delete panelListeners[name]; },
     postMessage: (message, origin) => requests.push({ message, origin })
   };
+  // 真页面的 document 会派发 keydown（宿主 PlayerControl 就是在 document 上、冒泡阶段注册的），
+  // 假 document 也必须有自己的监听表和 activeElement，否则「Esc 挂在 document 上」这条要么
+  // 无论有没有实现都测不出来，要么只能靠真机（#17）。
   const document = {
+    activeElement: null,
+    listeners: [],
     querySelector: () => null,
-    createElement: tag => (tag === 'aside' ? box : node(tag)),
-    body: { append() {} }
+    createElement: tag => { const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
+    body: { append() {} },
+    addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
+    removeEventListener(name, fn, capture) {
+      const at = document.listeners.findIndex(item => item.name === name && item.fn === fn && item.capture === (capture === true));
+      if (at >= 0) document.listeners.splice(at, 1);
+    }
   };
+  // 真实页面里宿主重画列表会触发 MutationObserver；这里把它记下来，测试可主动触发一次观察。
+  let observed = null;
+  class MutationObserver { constructor(fn) { observed = fn; } observe() {} disconnect() {} }
   vm.runInNewContext(PANEL, {
-    window, document, location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
+    window, document, MutationObserver,
+    location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
-    setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
+    setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
+    clearTimeout: id => { timers.delete(id); }, __moekoeLists: { createLists }
   });
 
   // MAIN 能力层只回答 snapshot/play/pause，并把真实播放记录下来。
   // `current` 与真实能力层一样是 describeSong 出的来源描述（source/id/hash/name），不是宿主原对象；
   // 来源判定直接用被测代码本身，桩里不另写一份，否则本地/云盘的来源就测不出来了。
   const described = song => !song ? null : song.source ? { ...song } : describeSong(song);
+  // 能力层的 snapshot 里，队列是 describeSong 出来的来源描述（真 capability-main.js 就是这么发的）；
+  // 直接把宿主原对象回给隔离层会让 isLocal/isCloud 丢失，云端条目会被当成在线（本票要测跨来源冲突）。
+  const describedQueue = () => songs.map(song => described(song));
   const answer = () => {
     while (requests.length) {
       const { message } = requests.shift();
@@ -90,21 +135,43 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
         // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
         ? (host?.signedOut
           ? { ok: false, kind: 'signed-out', error: '未登录' }
-          : { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: Boolean(now) })
+          : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: playingNow, position: sample() })
         : message.action === 'play'
+          // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
+          // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
+          // 而调用方已经在调用返回的那一刻把它当成播放成功并写记录。
           ? (failPlay
             ? { ok: false, ...failPlay }
-            : (plays.push({ ...message.payload }), now = { ...message.payload }, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: described(now), playing: true }))
+            : playAcceptedOnly
+              ? (plays.push({ ...message.payload }), { ok: true, playing: true })
+              // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
+              : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
           : message.action === 'pause'
-            ? (pauses.push(true), now = null, { ok: true, accountId: host?.accountId ?? '900000001', queue: songs.map(song => ({ ...song })), current: null, playing: false })
+            ? (pauses.push(true), now = null, playingNow = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
             : { ok: false, error: 'unsupported action' };
       panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
     }
   };
-  const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
+  // 一轮 = 回答在途请求 → 让微任务跑到底 → 推进已经排队的延时回调。
+  // 轮数要够走完一次完整的播放确认窗口（30 次快照），否则「确认成功」的用例会停在半路。
+  const flush = async () => {
+    for (let i = 0; i < 80; i += 1) {
+      answer();
+      await new Promise(resolve => setImmediate(resolve));
+      runTimers();
+    }
+    answer();
+  };
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // 假 document 的监听表与 activeElement：document 级键盘行为（#17）只在这里看得见。
+    dom: document,
+    // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
+    songs,
+    // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
+    // 这里由测试显式点一次，避免依赖 jsdom 之外的定时器。
+    async tick() { if (observed) observed([]); await flush(); },
     // 结算最早一次被扣住的写入；返回它的消息，方便测试断言「扣住的是哪一次」。
     release: (result = { ok: true }) => { const item = held.shift(); if (!item) return null; item.finish(result); return item.message; }
   };
@@ -431,6 +498,123 @@ test('a cloud entry that cannot be resolved after login expiry keeps its place a
   });
 });
 
+// #15 缺陷 1：宿主「答应了」不等于「开播了」。
+// 能力层 play 返回 ok:true，但宿主的当前曲一直没换（断网时 kLoad 失败、宿主自己在重试，
+// 调用却先返回）——这条必须报失败，不能写记录、不能提交当前列表，也不能靠暂停掩盖。
+test('a play the host accepted but never started is reported as a failure, not a success', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    playAcceptedOnly: true
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  const before = {
+    items: JSON.stringify(doc().lists[1].items),
+    records: JSON.stringify(doc().records),
+    current: doc().current,
+    stored: JSON.stringify(ui.doc())
+  };
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 播放调用确实发出并被宿主接受了——失败不是因为插件没去播。
+  assert.equal(ui.plays.length, 1, '这一首要真的被交给宿主一次');
+  assert.equal(painted.effect.kind, 'failed', '宿主没真的开播就不许报成功');
+  assert.equal(painted.effect.reason, 'not-started', '失败种类要说明是「没开播」，不是宿主抛错');
+  assert.equal(typeof painted.effect.error, 'string');
+  assert.match(painted.effect.error, /\p{Script=Han}/u, '原因要是给人看的中文，不许是空串');
+  assert.equal(named(ui.box, '播放失败：' + painted.effect.error).length > 0, true, '面板要显示原因（验收 8）');
+  assert.equal(JSON.stringify(doc().lists[1].items), before.items, '失败不得删条目、不得改顺序');
+  assert.equal(JSON.stringify(doc().records), before.records, '失败不得写播放记录');
+  assert.equal(JSON.stringify(ui.doc()), before.stored, '整个存档逐字节不变');
+  assert.equal(doc().current, before.current, '失败的播放不提交当前列表变更');
+  assert.equal(painted.current, before.current, '界面上也不能显示成已经切过去了');
+  assert.deepEqual(ui.pauses, [], '不许靠暂停掩盖没开播');
+  assert.equal(view(ui.box).playing, true, '原来在放的歌不许被这次失败打断');
+});
+
+// ---- 本票（#18）：只看 current 不够，必须有正向的「在出声」证据 ----
+// 宿主的 `currentSong` 是**乐观**写的：`addSongToQueue` 在取到音频 URL 之前就把它改成目标歌
+// （源码核对见 docs/validation/ticket-7i-play-confirmation.md）。所以「当前曲 == 目标」和
+// 「playing == true」可以同时成立，而一点声音都没有 —— 这就是 7g §C 第 11 项的现场：
+// 半断网时 records[0] 被写、error 是 null、面板一片安静。判据因此必须是播放位置在两次采样之间
+// 严格递增；位置不动一律判失败。
+test('a host that flips the current song but never moves the playback position is a failure', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  // 这一条已经有播放记录：没播成的那首绝不许把它换掉。
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    // 宿主把 current 设成目标歌、playing 也报 true，但播放位置一动不动。
+    stallPlay: true
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  const before = {
+    items: JSON.stringify(doc().lists[1].items),
+    records: JSON.stringify(doc().records),
+    current: doc().current,
+    stored: JSON.stringify(ui.doc()),
+    hostQueue: JSON.stringify(ui.songs)
+  };
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 播放调用确实发出并被宿主接受了——失败不是因为插件没去播，而是宿主没出声。
+  assert.equal(ui.plays.length, 1, '这一首要真的被交给宿主一次');
+  assert.equal(painted.effect.kind, 'failed', '位置没动就是没出声，不许报成功');
+  assert.equal(painted.effect.reason, 'not-started');
+  assert.equal(painted.effect.error, '宿主没有真正开始播放：播放位置没有推进', '要说清楚是哪一步没成');
+  assert.equal(named(ui.box, '宿主没有真正开始播放：播放位置没有推进').length > 0, true, '面板必须把这句中文显示出来');
+  assert.equal(painted.hint, '播放失败：宿主没有真正开始播放：播放位置没有推进');
+  assert.equal(JSON.stringify(ui.doc()), before.stored, '整个存档逐字节不变');
+  assert.equal(JSON.stringify(doc().lists[1].items), before.items, '条目逐字节不变');
+  assert.equal(JSON.stringify(doc().records), before.records, '记录逐字节不变');
+  assert.equal(doc().current, before.current, '失败的播放不提交当前列表变更');
+  assert.equal(painted.current, before.current, '界面上也不能显示成已经切过去了');
+  assert.equal(JSON.stringify(ui.songs), before.hostQueue, '宿主队列也不许被这次失败改动');
+  assert.deepEqual(ui.pauses, [], '不许靠暂停掩盖没开播');
+  assert.equal(view(ui.box).playing, true, '原来在放的歌不许被这次失败打断');
+});
+
+test('a host whose playback position really advances is confirmed and the record is committed', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  account.records[1] = online('B', 'B');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  const [listTwo] = named(ui.box, '列表 2', 'button');
+  await listTwo.click(); await ui.flush();
+  const doc = () => ui.doc().accounts['900000001'];
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  // 位置真的在推进 = 真的在出声：必须判成功，而且记录与当前列表都要落。
+  assert.deepEqual(painted.effect, { kind: 'play', hash: 'B' }, '真的出声了才判成功');
+  assert.equal(painted.hint, '', '成功不显示失败提示');
+  assert.equal(painted.current, 1, '点歌把该列表设为当前列表');
+  assert.deepEqual(doc().records[1], online('B', 'B'), '确认出声之后才写记录');
+  assert.equal(doc().current, 1, '当前列表提交到列表 2');
+  assert.deepEqual(ui.plays, [{ source: 'online', id: 'B', hash: 'B', name: 'B' }], '这一首真的被交给宿主一次');
+  assert.deepEqual(ui.pauses, []);
+});
+
 // ---- 本票（#6）：账号代次与失败归属 ----
 
 test('a save failure of the old account is not reported on the new account', async () => {
@@ -613,4 +797,283 @@ test('a second injection that arrives while the first is still waiting for sign-
   assert.equal(page.messageListeners.length, 1, '等待登录期间也不许叠第二份监听');
   assert.equal(page.observers, 1, '观察器只能由那一份注入创建一次');
   assert.equal(page.observing, 0, '还没挂载就不该开始观察');
+});
+
+// ---- 本票（#14）：宿主队列整体替换 → 选取器 → 用户确认后整份覆盖所选列表 ----
+// 选取器是 aside 的最后一个孩子（既有子节点顺序一个都没动），状态放在 dataset.adopt 这个新字段里。
+const adoptBox = box => box.children[box.children.length - 1];
+const adoptState = box => { try { return JSON.parse(box.dataset.adopt); } catch { return null; } };
+const tagged = (root, attr) => all(root).filter(item => typeof item.getAttribute === 'function' && item.getAttribute(attr) !== null);
+const adoptRows = box => tagged(box, 'data-moekoe-adopt-row');
+const adoptSources = box => tagged(box, 'data-moekoe-adopt-source');
+const adoptConfirmButton = box => named(box, '同步到这个列表', 'button')[0];
+
+// 五个列表各有点东西，当前列表 2、浏览列表 4：覆盖时这两处都不许动。
+const adoptSeed = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'));
+  account.lists[1].items.push(online('C'));
+  account.lists[2].items.push(online('D'), online('E'), online('F'));
+  account.lists[3].items.push(online('G'));
+  account.lists[4].items.push(online('H'), online('I'));
+  account.records[2] = online('E');
+  account.current = 1;
+  account.browsing = 3;
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+
+test('a native play-all opens the picker, names all five lists and writes nothing before the user confirms', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 宿主原生「播放全部」：整份队列被换掉（不是单曲插入，也不是插件自己发起的 play/append）。
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  const offered = adoptState(ui.box);
+  assert.equal(offered.active, true, '宿主把队列整份换掉时要弹选取器');
+  assert.equal(offered.count, 3);
+  assert.deepEqual(offered.names, ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5'], '要列五个列表的实际名称');
+  assert.deepEqual(offered.counts, [2, 1, 3, 1, 2], '每个列表后面要带自己当前的歌曲数');
+  assert.equal(offered.pick, null, '还没选就不该有选中项');
+  assert.equal(offered.canConfirm, false, '没选列表就不许确认');
+  assert.equal(adoptBox(ui.box).hidden, false, '选取器要真的显示出来');
+  assert.equal(JSON.stringify(ui.doc()), before, '弹出选取器本身不是写操作：五个列表与记录逐字节不变');
+  assert.deepEqual(ui.plays, [], '同步是数据操作，不许顺手开播');
+});
+
+test('only the list the user picked is overwritten, and both cursors stay exactly where they were', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  const rows = adoptRows(ui.box);
+  assert.deepEqual(rows.map(row => row.textContent), ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (1)', '列表 5 (2)'], '选择器列的是实际名称与各自歌曲数');
+  await rows[2].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).pick, 2);
+  assert.equal(adoptState(ui.box).canConfirm, true, '选了列表之后才允许确认');
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const doc = ui.doc().accounts['900000001'];
+  assert.deepEqual(doc.lists[2].items.map(item => item.id), ['X', 'Y', 'Z'], '被选中的列表由新队列整份覆盖');
+  assert.deepEqual(doc.lists.map(list => list.items.length), [2, 1, 3, 1, 2], '其余四个列表一个元素都不许动');
+  assert.deepEqual(doc.lists[0].items.map(item => item.id), ['A', 'B']);
+  assert.deepEqual(doc.lists[4].items.map(item => item.id), ['H', 'I']);
+  assert.equal(doc.records[2], null, '原记录曲不在新队列里、前后也没有幸存者时记录必须清空，不许指向索引相同但歌不同的那首');
+  assert.equal(doc.current, 1, '选中列表不因为这次选择变成当前列表');
+  assert.equal(doc.browsing, 3, '浏览列表也不许改');
+  assert.deepEqual(ui.plays, [], '同步不得开播');
+  assert.deepEqual(ui.pauses, [], '同步不得暂停');
+  assert.equal(named(ui.box, '已同步到「列表 3」').length > 0, true, '结果要写回面板');
+  assert.equal(adoptState(ui.box).active, false, '确认之后选取器收起');
+});
+
+test('cancelling writes nothing, never repeats itself, and a genuinely new replacement asks again', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  // Esc 是明确的取消路径，而且选取器里的按键绝不能冒泡给宿主播放器（PlayerControl 在 document 上注册）。
+  let stopped = false;
+  let prevented = false;
+  adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } });
+  await ui.flush();
+  assert.equal(stopped, true, '选取器里的键盘事件不许冒泡到宿主');
+  assert.equal(prevented, true, '取消键不许触发宿主默认行为');
+  assert.equal(adoptState(ui.box).active, false, 'Esc 要收起选取器');
+  assert.equal(JSON.stringify(ui.doc()), before, '取消不许写任何列表、任何记录');
+  assert.equal(named(ui.box, '已取消同步').length > 0, true, '取消要在面板上留一句「已取消同步」');
+  // 同一次替换不许再问第二遍。
+  await ui.tick(); await ui.tick();
+  assert.equal(adoptState(ui.box).active, false, '取消过的同一次替换不许反复弹');
+  assert.equal(JSON.stringify(ui.doc()), before);
+  // 但换了一份真正不同的队列，还是要问。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' }, { hash: 'O', name: 'O' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true, '新的一次整体替换要重新问');
+  assert.equal(adoptState(ui.box).count, 3);
+});
+
+// #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
+// 原因是键盘监听只挂在选取器自身上，而焦点从没进过选取器 —— 用户点完宿主的「播放全部」，
+// 焦点还留在宿主那一侧。元素级监听仍要保留（选取器自己的按键不许冒给宿主），但它单独存在时形同虚设。
+test('Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 宿主 PlayerControl 在 document 上、冒泡阶段注册 keydown：照原样摆一个，看它会不会收到 Esc。
+  const hostKeys = [];
+  const hostBubble = event => hostKeys.push(String(event.code || event.key || ''));
+  const press = code => {
+    const seen = { stopped: false, prevented: false };
+    const event = { code, key: code, stopPropagation() { seen.stopped = true; }, preventDefault() { seen.prevented = true; } };
+    // 捕获阶段先跑（document 捕获 → 目标 → 冒泡），这正是真浏览器里两种监听的先后。
+    for (const entry of ui.dom.listeners.filter(item => item.name === 'keydown' && item.capture)) entry.fn(event);
+    if (!seen.stopped) hostBubble(event);
+    return seen;
+  };
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  const box = adoptBox(ui.box);
+  assert.equal(adoptState(ui.box).active, true, '先要弹出选取器');
+  assert.equal(box.tabIndex, -1, '选取器要能被聚焦（div 默认拿不到键盘）');
+  assert.equal(box.focused, true, '弹出来的时候要自己 focus()，否则焦点还在宿主那边');
+  assert.equal(ui.dom.activeElement, box, '焦点必须真的落在选取器上');
+  const bound = ui.dom.listeners.filter(entry => entry.name === 'keydown');
+  assert.equal(bound.length, 1, '弹窗开着时 document 上只该有我们这一个 keydown 监听');
+  assert.equal(bound[0].capture, true, '要挂在捕获阶段：宿主的监听在冒泡阶段，冒泡会输给它');
+  // 别的键不许被吞：宿主的播放快捷键还得照常可用。
+  const other = press('KeyX');
+  assert.equal(other.stopped, false, '不是 Esc 的键不许拦');
+  assert.deepEqual(hostKeys, ['KeyX'], '别的键要原样交给宿主');
+  // 焦点在别处时按的 Esc —— 就是 #16 现场按的那个键。
+  const esc = press('Escape');
+  await ui.flush();
+  assert.equal(esc.stopped, true, 'Esc 要 stopPropagation，否则宿主的 PlayerControl 也会拿到');
+  assert.equal(esc.prevented, true, 'Esc 要 preventDefault');
+  assert.deepEqual(hostKeys, ['KeyX'], 'Esc 不许再传到宿主那里');
+  assert.equal(adoptState(ui.box).active, false, 'Esc 必须等同点「取消」');
+  assert.equal(JSON.stringify(ui.doc()), before, 'Esc 取消不许写任何列表、任何记录');
+  assert.equal(named(ui.box, '已取消同步').length > 0, true, '取消要在面板上留一句「已取消同步」');
+  // 关闭时摘掉监听：此后 Esc 回到宿主手里，不再被插件吞掉。
+  assert.deepEqual(ui.dom.listeners.filter(entry => entry.name === 'keydown'), [], '弹窗关掉后要把 document 监听摘掉');
+  const after = press('Escape');
+  assert.equal(after.stopped, false, '关掉之后 Esc 归宿主');
+  assert.deepEqual(hostKeys, ['KeyX', 'Escape'], '关掉之后宿主要能收到 Esc');
+  assert.equal(adoptState(ui.box).active, false);
+});
+
+test('a queue that only gained one song never opens the picker and never writes', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.push({ hash: 'C', name: 'C' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, false, '单曲插入不是整体替换，不该弹选取器');
+  assert.equal(JSON.stringify(ui.doc()), before, '单曲插入不许写任何列表');
+});
+
+test('a play the plugin itself started never looks like a replacement', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 种子里浏览的是列表 4，先浏览列表 1 才能点到 A（点列表名只换浏览，不改当前列表）。
+  await named(listRows(ui.box)[0], '列表 1', 'button')[0].click(); await ui.flush();
+  await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, false, '插件自己发起的播放不许被误判成宿主替换队列');
+  assert.equal(ui.plays.length, 1);
+  // 只有当前列表的记录变了（宿主真的开播），条目一首都没多。
+  assert.equal(ui.doc().accounts['900000001'].records[0].id, 'A');
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['A', 'B']);
+  assert.notEqual(JSON.stringify(ui.doc()), before, '记录确实更新了');
+});
+
+test('a queue over the limit is explained and the confirm button stays disabled', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }] } });
+  const before = JSON.stringify(ui.doc());
+  const many = Array.from({ length: 501 }, (unused, at) => ({ hash: 'H' + at, name: 'H' + at }));
+  ui.songs.splice(0, ui.songs.length, ...many);
+  await ui.tick();
+  const offered = adoptState(ui.box);
+  assert.deepEqual(offered.tooMany, { count: 501, limit: 500 }, '超限要按整份算，不许截断成 500');
+  assert.equal(offered.count, 501);
+  assert.equal(named(ui.box, '无法同步').length > 0, true, '要说明超过上限无法同步');
+  assert.equal(adoptConfirmButton(ui.box).disabled, true, '超限时确认按钮必须禁用');
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).canConfirm, false, '就算选了列表也不许确认');
+  assert.equal(adoptConfirmButton(ui.box).disabled, true);
+  assert.equal(JSON.stringify(ui.doc()), before, '超限时一个字段都不许写');
+});
+
+test('a cross-source hash inside the new queue needs an explicit source choice before anything is written', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'dup', name: '在线那首' }, { hash: 'dup', fileid: 7, isCloud: true, name: '云盘那首' });
+  await ui.tick();
+  const offered = adoptState(ui.box);
+  assert.deepEqual(offered.conflict, { hash: 'dup', sources: ['online', 'cloud'] }, '同 hash 跨来源要显式选，不许静默合并');
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).canConfirm, false, '还没选来源就不许确认');
+  assert.deepEqual(adoptSources(ui.box).map(button => button.getAttribute('data-moekoe-adopt-source')), ['online', 'cloud']);
+  await adoptSources(ui.box)[1].click(); await ui.flush();
+  assert.equal(adoptState(ui.box).canConfirm, true, '选定来源之后才允许确认');
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.deepEqual(
+    ui.doc().accounts['900000001'].lists[0].items,
+    [{ source: 'cloud', id: 'dup', hash: 'dup', name: '云盘那首' }],
+    '只采用用户选定的那一个来源'
+  );
+  assert.notEqual(JSON.stringify(ui.doc()), before, '确认之后确实落地');
+});
+
+test('a replacement confirmed after the account switched is refused and the picker closes itself', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }], accountId: '900000001' } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  const oldBefore = JSON.stringify(ui.doc().accounts['900000001']);
+  // 弹窗到确认之间切了账号：旧租约必须被拒，旧账号的列表一个字段都不许动。
+  ui.host.accountId = '900000002';
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001']), oldBefore, '切账号后的确认不许写进旧账号');
+  assert.deepEqual(ui.doc().accounts['900000002'].lists.map(list => list.items.length), [0, 0, 0, 0, 0], '更不许写进新账号');
+  assert.equal(named(ui.box, '账号已切换').length > 0, true, '失败原因要显示出来');
+});
+
+// #17 的现场之二（#16 B 节）：用户在选取器里点确认时，宿主队列又换了一次（面板还没观察到），
+// 会话层按 key 复查后拒绝。拒绝本身是对的（保护逻辑一个字都不许改），错的是**说给人听的话**：
+// 当时面板把整个结果对象当文案糊在 output 里、hint 一个字没有，弹窗也停在旧数字上。
+test('a refused adoption is explained in Chinese, refreshes the five counts and the N, and keeps the picker open', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  assert.equal(adoptState(ui.box).count, 3);
+  assert.deepEqual(adoptState(ui.box).counts, [2, 1, 3, 1, 2]);
+  assert.deepEqual(
+    adoptRows(ui.box).map(row => row.textContent),
+    ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (1)', '列表 5 (2)'],
+    '弹窗里先画的是打开那一刻的数字'
+  );
+  // 弹窗开着的时候，面板上先排着的一次「移除」落地了：正在浏览的列表 4 从 1 首变 0 首。
+  // 弹窗里那五个数字是打开那一刻画的，此刻已经过期（真机同形：保存慢一拍，或另一个入口写过）。
+  await named(ui.box, '移除', 'button')[0].click(); await ui.flush();
+  assert.equal(ui.doc().accounts['900000001'].lists[3].items.length, 0, '这次移除确实落地了');
+  assert.deepEqual(adoptState(ui.box).counts, [2, 1, 3, 1, 2], '弹窗里还挂着过期的旧数字');
+  // 还没确认，宿主把队列又整份换了一次，而且这次变化面板**还没观察到**：确认必然被按 key 拒绝。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' });
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const refused = view(ui.box);
+  assert.equal(refused.ok, false, '这次确认必须被拒');
+  assert.equal(refused.kind, 'stale', '拒绝要带可判定的类别，面板才知道怎么解释');
+  assert.equal(refused.error, '队列已变化：拒绝同步', '原始原因照旧留在结果里供调试');
+  // 用户看到的必须是中文短句：不许是 JSON，也不许把内部措辞「拒绝同步」直接甩出来。
+  const hintText = String(ui.box.children[1].textContent);
+  const outputText = String(ui.box.children[7].textContent);
+  assert.equal(hintText.includes('宿主队列已变化，已取消本次同步；请重新选择列表'), true, '__hint 要写清一句话');
+  for (const text of [hintText, outputText]) {
+    assert.equal(text.includes('{'), false, '用户文案里不许出现 JSON');
+    assert.equal(text.includes('拒绝同步'), false, '用户文案里不许出现内部措辞');
+  }
+  // 弹窗留在原地，并且五个数字与「用这 N 首」的 N 都换成现状。
+  const offered = adoptState(ui.box);
+  assert.equal(offered.active, true, '拒绝之后弹窗要留着，让用户重新选');
+  assert.equal(offered.count, 2, 'N 要重读成当前队列的 2 首');
+  assert.deepEqual(offered.counts, [2, 1, 3, 0, 2], '五个列表的数字要按现状重读（列表 4 已经是 0 首）');
+  assert.deepEqual(
+    adoptRows(ui.box).map(row => row.textContent),
+    ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (0)', '列表 5 (2)'],
+    '弹窗里那五个数字要重画'
+  );
+  assert.equal(String(adoptBox(ui.box).children[1].textContent).includes('用这 2 首'), true, '「用这 N 首」的 N 也要跟着换');
+  assert.equal(offered.pick, null, '重新选：旧的列表选择不许留着');
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001'].lists.map(list => list.items.length)), JSON.stringify([2, 1, 3, 0, 2]), '被拒的确认一个字段都不许写');
+  // 拒绝不是死路：按重读后的现状选一次，就能落地。
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['M', 'N'], '重选之后按当前队列整份覆盖');
+  assert.equal(named(ui.box, '已同步到「列表 1」').length > 0, true);
+  assert.equal(adoptState(ui.box).active, false, '成功之后弹窗收起');
+  assert.notEqual(JSON.stringify(ui.doc()), before);
 });

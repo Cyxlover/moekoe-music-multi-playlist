@@ -435,6 +435,81 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.deepEqual(layout.collapse.hiddenSiblings, [], '收起后还有别的东西露在外面：' + layoutDump);
       assert.equal(layout.collapse.restored, 'false', '点把手没有展开回来：' + layoutDump);
       assert.ok(Math.abs(layout.collapse.expandedRectHeight - layout.rect.height) <= 1, '展开后的高度和收起前不一致：' + layoutDump);
+      // ---- 选取器浮层（#14）：宿主「播放全部」整份换队列之后才出现，确认之前一个列表都不写 ----
+      const adopt = file.adopt;
+      const adoptDump = JSON.stringify(adopt);
+      assert.ok(adopt, '选取器观测缺失：' + dump);
+      // 换队列用的是固定 1.7.2 dist 里 PlayerControl.exposed 的真实入口，不是合成钩子。
+      assert.equal(adopt.swap.ok, true, '宿主播放全部入口失败：' + adoptDump);
+      assert.ok(adopt.swap.before.length > 0, adoptDump);
+      assert.notDeepEqual(adopt.swap.after, adopt.swap.before, '队列没有被整份换掉，后面的观测就不作数：' + adoptDump);
+      // 要求 2a：整体替换要问；要求 1：出现这一刻还什么都没写。
+      assert.ok(adopt.offer, '整份替换没有弹出选取器：' + JSON.stringify({ waitError: adopt.waitError, adoptDump }));
+      assert.equal(adopt.offer.active, true, adoptDump);
+      // 界面要求：列五个列表的**实际名称**与各自歌曲数。
+      assert.deepEqual(adopt.offer.names, ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5'], adoptDump);
+      assert.equal(adopt.offer.counts.length, 5, adoptDump);
+      assert.deepEqual(adopt.offer.counts, file.ready.lists.map(list => list.count), '选取器里的歌曲数与面板不一致：' + adoptDump);
+      assert.equal(adopt.layout.rowCount, 5, '选取器没有列出五个列表：' + adoptDump);
+      for (let index = 0; index < 5; index += 1) {
+        assert.equal(adopt.layout.rowTexts[index], adopt.offer.names[index] + ' (' + adopt.offer.counts[index] + ')', '选取器行文本不对：' + adoptDump);
+      }
+      // 界面要求：position: fixed 的独立浮层，压在面板之上，且不贡献文档高度（#13 的硬要求不被破坏）。
+      assert.equal(adopt.layout.styles.position, 'fixed', '选取器不是 fixed 浮层：' + adoptDump);
+      assert.equal(adopt.layout.parent, 'ASIDE', '选取器应该挂在同一个 aside 里：' + adoptDump);
+      assert.equal(adopt.layout.insidePanel, true, adoptDump);
+      assert.notEqual(adopt.layout.styles.backgroundColor, 'rgba(0, 0, 0, 0)', '选取器背景透明：' + adoptDump);
+      assert.ok(Number.parseFloat(adopt.layout.styles['border-radius']) >= 6, '选取器没有圆角：' + adoptDump);
+      assert.ok(Number.parseFloat(adopt.layout.panelZIndex) > 0, adoptDump);
+      assert.ok(Number.parseFloat(adopt.layout.styles['z-index']) >= Number.parseFloat(adopt.layout.panelZIndex), '选取器被面板压在下面：' + adoptDump);
+      assert.ok(adopt.layout.rect.width > 200, '选取器宽度不像个浮层：' + adoptDump);
+      assert.ok(adopt.layout.rect.bottom <= layout.viewport.innerHeight + 1, '选取器超出视口底部：' + adoptDump);
+      assert.equal(adopt.layout.scroll.hidden, adopt.layout.scroll.shown, '选取器参与了文档流：装上它把 body.scrollHeight 从 ' + adopt.layout.scroll.shown + ' 变成 ' + adopt.layout.scroll.hidden);
+      assert.equal(adopt.layout.scroll.restored, adopt.layout.scroll.shown, '隐藏再恢复没有回到原状：' + adoptDump);
+      assert.equal(adopt.layout.scroll.shown, layout.scroll.withPanel, '选取器出现后 body.scrollHeight 变了：' + adoptDump);
+      assert.equal(adopt.layout.hit.inside, true, '选取器中心点被别的元素盖住：' + adoptDump);
+      // 界面要求：取消路径明确（按钮 + Esc），确认按钮在没选列表时不可用。
+      assert.equal(adopt.layout.cancelText, '取消', adoptDump);
+      assert.equal(adopt.layout.confirmText, '同步到这个列表', adoptDump);
+      assert.equal(adopt.layout.confirmDisabled, true, '还没选列表就能确认：' + adoptDump);
+      assert.equal(adopt.offer.pick, null, adoptDump);
+      assert.ok(String(adopt.layout.hintText || '').includes('覆盖'), '选取器没有说清楚会整份覆盖：' + adoptDump);
+      // 界面要求：选取器里的键盘事件不冒到 document（宿主 PlayerControl 在冒泡阶段挂 keydown）。
+      assert.deepEqual(adopt.layout.bubbledFromPicker, [], '选取器里的 keydown 冒到了 document，会触发播放器快捷键：' + adoptDump);
+      assert.deepEqual(adopt.layout.bubbledFromBody, ['KeyX'], '反证失败：document 上的 keydown 本来就该收到，否则上面的空数组说明不了任何事：' + adoptDump);
+      // 要求 1：弹出之后、点任何按钮之前，五个列表与落盘内容逐字节不变。
+      assert.deepEqual(adopt.viewBefore.lists, file.view.lists, '弹出选取器就动了列表：' + adoptDump);
+      assert.equal(adopt.viewBefore.current, file.view.current, adoptDump);
+      assert.equal(adopt.viewBefore.browsing, file.view.browsing, adoptDump);
+      assert.equal(adopt.storeBefore, adopt.storeAfter, '取消之前/之后落盘内容变了：' + adoptDump);
+      // Esc：关掉、留一句「已取消同步」、一个列表都没写。
+      assert.ok(adopt.esc, '选取器没有可派发 Esc 的节点：' + adoptDump);
+      // #17：弹出时弹窗必须能被聚焦（div 默认不可聚焦，元素级 keydown 就永远收不到键）。
+      assert.equal(adopt.esc.tabIndex, -1, '选取器没有设 tabindex=-1，拿不到焦点：' + adoptDump);
+      assert.equal(adopt.esc.focusInside, true, '选取器弹出后焦点不在它身上：' + JSON.stringify(adopt.esc));
+      // #17：Esc 走的是 document 级监听——事件在 document.body 上派发（真机按键的路径），
+      // 捕获阶段的监听把它吃掉，宿主那个冒泡阶段的替身监听器一条都收不到。
+      assert.deepEqual(adopt.esc.reachedBubble, [], 'Esc 冒到了 document 冒泡阶段（宿主 PlayerControl 会当成快捷键）：' + JSON.stringify(adopt.esc));
+      assert.equal(adopt.esc.prevented, true, 'Esc 没有被 preventDefault：' + JSON.stringify(adopt.esc));
+      assert.ok(adopt.closed, 'Esc 没有关掉选取器：' + adoptDump);
+      assert.equal(adopt.closed.active, false, 'Esc 之后选取器还开着：' + adoptDump);
+      assert.ok(String(adopt.hintAfter || '').includes('已取消同步'), '取消了却没有留下提示：' + JSON.stringify({ hintAfter: adopt.hintAfter }));
+      assert.deepEqual(adopt.viewAfter.lists, file.view.lists, '取消之后列表被改了：' + adoptDump);
+      assert.equal(adopt.viewAfter.current, file.view.current, adoptDump);
+      assert.equal(adopt.viewAfter.browsing, file.view.browsing, adoptDump);
+      // 关掉之后监听要摘掉：同一个 Esc 必须重新冒到替身监听器（宿主）那里。
+      assert.deepEqual(adopt.escAfter.reachedBubble, ['Escape'], '选取器关掉后 Esc 还是被吃掉了，document 上的监听没摘：' + JSON.stringify(adopt.escAfter));
+      // #16 现场的真实形状：焦点根本不在弹窗上。换第二次队列、把焦点丢回 body 再按 Esc，
+      // 依然要能关，且落到存储里一个字节都不变。
+      assert.equal(adopt.reswap.ok, true, '第二次整份替换失败：' + adoptDump);
+      assert.ok(adopt.reopened, '第二次整份替换没有重新弹出选取器：' + JSON.stringify({ reopenError: adopt.reopenError }));
+      assert.equal(adopt.reopened.active, true, adoptDump);
+      assert.ok(adopt.escUnfocused, '焦点不在弹窗上时没有可派发 Esc 的节点：' + adoptDump);
+      assert.equal(adopt.escUnfocused.nodeFocusedBefore, false, '这条用例的前提是焦点不在弹窗上：' + JSON.stringify(adopt.escUnfocused));
+      assert.deepEqual(adopt.escUnfocused.reachedBubble, [], '焦点在 body 时 Esc 冒到了宿主那里：' + JSON.stringify(adopt.escUnfocused));
+      assert.ok(adopt.reclosed, '焦点在 body 时 Esc 没有关掉选取器：' + JSON.stringify({ reclosed: adopt.reclosed }));
+      assert.equal(adopt.reclosed.active, false, '焦点在 body 时 Esc 之后选取器还开着：' + adoptDump);
+      assert.equal(adopt.storeReclosed, adopt.storeBefore, '焦点在 body 时取消却写进了存储：' + adoptDump);
       return;
     }
     if (writable) {
