@@ -110,6 +110,8 @@ npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-mul
 
 查看方式：DevTools → Elements 选中这个 `aside` 看属性，或在 Console 里执行 `document.querySelector('[data-moekoe-writable]').dataset`。
 
+`data-ready` 是**启动时那一次初始化的快照**，不随后续写入刷新：同步进某个列表之后，存储和面板行都变了，`data-ready.lists[n].count` 仍停在启动时的数字。要看「某个列表现在有几首」，读 `data-view`（先判 `ok === true`，失败时它是 `{ok:false, kind, error}`）或直接读 `chrome.storage.local`。`data-view` 则是**每次命令后的最后一条结果**，同样不是实时视图。
+
 **样式与布局**：外观全部来自 `panel.css`，由 `manifest.json` 的 isolated content_script 以 `"css": ["panel.css"]` 声明注入（浏览器按扩展注入，不受宿主页面 CSP 的 `script-src 'self'` 限制）。所以面板自己不插 `<style>`，`isolated.js` 里唯一的内联样式是把宿主主色读成自定义属性 `--moekoe-panel-accent` 那一行；读不到就用 `panel.css` 里的中性色。
 
 `aside` 上的类名分两类，都只是样式的把手，不参与逻辑：面板本体是 `.moekoe-panel`，子节点是 `.moekoe-panel__title` / `__hint` / `__lists` / `__songs` / `__input` / `__rename` / `__refresh` / `__output` / `__collapse` / `__handle`。子节点顺序是契约（`mv3` 场景按 `[data-moekoe-writable] > div` 取列表行与歌曲行），收起按钮与把手排在最后。
