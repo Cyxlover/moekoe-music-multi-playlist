@@ -1119,10 +1119,15 @@ function createLists({ capability, worker }) {
     // 宿主把整个队列换掉时（原生「播放全部」、换队列）：同步一次再回报，view.offer 就是面板要弹的选取器。
     // 判定依据是条目身份与顺序的前后对比，不是调用次数、也不是哪个函数被调过（要求 2）；
     // 这里**不写任何列表**——弹出选取器本身不是写操作（要求 1）。
+    // 这一条是**只读**的观测：面板靠 MutationObserver 反复调用它（宿主自己重画也会触发），
+    // 所以它绝不能走 sync()——sync() 里的 recordNative 会把「宿主此刻播的歌」写进当前列表的记录，
+    // 于是用户什么都没做，记录也会随宿主实时漂移，甚至跨页面刷新前后不一致。
+    // 观测只做三件事：attach（幂等）、等写入落地、登记队列现状并给出待办。
     async queueOffer() {
       try {
-        const snapshot = await sync();
+        const snapshot = await attach();
         await session.settled();
+        noteQueue();
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
