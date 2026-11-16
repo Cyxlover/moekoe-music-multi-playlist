@@ -387,3 +387,61 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 | 五个数字与 N 刷新 | **通过（N）** | D.2：`count` 10→16、hint 文案同步；五个列表数字本身在拒绝时没有变化（**因为这次没有写任何列表**，本就应该不变），落地后 D.3 实测刷新为 `491/0/16/0/0` |
 | 存储零写入（拒绝路径） | **通过** | D.2：规范哈希 = 基线 `1DF3E2C0…` |
 | 重选后真的落地 | **通过** | D.3：`lists[2].items.length=16`、其余列表与 `current`/`browsing` 不变 |
+
+## E. #17-C 文档与 DOM 一致【真+源码】
+
+票面要求：`[data-moekoe-adopt-source]` 只在「跨来源同 hash 冲突」时出现，本机大概率不存在 → 断言「不存在」，并核对文档已改成「来源文案写在 hint 里」。
+
+### E.1 DOM 实测：该属性不存在
+
+真机上本轮**从未**渲染出过来源按钮，四次独立取样（选取器未打开 / 打开且 16 首 / 打开且 10 首 / 确认落地之后）结果一致：
+
+| 取样时机 | `document.querySelectorAll('[data-moekoe-adopt-source]').length` |
+| --- | --- |
+| A/B 节基线（选取器未出现） | `0` |
+| C.2 选取器打开（16 首，无冲突） | `0` |
+| D.1 选取器打开（10 首，无冲突） | `0` |
+| D.3 落地之后（选取器已关） | `0` |
+
+即**断言成立：本机不存在 `[data-moekoe-adopt-source]` 元素**。
+
+### E.2 【源码】它本来就不该常驻
+
+`prototypes/version-adapter/mv3-writable/isolated.js` 里这个词只出现**一次**，在 `paintAdopt()` 的冲突分支内：
+
+```js
+// isolated.js:475-491（节选）
+if (adoptOffer.conflict) {
+  const choice = document.createElement('div');
+  choice.className = 'moekoe-panel__adopt-sources';
+  for (const source of adoptOffer.conflict.sources) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = source;
+    button.setAttribute('data-moekoe-adopt-source', source);
+    ...
+  }
+  choice.append(...);
+}
+```
+
+也就是说：只有 `adoptOffer.conflict` 为真（同一 hash 出现两种以上来源，且用户还没选定）时才会创建这些按钮；其余情况**根本没有这个元素**，来源说明走文案。本机队列全部来自在线来源、且没有出现同 hash 跨来源，所以为 `0` 是**符合设计**的结果，不是「渲染失败」。
+
+### E.3 文档措辞核对
+
+| 文档 | 位置 | 原文要点 | 与 DOM 是否一致 |
+| --- | --- | --- | --- |
+| `docs/validation/ticket-7e2-queue-adoption.md` | §2.6（第 111 行） | 「`data-moekoe-adopt-source` **不是常驻元素**：**只有跨来源同 hash 冲突时**才渲染出那两个来源按钮；其余情况下来源说明写成 `hint` 里的一句话」 | ✅ 一致（就是 E.2 的行为） |
+| 同上 | §2.6（第 117 行） | 「跨来源同 hash 时列出可选的来源按钮，没选来源就禁用确认」 | ✅ 一致（`adoptCanConfirm` 里 `!(adoptOffer.conflict && !adoptSource)`） |
+| `prototypes/version-adapter/README.md` | §3「来源冲突」（第 68-72 行） | 只写规则（同 hash 只用一种来源、跨来源冲突要明确三选、先保留原有数据），**没有任何一句声称存在常驻的来源 DOM 属性** | ✅ 无冲突措辞，也没有需要改的旧说法 |
+| 同上 | §3 第 83 行 | 「确认时若宿主队列又变了，会拒绝这次同步，用中文说清『宿主队列已变化，已取消本次同步；请重新选择列表』并重读五个列表的数字，弹窗保持打开」 | ✅ 与 D.2 实测逐字相同 |
+
+补充（只记观测）：README §3 与 ticket-7e2 §2.6 都**没有**把 `data-moekoe-adopt-source` 写成常驻字段，所以不存在「文档说有、DOM 没有」的不一致；ticket-7e2 §2.6 那句「来源文案写在 `hint` 里」在源码上的对应是冲突时的 `isolated.js:471` ``words = '队列里有同一 hash 的不同来源，请选择采用哪一种'``，以及非冲突时的覆盖句 `选一个列表，用这 N 首整份覆盖它；其余列表不会变`——`hint` 确实是唯一的来源/情况说明载体，与文档一致。
+
+### E.4 本节判定
+
+| 票面断言 | 判定 | 依据 |
+| --- | --- | --- |
+| `[data-moekoe-adopt-source]` 本机不存在 | **通过** | E.1 四次取样均为 0 |
+| 只在跨来源同 hash 冲突时出现 | **通过（源码）** | E.2：唯一创建点在 `isolated.js:475-491` 的 `if (adoptOffer.conflict)` 分支内 |
+| 文档已改成「来源文案写在 hint 里」 | **通过** | E.3：ticket-7e2 §2.6 第 111 行原文如此；README §3 无相反措辞 |
