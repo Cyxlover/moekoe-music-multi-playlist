@@ -1,5 +1,5 @@
 // PROTOTYPE. These are private build-specific entry points, not official APIs.
-import { LIST_COUNT, emptyAccount, accountShape, importQueue, addItem, moveItem, removeItem, restorePlan, renameList, identify, indexOfItem, planAdd, resolveConflict } from './list-store.mjs';
+import { LIST_COUNT, emptyAccount, accountShape, importQueue, addItem, moveItem, removeItem, restorePlan, renameList, identify, indexOfItem, planAdd, resolveConflict, adoptPlan, classifyQueue, queueKey } from './list-store.mjs';
 
 export const BUILD = Object.freeze({ version: '1.7.2', script: 'index-8oha73DT.js', sha256: '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee' });
 export const unref = value => value && value.__v_isRef === true ? value.value : value;
@@ -190,6 +190,11 @@ export function accountLists(adapter, options = {}) {
   let saveErrorOwner = null;
   let chain = Promise.resolve();
   let detached = null;
+  // 宿主队列的观测记录（内存，按账号）。判定只看可观测状态：两次快照的条目身份与顺序，
+  // 不看调用了哪个函数、也不看调用次数（要求 2）。这里只是记录，绝不改任何列表。
+  const tracked = new Map();
+  // 「这次替换已经问过了」的记录：取消之后同一次替换不许反复弹（要求 5）。
+  const asked = new Map();
 
   function assertIndex(index) {
     if (!Number.isInteger(index) || index < 0 || index >= LIST_COUNT) throw new Error('列表编号无效');
@@ -492,6 +497,53 @@ export function accountLists(adapter, options = {}) {
       epochs[index] += 1;
       persist(account.id);
       return { items: 0, record: null };
+    },
+    // ── 宿主队列整体替换（票 14）─────────────────────────────────────────────
+    // 判定只用可观测状态：把宿主队列描述成条目数组，比较两次快照的身份与顺序（要求 2）。
+    // 这里**不写任何列表**：只登记现状并给出「要不要问用户」的结论（要求 1）。
+    observeQueue() {
+      let entries;
+      try { entries = queueEntries().entries; } catch { return { kind: 'unknown', key: '', asked: false }; }
+      const key = queueKey(entries);
+      const owner = adapter.account().id;
+      const previous = owner === null ? null : tracked.get(owner) ?? null;
+      if (owner !== null) tracked.set(owner, entries);
+      if (!previous) return { kind: 'same', key, asked: false };
+      const kind = classifyQueue(previous, entries).kind;
+      return { kind, key, asked: owner !== null && asked.get(owner) === key };
+    },
+    // 用户取消这次同步：记下「这份队列已经问过了」，同一次替换不再反复弹（要求 5）。
+    dismissQueue(key) {
+      const owner = adapter.account().id;
+      if (owner === null || typeof key !== 'string' || key === '') return false;
+      asked.set(owner, key);
+      return true;
+    },
+    // 只算计划、不改数据：选择器据此显示会覆盖成几首，或超限时说明无法同步（要求 6）。
+    adoptionPlan(index, options = {}) {
+      const entries = queueEntries().entries;
+      if (index === undefined) return adoptPlan({ name: '', items: [] }, entries, { sources: options.sources });
+      const { doc } = selected();
+      assertIndex(index);
+      return adoptPlan(doc.lists[index], entries, { record: doc.records[index], sources: options.sources });
+    },
+    // 用户确认之后：整份覆盖被选中的那**一个**列表，记录按身份重建；
+    // doc.current 与 doc.browsing 一概不动——同步是数据操作，不是播放操作（要求 3、4）。
+    adoptQueue(index, lease, options = {}, key) {
+      const { account, doc } = selected();
+      assertLease(account, lease);
+      assertIndex(index);
+      const entries = queueEntries().entries;
+      if (typeof key === 'string' && key !== '' && queueKey(entries) !== key) throw new Error('队列已变化：拒绝同步');
+      const plan = adoptPlan(doc.lists[index], entries, { record: doc.records[index], sources: options.sources });
+      if (plan.kind === 'too-many') return { status: 'too-many', count: plan.count, limit: plan.limit };
+      if (plan.kind === 'conflict') return { status: 'conflict', hash: plan.hash, sources: plan.sources };
+      if (plan.kind === 'empty') return { status: 'empty', count: 0, record: null };
+      doc.lists[index].items = plan.items;
+      doc.records[index] = plan.record;
+      epochs[index] += 1;
+      persist(account.id);
+      return { status: 'adopted', count: plan.count, record: plan.record };
     },
     counts() { return selected().doc.lists.map(list => list.items.length); }
   };
