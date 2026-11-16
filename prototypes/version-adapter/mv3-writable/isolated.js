@@ -262,6 +262,7 @@
   let dragSource = null;
   // 选取器的结果提示（已取消同步 / 已同步到某列表）：放在 paint() 里统一书写，
   // 否则命令排队跑完后的重画会立刻把它盖掉。
+  // #24（7o）：它和下面的 adoptProblem 一样，只属于那一次选取器动作 —— 生命周期见 command()。
   let adoptNotice = '';
 
   const paint = () => {
@@ -327,6 +328,9 @@
     // 失败时条目照旧留在列表里（本层从不在失败路径删条目），用户可以从头再来。
     // 提示优先级：失败 > 保存失败 > 选取器刚给出的结果 > 首次导入（一次性提示，不该把
     // 「已取消同步 / 已同步到某列表」盖掉——用户刚做完一次选择，最想看到的就是它的结果）。
+    // #24（7o）：优先级一个字没改，但「选取器刚给出的结果」这两位不再常驻 —— 它们只活到
+    // 下一次成功命令（见 command()）或下一份选取器（见 queueTick()）为止；
+    // 失败与保存失败是持久事实，仍然一直留到下一次同类结果。
     const failed = view.effect && view.effect.kind === 'failed';
     hint.textContent = failed ? '播放失败：' + view.effect.error
       : view.save ? '保存失败：' + view.save
@@ -343,7 +347,11 @@
   // 免得把整个结果对象当成用户文案（#16 现场：output 里糊着一段 JSON，hint 一个字都没有）。
   const STALE_ADOPT = '宿主队列已变化，已取消本次同步；请重新选择列表';
   const readable = result => (result && result.kind === 'stale' ? STALE_ADOPT : String(result?.error ?? '未知原因'));
-  const command = next => {
+  const command = (next, options) => {
+    // #24（7o）：选取器自己的两条命令（Esc/取消的 dismissQueue、确认同步的 adoptQueue）带
+    // keepAdopt —— 它们在同一轮里刚写下的结论正是这一轮要显示的东西，
+    // 在这里清掉就等于抹掉 #21 的「已取消同步」和成功后的「已同步到某列表」。
+    const keepAdopt = Boolean(options && options.keepAdopt);
     const run = queue.then(async () => {
       try {
         const result = await next();
@@ -373,6 +381,11 @@
             view = { ...view, lists: committed.lists, current: typeof committed.current === 'number' ? committed.current : view.current };
           }
         }
+        // #24（7o）：选取器的说明只绑那一次选取器动作，不许常驻面板底部。
+        // 判据是这一轮命令成功（result.ok === true）—— effect.kind === 'hint'（空列表）也算成功，
+        // 所以「点空列表」同样会清掉上一轮的「已取消同步」，这是刻意的（用例里钉死了）。
+        // 只清这两位：view.effect / view.save 属于失败事实，一个字段都不许在这里动。
+        if (!keepAdopt) { adoptProblem = ''; adoptNotice = ''; }
         paint();
         box.dataset.view = JSON.stringify({
           accountId: view.accountId, current: view.current, browsing: view.browsing,
@@ -561,7 +574,8 @@
       const result = await ui.dismissQueue(offer.key);
       adoptNotice = result.ok === true ? '已取消同步' : '取消失败：' + String(result.error ?? '未知原因');
       return result;
-    });
+    // #24（7o）：这条命令自己就在写「已取消同步」，不许被成功路径的清空抹掉（#21 的即时反馈）。
+    }, { keepAdopt: true });
   }
 
   const confirmAdopt = () => {
@@ -596,7 +610,9 @@
       }
       paintAdopt();
       return result;
-    });
+    // #24（7o）：这条命令刚写下「已同步到某列表」或「被拒的原因」，两者都要活到下一次
+    // 成功命令为止 —— 不许在同一条命令里被清掉（被拒的那句尤其要留着让用户读）。
+    }, { keepAdopt: true });
   };
   adoptConfirm.addEventListener('click', confirmAdopt);
   adoptCancel.addEventListener('click', () => closeAdopt(true));
@@ -621,8 +637,9 @@
       const seen = await ui.queueOffer();
       if (closed || seen.ok !== true) return;
       if (seen.offer) {
-        // 新的一次整体替换：上一轮留下的「被拒」说明不该跟着弹出来。
-        adoptProblem = '';
+        // 新的一次整体替换：上一轮留下的「被拒说明 / 取消回执」都不该跟着弹出来（#24 验收 4）。
+        // 作废的那一份（#21）不算新事件：它的应答迟到落地时，面板上那句「已取消同步」必须留着。
+        if (!isVoided(seen.offer.key)) { adoptProblem = ''; adoptNotice = ''; }
         openAdopt(seen.offer);
       }
     } catch {
