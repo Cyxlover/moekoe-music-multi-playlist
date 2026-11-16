@@ -253,11 +253,14 @@
     }));
     // 保存失败与播放失败都必须让用户看见理由，而不是静默丢掉一次写入或一次点击。
     // 失败时条目照旧留在列表里（本层从不在失败路径删条目），用户可以从头再来。
+    // 提示优先级：失败 > 保存失败 > 选取器刚给出的结果 > 首次导入（一次性提示，不该把
+    // 「已取消同步 / 已同步到某列表」盖掉——用户刚做完一次选择，最想看到的就是它的结果）。
     const failed = view.effect && view.effect.kind === 'failed';
     hint.textContent = failed ? '播放失败：' + view.effect.error
       : view.save ? '保存失败：' + view.save
-        : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
-          : adoptNotice;
+        : adoptNotice ? adoptNotice
+          : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
+            : '';
   };
 
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
@@ -416,6 +419,9 @@
     adoptSource = null;
     adoptNotice = '已取消同步';
     paintAdopt();
+    // 立刻在面板上给出结果：提示由 paint() 统一书写，收起之后紧接着的命令排队不该让
+    // 「已取消同步」迟到一拍才出现（用户按了 Esc，就该当场看到反馈）。
+    if (view) paint();
     if (dismiss) void command(async () => {
       const result = await ui.dismissQueue(offer.key);
       adoptNotice = result.ok === true ? '已取消同步' : '取消失败：' + String(result.error ?? '未知原因');

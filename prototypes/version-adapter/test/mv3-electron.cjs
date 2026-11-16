@@ -302,6 +302,91 @@ app.whenReady().then(async () => {
       }
       return result;
     })()`);
+    // 选取器浮层（#14）的布局观测。用宿主自己的「播放全部」入口 addPlaylistToQueue 把队列整份换掉，
+    // 然后量选取器出现在哪里、有没有撑出文档高度、键盘事件会不会冒到宿主那里。
+    // 这一段同样跑在 MAIN 世界，DOM 共享；它不是真实客户端，换队列走的是固定 1.7.2 dist 里
+    // PlayerControl.exposed 的真实方法，队列读的是同一次 connectHost 的 MusicQueue。
+    const adoptSwap = await run(`(async () => {
+      const m = await import('./adapter.mjs');
+      const bytes = url => new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('GET', url); x.responseType = 'arraybuffer'; x.onload = () => (x.status === 0 || x.status === 200) ? resolve(x.response) : reject(new Error('fixture script')); x.onerror = reject; x.send(); });
+      const host = m.connectHost(document, await m.verifyBuild(document, bytes));
+      const before = host.rawQueue().map(song => song.hash || song.cacheKey || song.fileid || '');
+      try { await host.player.addPlaylistToQueue([{ hash: 'B', name: 'B', author: 'fixture', timelen: 1200 }, { hash: 'C', name: 'C', author: 'fixture', timelen: 1200 }], false); }
+      catch (error) { return { ok: false, before, error: String((error && error.message) || error) }; }
+      return { ok: true, before, after: host.rawQueue().map(song => song.hash || song.cacheKey || song.fileid || '') };
+    })()`);
+    let adopt = null;
+    let adoptWaitError = null;
+    try { adopt = await waitFor(async () => { const value = await readData('adopt'); return value && value.active === true ? value : null; }); }
+    catch (error) { adoptWaitError = String((error && error.message) || error); }
+    // 「没点确认就什么都不写」：这一刻的列表快照与是否已落盘，用来和取消之后比。
+    const adoptViewBefore = await readData('view');
+    const adoptStoreBefore = await run(`(() => { try { return localStorage.getItem('moekoe-multi-playlist:lists'); } catch { return null; } })()`);
+    const adoptLayout = await run(`(() => {
+      const panel = ${badge};
+      const node = panel && panel.querySelector('.moekoe-panel__adopt');
+      if (!node) return null;
+      const pick = (styles, names) => { const out = {}; for (const name of names) out[name] = styles.getPropertyValue(name); return out; };
+      const box = item => { if (!item) return null; const rect = item.getBoundingClientRect(); return { top: Math.round(rect.top), bottom: Math.round(rect.bottom), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width), height: Math.round(rect.height) }; };
+      const styles = getComputedStyle(node);
+      const rows = Array.from(node.querySelectorAll('[data-moekoe-adopt-row]'));
+      const confirm = node.querySelector('.moekoe-panel__adopt-confirm');
+      const cancel = node.querySelector('.moekoe-panel__adopt-cancel');
+      const hint = node.querySelector('.moekoe-panel__adopt-hint');
+      const detail = {
+        styles: pick(styles, ['position', 'z-index', 'display', 'width', 'max-height', 'right', 'bottom', 'border-radius', 'background-color', 'box-shadow']),
+        panelZIndex: getComputedStyle(panel).getPropertyValue('z-index'),
+        rect: box(node),
+        parent: node.parentElement ? node.parentElement.tagName : null,
+        insidePanel: panel.contains(node),
+        hidden: node.hidden,
+        rowCount: rows.length,
+        rowTexts: rows.map(row => String(row.textContent || '')),
+        rowPressed: rows.map(row => row.getAttribute('aria-pressed')),
+        confirmText: confirm ? String(confirm.textContent || '') : null,
+        confirmDisabled: confirm ? confirm.disabled === true : null,
+        cancelText: cancel ? String(cancel.textContent || '') : null,
+        hintText: hint ? String(hint.textContent || '') : null,
+        hit: { inside: false, tag: null }
+      };
+      const center = node.getBoundingClientRect();
+      const top = document.elementFromPoint(Math.round(center.left + center.width / 2), Math.round(center.top + center.height / 2));
+      detail.hit = { inside: Boolean(top && node.contains(top)), tag: top ? top.tagName.toLowerCase() : null };
+      // fixed 元素不贡献文档高度：隐藏它前后 body.scrollHeight 必须一样。
+      const shown = document.body.scrollHeight;
+      const previous = node.style.display;
+      node.style.display = 'none';
+      const hiddenScroll = document.body.scrollHeight;
+      node.style.display = previous;
+      detail.scroll = { shown, hidden: hiddenScroll, restored: document.body.scrollHeight };
+      // 选取器里的键盘事件不许冒到 document：宿主 PlayerControl 就是在 document 上按冒泡阶段挂 keydown。
+      const seen = [];
+      const probeKey = 'Escape';
+      const listener = event => { seen.push(String(event.code || event.key || '')); };
+      document.addEventListener('keydown', listener);
+      try {
+        const row = rows[0] || node;
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', bubbles: true, cancelable: true }));
+        detail.bubbledFromPicker = seen.slice();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', bubbles: true, cancelable: true }));
+        detail.bubbledFromBody = seen.slice();
+      } finally { document.removeEventListener('keydown', listener); }
+      detail.probeKey = probeKey;
+      return detail;
+    })()`);
+    // Esc 是明确的取消路径：关掉选取器、留一句「已取消同步」、并且一个列表都没写。
+    const adoptEsc = await run(`(() => {
+      const node = ${badge}.querySelector('.moekoe-panel__adopt');
+      if (!node) return null;
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      return { active: true };
+    })()`);
+    let adoptClosed = null;
+    try { adoptClosed = await waitFor(async () => { const value = await readData('adopt'); return value && value.active === false ? value : null; }); }
+    catch (error) { adoptClosed = { waitError: String((error && error.message) || error) }; }
+    const adoptViewAfter = await waitFor(async () => readData('view'));
+    const adoptStoreAfter = await run(`(() => { try { return localStorage.getItem('moekoe-multi-playlist:lists'); } catch { return null; } })()`);
+    const adoptHintAfter = await run(`(() => { const node = ${badge}; const hint = node && node.querySelector('.moekoe-panel__hint'); return hint ? String(hint.textContent || '') : null; })()`);
     // 从装好的目录读产品文件：匹配模式、守卫里是否还留着测试钩子、Worker 是否靠 sender.url。
     const installedRoot = path.join(profile, 'extensions');
     const installed = fs.readdirSync(installedRoot).map(name => path.join(installedRoot, name)).find(item => fs.existsSync(path.join(item, 'capability-main.js')));
@@ -314,6 +399,19 @@ app.whenReady().then(async () => {
       file: {
         ...base, view, probe, capability: capabilityTrace, fingerprint,
         layout,
+        adopt: {
+          swap: adoptSwap,
+          offer: adopt,
+          waitError: adoptWaitError,
+          layout: adoptLayout,
+          esc: adoptEsc,
+          closed: adoptClosed,
+          viewBefore: adoptViewBefore,
+          viewAfter: adoptViewAfter,
+          storeBefore: adoptStoreBefore,
+          storeAfter: adoptStoreAfter,
+          hintAfter: adoptHintAfter
+        },
         time: { afterPlay: timeAfterPlay, later: timeLater, mediaStarted: mediaStarted.length },
         installed: { matches: manifest.content_scripts.map(entry => entry.matches), guards }
       },
