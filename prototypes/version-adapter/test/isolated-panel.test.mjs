@@ -915,7 +915,7 @@ test('Escape pressed while the focus is still outside the picker cancels it, and
   await ui.tick();
   const box = adoptBox(ui.box);
   assert.equal(adoptState(ui.box).active, true, '先要弹出选取器');
-  assert.equal(box.getAttribute('tabindex'), '-1', '选取器要能被聚焦（div 默认拿不到键盘）');
+  assert.equal(box.tabIndex, -1, '选取器要能被聚焦（div 默认拿不到键盘）');
   assert.equal(box.focused, true, '弹出来的时候要自己 focus()，否则焦点还在宿主那边');
   assert.equal(ui.dom.activeElement, box, '焦点必须真的落在选取器上');
   const bound = ui.dom.listeners.filter(entry => entry.name === 'keydown');
@@ -1017,4 +1017,63 @@ test('a replacement confirmed after the account switched is refused and the pick
   assert.equal(JSON.stringify(ui.doc().accounts['900000001']), oldBefore, '切账号后的确认不许写进旧账号');
   assert.deepEqual(ui.doc().accounts['900000002'].lists.map(list => list.items.length), [0, 0, 0, 0, 0], '更不许写进新账号');
   assert.equal(named(ui.box, '账号已切换').length > 0, true, '失败原因要显示出来');
+});
+
+// #17 的现场之二（#16 B 节）：用户在选取器里点确认时，宿主队列又换了一次（面板还没观察到），
+// 会话层按 key 复查后拒绝。拒绝本身是对的（保护逻辑一个字都不许改），错的是**说给人听的话**：
+// 当时面板把整个结果对象当文案糊在 output 里、hint 一个字没有，弹窗也停在旧数字上。
+test('a refused adoption is explained in Chinese, refreshes the five counts and the N, and keeps the picker open', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  assert.equal(adoptState(ui.box).count, 3);
+  assert.deepEqual(adoptState(ui.box).counts, [2, 1, 3, 1, 2]);
+  assert.deepEqual(
+    adoptRows(ui.box).map(row => row.textContent),
+    ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (1)', '列表 5 (2)'],
+    '弹窗里先画的是打开那一刻的数字'
+  );
+  // 弹窗开着的时候，面板上先排着的一次「移除」落地了：正在浏览的列表 4 从 1 首变 0 首。
+  // 弹窗里那五个数字是打开那一刻画的，此刻已经过期（真机同形：保存慢一拍，或另一个入口写过）。
+  await named(ui.box, '移除', 'button')[0].click(); await ui.flush();
+  assert.equal(ui.doc().accounts['900000001'].lists[3].items.length, 0, '这次移除确实落地了');
+  assert.deepEqual(adoptState(ui.box).counts, [2, 1, 3, 1, 2], '弹窗里还挂着过期的旧数字');
+  // 还没确认，宿主把队列又整份换了一次，而且这次变化面板**还没观察到**：确认必然被按 key 拒绝。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' });
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const refused = view(ui.box);
+  assert.equal(refused.ok, false, '这次确认必须被拒');
+  assert.equal(refused.kind, 'stale', '拒绝要带可判定的类别，面板才知道怎么解释');
+  assert.equal(refused.error, '队列已变化：拒绝同步', '原始原因照旧留在结果里供调试');
+  // 用户看到的必须是中文短句：不许是 JSON，也不许把内部措辞「拒绝同步」直接甩出来。
+  const hintText = String(ui.box.children[1].textContent);
+  const outputText = String(ui.box.children[7].textContent);
+  assert.equal(hintText.includes('宿主队列已变化，已取消本次同步；请重新选择列表'), true, '__hint 要写清一句话');
+  for (const text of [hintText, outputText]) {
+    assert.equal(text.includes('{'), false, '用户文案里不许出现 JSON');
+    assert.equal(text.includes('拒绝同步'), false, '用户文案里不许出现内部措辞');
+  }
+  // 弹窗留在原地，并且五个数字与「用这 N 首」的 N 都换成现状。
+  const offered = adoptState(ui.box);
+  assert.equal(offered.active, true, '拒绝之后弹窗要留着，让用户重新选');
+  assert.equal(offered.count, 2, 'N 要重读成当前队列的 2 首');
+  assert.deepEqual(offered.counts, [2, 1, 3, 0, 2], '五个列表的数字要按现状重读（列表 4 已经是 0 首）');
+  assert.deepEqual(
+    adoptRows(ui.box).map(row => row.textContent),
+    ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (0)', '列表 5 (2)'],
+    '弹窗里那五个数字要重画'
+  );
+  assert.equal(String(adoptBox(ui.box).children[1].textContent).includes('用这 2 首'), true, '「用这 N 首」的 N 也要跟着换');
+  assert.equal(offered.pick, null, '重新选：旧的列表选择不许留着');
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001'].lists.map(list => list.items.length)), JSON.stringify([2, 1, 3, 0, 2]), '被拒的确认一个字段都不许写');
+  // 拒绝不是死路：按重读后的现状选一次，就能落地。
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['M', 'N'], '重选之后按当前队列整份覆盖');
+  assert.equal(named(ui.box, '已同步到「列表 1」').length > 0, true);
+  assert.equal(adoptState(ui.box).active, false, '成功之后弹窗收起');
+  assert.notEqual(JSON.stringify(ui.doc()), before);
 });

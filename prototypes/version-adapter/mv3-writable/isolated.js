@@ -71,7 +71,7 @@
   adoptBox.hidden = true;
   // #17：div 默认不可聚焦。不给 tabindex 就永远拿不到焦点，元素级 keydown 也就永远收不到键
   // （#16 真机现场：按键确实到了页面，选取器却没关）。-1 = 可编程聚焦、不进 Tab 序列。
-  adoptBox.setAttribute('tabindex', '-1');
+  adoptBox.tabIndex = -1;
   const adoptTitle = document.createElement('p');
   adoptTitle.className = 'moekoe-panel__adopt-title';
   adoptTitle.textContent = '宿主队列已整体替换';
@@ -324,19 +324,30 @@
     const failed = view.effect && view.effect.kind === 'failed';
     hint.textContent = failed ? '播放失败：' + view.effect.error
       : view.save ? '保存失败：' + view.save
-        : adoptNotice ? adoptNotice
-          : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
-            : '';
+        : adoptProblem ? adoptProblem
+          : adoptNotice ? adoptNotice
+            : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
+              : '';
   };
 
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
   // 这里不能用「忙就丢掉这次点击」——用户点了列表名却毫无反应，等于把操作吞了。
   let queue = Promise.resolve();
+  // #17：拒绝也要说人话。会话层给的 reason 本来就是中文短句，这里只做兜底与归类，
+  // 免得把整个结果对象当成用户文案（#16 现场：output 里糊着一段 JSON，hint 一个字都没有）。
+  const STALE_ADOPT = '宿主队列已变化，已取消本次同步；请重新选择列表';
+  const readable = result => (result && result.kind === 'stale' ? STALE_ADOPT : String(result?.error ?? '未知原因'));
   const command = next => {
     const run = queue.then(async () => {
       try {
         const result = await next();
-        if (result.ok !== true) { output.textContent = JSON.stringify(result); box.dataset.view = JSON.stringify(result); return result; }
+        if (result.ok !== true) {
+          box.dataset.view = JSON.stringify(result);
+          output.textContent = readable(result);
+          // 重画一次：拒绝之后界面不许停在旧画面上（列表与提示都要按当前 view 落地）。
+          if (view) paint();
+          return result;
+        }
         view = { ...result, effect: await perform(result.effect) };
         // 记录与「当前列表」都只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）
         // 都不改记录、也不改当前列表，这样“旧账号迟到的云盘结果”既不会写进新账号，
@@ -391,6 +402,8 @@
   let adoptPick = null;    // 用户选中的列表号；没选就是 null
   let adoptSource = null;  // 跨来源同 hash 时用户选定的来源
   let adoptBusy = false;
+  // 最近一次同步被拒的中文短句（#17）：有它就先显示它，且弹窗留在原地让用户按现状重选。
+  let adoptProblem = '';
 
   const adoptCanConfirm = () => Boolean(adoptOffer) && !adoptBusy && adoptPick !== null
     && !adoptOffer.tooMany && !(adoptOffer.conflict && !adoptSource);
@@ -445,15 +458,20 @@
       row.addEventListener('click', () => {
         if (!adoptOffer || adoptBusy) return;
         adoptPick = list.index;
+        // 用户已经重新选过了，上一句「被拒」就没必要再挂在提示行里。
+        adoptProblem = '';
         paintAdopt();
       });
       return row;
     }) : []));
     if (active) {
       // 超限只说明、不截断；跨来源同 hash 就必须让用户选一种来源，不静默合并。
-      if (adoptOffer.tooMany) adoptHint.textContent = '队列 ' + adoptOffer.count + ' 首超过上限 ' + adoptOffer.tooMany.limit + '，无法同步';
-      else if (adoptOffer.conflict) adoptHint.textContent = '队列里有同一 hash 的不同来源，请选择采用哪一种';
-      else adoptHint.textContent = '选一个列表，用这 ' + adoptOffer.count + ' 首整份覆盖它；其余列表不会变';
+      let words;
+      if (adoptOffer.tooMany) words = '队列 ' + adoptOffer.count + ' 首超过上限 ' + adoptOffer.tooMany.limit + '，无法同步';
+      else if (adoptOffer.conflict) words = '队列里有同一 hash 的不同来源，请选择采用哪一种';
+      else words = '选一个列表，用这 ' + adoptOffer.count + ' 首整份覆盖它；其余列表不会变';
+      // #17：被拒之后先说清刚才发生了什么，再说现在该做什么。N 与五个数字都已经是重读过的现状。
+      adoptHint.textContent = adoptProblem ? adoptProblem + '　' + words : words;
       if (adoptOffer.conflict) {
         const choice = document.createElement('div');
         choice.className = 'moekoe-panel__adopt-sources';
@@ -509,6 +527,7 @@
     adoptOffer = null;
     adoptPick = null;
     adoptSource = null;
+    adoptProblem = '';
     adoptNotice = '已取消同步';
     paintAdopt();
     // 立刻在面板上给出结果：提示由 paint() 统一书写，收起之后紧接着的命令排队不该让
@@ -534,9 +553,22 @@
       if (result.ok === true && result.outcome && (result.outcome.status === 'adopted' || result.outcome.status === 'empty')) {
         const picked = Array.isArray(result.lists) ? result.lists.find(list => list.index === index) : null;
         adoptNotice = '已同步到「' + String(picked ? picked.name : '列表 ' + (index + 1)) + '」';
+        adoptProblem = '';
         adoptOffer = null;
         adoptPick = null;
         adoptSource = null;
+      } else if (result.ok !== true) {
+        // #17：这次同步被拒（队列在弹窗与确认之间变了、或账号切了）。保护逻辑照旧拒绝，
+        // 但要①说清一句话，②按现状重读一次（五个列表数字与「用这 N 首」的 N 都可能是旧的），
+        // ③弹窗留在原地，让用户按新数字重新选。
+        adoptProblem = readable(result);
+        adoptNotice = adoptProblem;
+        const seen = await ui.queueOffer();
+        if (seen.ok === true) {
+          view = seen;
+          openAdopt(seen.offer);
+        }
+        if (view) paint();
       }
       paintAdopt();
       return result;
@@ -556,7 +588,11 @@
     try {
       const seen = await ui.queueOffer();
       if (closed || seen.ok !== true) return;
-      if (seen.offer) openAdopt(seen.offer);
+      if (seen.offer) {
+        // 新的一次整体替换：上一轮留下的「被拒」说明不该跟着弹出来。
+        adoptProblem = '';
+        openAdopt(seen.offer);
+      }
     } catch {
       // 观测失败不打扰用户：下一次 DOM 变化还会再试。
     } finally {
