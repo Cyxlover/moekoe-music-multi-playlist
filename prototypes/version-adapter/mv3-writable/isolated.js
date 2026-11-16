@@ -171,6 +171,34 @@
 
   const worker = message => chrome.runtime.sendMessage(message);
 
+  // 宿主「答应了」不等于「开播了」：断网时 kLoad 失败、宿主自己还在重试，而 play 调用先返回 ok
+  // （证据见 docs/validation/ticket-7d-real-playback-and-system-entries.md §9.2）。
+  // 所以只认可观察事实——快照里的当前曲与目标条目身份一致。这里只做「确认」：
+  // 不重试播放、不加跳过策略、不改宿主的失败与重试规则（规格 18）。
+  // 窗口取 ~5s（30 × 170ms），与 §9.2 记录里宿主那轮重试的时长同一量级；上限是必须的，
+  // 否则宿主一直不开播时面板会永远转下去。
+  const PLAY_CONFIRM_INTERVAL_MS = 170;
+  const PLAY_CONFIRM_ATTEMPTS = 30;
+  // 身份 = 来源 + hash。本地条目额外要求真的落在本地播放路径上，不许被同 hash 的在线版本顶替（规格 13）。
+  const sameSong = (current, item) => {
+    if (!current || typeof current.hash !== 'string' || current.hash !== item.hash) return false;
+    if (typeof item.source !== 'string') return true;
+    return current.source === item.source;
+  };
+  // 只读确认：快照读不出来（未登录、桥超时、宿主正在重建播放器）只当「还没确认到」，继续等，
+  // 不抛给调用方、不碰宿主的播放状态。
+  const confirmStarted = async item => {
+    for (let attempt = 0; attempt < PLAY_CONFIRM_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) await delay(PLAY_CONFIRM_INTERVAL_MS);
+      if (closed) return false;
+      try {
+        const snapshot = await capability('snapshot');
+        if (snapshot && snapshot.ok === true && sameSong(snapshot.current, item)) return true;
+      } catch { /* 这一轮读不到就再等一轮；不改宿主状态 */ }
+    }
+    return false;
+  };
+
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
   // 交出去的是持久化描述本身（不猜来源、不带 File），能力层按 source 决定走哪个宿主入口。
   // 失败原因（本地文件没了、权限失效、账号已切换……）原样带回来给用户看，不吞成一句「失败」。
@@ -179,8 +207,11 @@
     if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
     const item = effect.item;
     const played = await capability('play', { source: item.source, id: item.id, hash: item.hash, name: item.name });
-    if (played.ok === true) return { kind: 'play', hash: item.hash };
-    return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
+    if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
+    // 宿主收下了调用，但记录与当前列表只能在看见它真的开播之后才提交：
+    // 等不到就是失败，调用方因此不会 commit，存档一个字节都不变（规格 16/18）。
+    if (!(await confirmStarted(item))) return { kind: 'failed', reason: 'not-started', error: '宿主没有真正开始播放：超时未确认' };
+    return { kind: 'play', hash: item.hash };
   };
 
   // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。

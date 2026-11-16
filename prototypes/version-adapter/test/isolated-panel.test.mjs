@@ -65,6 +65,18 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   };
   await import(`${WORKER}?v=${Math.random()}`);
 
+  // 真实页面里的桥是异步的（postMessage 往返 MAIN），夹具里则是同步应答；
+  // 而 #15 的「确认真的开播了」必须真的等一段时间。所以给一个可推进的假时钟：
+  // flush() 每轮把已经排队的**短**延时回调跑掉，被测代码因此能在测试里走完整个确认窗口。
+  // 桥自己的 5s 超时（正好 5000ms）不许被推进：推进它等于伪造一次「桥没回应」，
+  // 会把在途请求 reject 掉，测出来的就是假失败。
+  const timers = new Map();
+  let timerId = 0;
+  const BRIDGE_TIMEOUT_MS = 5000;
+  const runTimers = () => {
+    const due = [...timers.entries()].filter(([, item]) => item.ms < BRIDGE_TIMEOUT_MS);
+    for (const [id, item] of due) { timers.delete(id); item.fn(); }
+  };
   const requests = [];
   const panelListeners = {};
   const box = node('aside');
@@ -85,7 +97,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
-    setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
+    setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
+    clearTimeout: id => { timers.delete(id); }, __moekoeLists: { createLists }
   });
 
   // MAIN 能力层只回答 snapshot/play/pause，并把真实播放记录下来。
@@ -118,7 +131,16 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
     }
   };
-  const flush = async () => { for (let i = 0; i < 12; i += 1) { answer(); await new Promise(resolve => setImmediate(resolve)); } };
+  // 一轮 = 回答在途请求 → 让微任务跑到底 → 推进已经排队的延时回调。
+  // 轮数要够走完一次完整的播放确认窗口（30 次快照），否则「确认成功」的用例会停在半路。
+  const flush = async () => {
+    for (let i = 0; i < 80; i += 1) {
+      answer();
+      await new Promise(resolve => setImmediate(resolve));
+      runTimers();
+    }
+    answer();
+  };
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
