@@ -445,3 +445,76 @@ if (adoptOffer.conflict) {
 | `[data-moekoe-adopt-source]` 本机不存在 | **通过** | E.1 四次取样均为 0 |
 | 只在跨来源同 hash 冲突时出现 | **通过（源码）** | E.2：唯一创建点在 `isolated.js:475-491` 的 `if (adoptOffer.conflict)` 分支内 |
 | 文档已改成「来源文案写在 hint 里」 | **通过** | E.3：ticket-7e2 §2.6 第 111 行原文如此；README §3 无相反措辞 |
+
+## F. #18 半断网点歌：不许报成功、零写入【真】
+
+票面要求：断网点歌**不许**报成功、不许写 `records`/`current`/`items`，面板给中文原因（含「没有真正开始播放」与「播放位置」之一）。
+
+### F.1 断网怎么做的（以及第一次为什么没断成）
+
+用 CDP 的 `Network.emulateNetworkConditions`（`offline: true`、`latency: 0`、上下行 `-1`），**不碰宿主内部状态**。踩过一个坑，写在这里免得下一轮重犯：
+
+- 第一版做法是「一条命令打开 Network 域 → 置 offline → 退出进程」，结果**断网根本没生效**：退出后同一页面里 `fetch('https://www.kugou.com/')` 仍返回 `HTTP 200`、`new Image()` 仍 `load`、`navigator.onLine` 仍是 `true`。原因是 CDP 的模拟条件跟**会话**绑定，连接一断就复位。
+- 正式做法：把「置断网 → 验证 → 受信点击 → 整个观察窗 → 恢复联网 → 再验证」放进**同一条 CDP 连接**里跑（脚本 `f-offline.mjs`），期间不关连接。
+
+断网必须被证明，每次都用三条独立信号验一遍，**三条全中才算断**：
+
+| 信号 | 断网时实测 | 恢复后实测 |
+| --- | --- | --- |
+| `new Image()` 打 `https://www.kugou.com/favicon.ico?probe=…` | `img error` | `img timeout`（超时前未回，见下注） |
+| `navigator.onLine` | `false` | `true` |
+| `fetch('https://www.kugou.com/?probe=…', {cache:'no-store'})` | `ERR Failed to fetch` | — |
+
+注：恢复联网那一步的图片探测在一次运行里报了 `img timeout`（3.5 s 内没回），同时 `navigator.onLine` 立刻变 `true`，且**紧接着同一首歌真的开播了**（见 F.3 末行），所以「已恢复」由后两条确认，图片探测那一次按超时记。
+
+### F.2 点歌与观察窗
+
+断网后，用受信点击点面板当前列表（列表 1）里的第 2 行 `• 我的心太乱`（`Input.dispatchMouseEvent`：`mouseMoved` → `mousePressed` → `mouseReleased`，`button:'left'`、`clickCount:1`，坐标 `(1316, 443)` 取 `getBoundingClientRect()` 中心）。观察窗 **8.6 s**，远大于一次播放确认预算 `PLAY_CONFIRM_BUDGET_MS = 5600`（`prototypes/version-adapter/mv3-writable/isolated.js:187-250`），采样间隔约 700 ms。
+
+### F.3 三张快照对比
+
+**(a) 插件存储：逐字节未变**
+
+| 快照 | 字节 | 规范字节 | 规范 SHA-256 |
+| --- | --- | --- | --- |
+| `state-offline-before.json` | 59605 | 64021 | `BF267348281D21B605DA8D7679532A6801FD8E28CEA031A66E49AEEAB71E5F93` |
+| `state-after-offline.json` | 59605 | 64021 | `BF267348281D21B605DA8D7679532A6801FD8E28CEA031A66E49AEEAB71E5F93` |
+
+两次规范哈希**完全相同**（`canon.mjs` 比对差异 0 条）。关键字段前后都是：`lists` 条目数 `[491,0,16,0,0]`、`current = 0`、`browsing = 0`、`records[0].name = 心要让你听见`。也就是说 `records` / `items` / `current` 一个字节都没写。
+
+**(b) 宿主：位置始终没有推进**
+
+断网点歌后，宿主侧读数在整个观察窗内是「`playing = true`，但 `player_progress` 一直是 `"0"`、队列长度不变（20）」——宿主把当前曲切过去了，可音频没有真正开始，所以位置一步没走。
+
+观察窗内的面板读数（`data-view.hint` / `.moekoe-panel__hint`）：
+
+| 相对点击 | 面板文案 |
+| --- | --- |
+| +713 ms … +6.5 s | `已同步到「列表 3」`（上一步 D.3 的残留提示，尚未产生本轮结果） |
+| **+7.2 s** | **`播放失败：宿主没有真正开始播放：播放位置没有推进`** |
+| +7.9 s、+8.6 s | 同上（不再变化） |
+
+这条文案同时命中了票面要求的两个要素：「没有真正开始播放」与「播放位置」；它是 `isolated.js:247` 的 `'宿主没有真正开始播放：' + (NOT_STARTED[confirmation.why] || NOT_STARTED.position)`，`NOT_STARTED.position = '播放位置没有推进'`。观察窗内**没有出现任何「已播放」「播放成功」字样**。
+
+**(c) 关于宿主队列长度 +1 的说明（不是缺陷，也不是「队列变了」）**
+
+点列表里的歌走的是 `selectSong` → `beginPlay` → 能力层 `play` → 宿主 `addSongToQueue` 再播（`prototypes/version-adapter/README.md` §3 第 77 行「点某首歌：把该列表设为当前列表，并从这首**开头**播放」）。所以：
+
+- 点击一首**还不在宿主队列里**的歌时，宿主队列会 **+1**（本轮早先一次 16 → 17 就是这样来的）；
+- 点击一首**已经在队列里**的歌时，长度不变（本节正式取证这一轮是 20 → 20，因为 `我的心太乱` 早先已经被插进去过）。
+
+这跟「宿主把整个队列整份换掉」（`classifyQueue` 的 `replace` 态、会弹选取器）是两件事：**+1 是点播路径的插入，不是整体替换**。本节判定「队列未变」时按此口径：宿主队列没有发生整体替换，插件存储一个字节没写。
+
+**(d) 恢复联网后同一首歌真的开播（旁证）**
+
+恢复联网后再读宿主：`{"queueLen":20,"playing":true,"current":{"hash":"552E2FE73186DC636493E286DADF170A","name":"我的心太乱"},"progress":"64.373161"}`——同一首歌在联网后位置正常推进，说明断网那一轮「没开播」是网络原因，不是宿主播放器坏了。
+
+### F.4 本节判定
+
+| 票面断言 | 判定 | 依据 |
+| --- | --- | --- |
+| 不许报成功 | **通过** | F.3(b)：面板只有 `播放失败：…播放位置没有推进`，无任何「已播放/播放成功」字样 |
+| 不许写 `records` | **通过** | F.3(a)：规范哈希前后相同，`records[0]` 未变 |
+| 不许写 `items` | **通过** | F.3(a)：`lists` 条目数 `[491,0,16,0,0]` 不变 |
+| 不许写 `current` | **通过** | F.3(a)：`current = 0`、`browsing = 0` 不变 |
+| 面板给中文原因（含「没有真正开始播放」与「播放位置」之一） | **通过** | F.3(b)：`播放失败：宿主没有真正开始播放：播放位置没有推进`，两个要素都在 |
