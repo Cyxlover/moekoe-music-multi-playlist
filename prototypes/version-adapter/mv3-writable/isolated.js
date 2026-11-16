@@ -399,6 +399,10 @@
   // 用户已经决定：宿主把队列整份换掉时，弹选取器让用户挑一个列表，选定的那个被新队列整份覆盖；
   // 不选就什么都不写。判定在会话层按条目身份与顺序做（不看调用次数），这里只负责问与不问。
   let adoptOffer = null;   // 会话层给出的待办：{key, lease, count, tooMany, conflict}
+  // #21：用户取消过的那些 offer，按 queueKey 记住。在飞观测应答回来时按它丢弃，
+  // 而不是去问「当前有没有 adoptOffer」——取消一落 adoptOffer 就没了，那个判断必然放行。
+  const voidedKeys = new Set();
+  const isVoided = key => typeof key === 'string' && key !== '' && voidedKeys.has(key);
   let adoptPick = null;    // 用户选中的列表号；没选就是 null
   let adoptSource = null;  // 跨来源同 hash 时用户选定的来源
   let adoptBusy = false;
@@ -513,7 +517,7 @@
   }
 
   function openAdopt(offer) {
-    if (!offer) { adoptOffer = null; paintAdopt(); return; }
+    if (!offer || isVoided(offer.key)) { adoptOffer = null; paintAdopt(); return; }
     const same = adoptOffer && adoptOffer.key === offer.key;
     adoptOffer = offer;
     if (!same) { adoptPick = null; adoptSource = null; }
@@ -524,6 +528,11 @@
   function closeAdopt(dismiss) {
     if (!adoptOffer) return;
     const offer = adoptOffer;
+    // #21：作废标记按 queueKey 记，且**不依赖 adoptOffer 是否为空**。Esc 一落 adoptOffer 就没了，
+    // 而取消真正在会话层/adaptor 落地还要等一轮 attach/settled 往返；这段缝里，先前发起的那次观测
+    // 应答会带着同一份 offer 回来，旧代码看到「当前没有 offer」就照开，之后 queueTick 又因为
+    // `if (adoptOffer) return` 一路短路，弹窗再也关不掉（真机 >30s，还得再按一次 Esc）。
+    if (typeof offer.key === 'string' && offer.key !== '') voidedKeys.add(offer.key);
     adoptOffer = null;
     adoptPick = null;
     adoptSource = null;
@@ -580,10 +589,18 @@
   // 观察 DOM 变化时顺手看一眼宿主队列有没有被整份换掉（原生「播放全部」就是这种）。
   // 同一时刻只允许一次观测在飞：既避免并发下把同一份队列问两遍，也避免观测自己触发的
   // 重画又把观测叫起来。已经有待办在问用户时直接返回——同一次替换不重复弹。
+  // 但「忙」不等于「可以丢事件」：一次观测在飞的时候宿主又换了一份队列，那次 DOM 变化本身
+  // 就是要问的新事件。丢了它，等在飞的应答回来时带的是换队列之前的那一份（会被作废标记正确拒收），
+  // 之后就没有任何东西再去问，选取器一直不弹，直到用户碰巧又触发一次 DOM 变化（#21 的真机现场）。
+  // 所以忙的时候只记一个待办，这一轮走完立刻补一次。
   let queueTickBusy = false;
+  let queueTickPending = false;
   const queueTick = async () => {
-    if (queueTickBusy || closed || !ui || !view || view.ok !== true) return;
-    if (adoptOffer) return; // 已经在问用户了，不再重复问
+    if (closed || !ui || !view || view.ok !== true) return;
+    // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
+    // 作废的那份留在 adoptOffer 上也绝不能把它永久短路（#21）。
+    if (adoptOffer && !isVoided(adoptOffer.key)) return;
+    if (queueTickBusy) { queueTickPending = true; return; }
     queueTickBusy = true;
     try {
       const seen = await ui.queueOffer();
@@ -597,6 +614,11 @@
       // 观测失败不打扰用户：下一次 DOM 变化还会再试。
     } finally {
       queueTickBusy = false;
+      // 补跑一次在飞期间被记下的观测。只补一次：这一轮里再来的变化会重新置位。
+      if (queueTickPending && !closed) {
+        queueTickPending = false;
+        void queueTick();
+      }
     }
   };
 
