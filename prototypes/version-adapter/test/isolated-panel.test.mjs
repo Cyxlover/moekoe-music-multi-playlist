@@ -136,33 +136,32 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 于是「在飞的观测应答」在「取消」之后才落地。扣住它才能确定性地造出这个先后，而不是靠真机碰运气。
   let holdSnapshots = false;
   const heldSnapshots = [];
-  const respond = item => {
-    {
-      const { message } = item;
-      const result = message.action === 'snapshot'
-        // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
-        ? (host?.signedOut
-          ? { ok: false, kind: 'signed-out', error: '未登录' }
-          : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: playingNow, position: sample() })
-        : message.action === 'play'
-          // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
-          // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
-          // 而调用方已经在调用返回的那一刻把它当成播放成功并写记录。
-          ? (failPlay
-            ? { ok: false, ...failPlay }
-            : playAcceptedOnly
-              ? (plays.push({ ...message.payload }), { ok: true, playing: true })
-              // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
-              : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
-          : message.action === 'pause'
-            ? (pauses.push(true), now = null, playingNow = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
-            : { ok: false, error: 'unsupported action' };
-      panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
-    }
-  };
+  // 应答的内容在**那一刻**就定下来（真机上 MAIN 收到请求就照当时的队列回答），
+  // 之后只是送达时间被扣住。否则「扣住的旧应答」会读到测试后来改过的队列，竞态就假了。
+  const build = message => message.action === 'snapshot'
+    // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
+    ? (host?.signedOut
+      ? { ok: false, kind: 'signed-out', error: '未登录' }
+      : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: playingNow, position: sample() })
+    : message.action === 'play'
+      // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
+      // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
+      // 而调用方已经在调用返回的那一刻把它当成播放成功并写记录。
+      ? (failPlay
+        ? { ok: false, ...failPlay }
+        : playAcceptedOnly
+          ? (plays.push({ ...message.payload }), { ok: true, playing: true })
+          // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
+          : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
+      : message.action === 'pause'
+        ? (pauses.push(true), now = null, playingNow = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
+        : { ok: false, error: 'unsupported action' };
+  const send = (message, result) => panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
+  const respond = item => send(item.message, build(item.message));
   const answer = () => {
     for (const item of requests.splice(0, requests.length)) {
-      if (holdSnapshots && item.message.action === 'snapshot') { heldSnapshots.push(item); continue; }
+      // 扣住的是**这一刻算出来的**应答：送达可以晚，内容不许跟着后来改的队列变。
+      if (holdSnapshots && item.message.action === 'snapshot') { heldSnapshots.push({ message: item.message, result: build(item.message) }); continue; }
       respond(item);
     }
   };
@@ -186,6 +185,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
     // 这里由测试显式点一次，避免依赖 jsdom 之外的定时器。
     async tick() { if (observed) observed([]); await flush(); },
+    // 只让观察器叫一次，不等 flush：用来在「一次观测还在飞」的窗口里塞进第二次 DOM 变化。
+    poke() { if (observed) observed([]); },
     // 结算最早一次被扣住的写入；返回它的消息，方便测试断言「扣住的是哪一次」。
     release: (result = { ok: true }) => { const item = held.shift(); if (!item) return null; item.finish(result); return item.message; },
     // #21：扣住 / 放开 capability 快照应答，用来决定「在飞的 queueOffer 应答」什么时候回来。
@@ -198,7 +199,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       holdSnapshots = false;
       const batch = heldSnapshots.splice(0, heldSnapshots.length);
       if (order === 'newest-first') batch.reverse();
-      for (const item of batch) respond(item);
+      for (const item of batch) send(item.message, item.result);
       answer();
       return heldSnapshots.length;
     }
@@ -990,6 +991,40 @@ test('after a cancel, a genuinely different queue still opens a usable picker', 
   const doc = ui.doc().accounts['900000001'];
   assert.deepEqual(doc.lists[2].items.map(item => item.id), ['M', 'N', 'O'], '新队列能正常同步进去');
   assert.equal(adoptState(ui.box).active, false, '同步之后收起');
+});
+
+// 全份 test:all 里抓到的第二条现场（295/296 那次：`Timed out waiting for diagnostic session` 等重开超时）：
+// 宿主重画列表叫了一次观测，而面板那次观测还在飞（等 MAIN 的 snapshot 往返），
+// `queueTick` 的 `if (queueTickBusy) return` 就把这一次 DOM 变化直接丢了；
+// 等它在飞的应答落地时带回来的是**换队列之前**的队列，被作废标记正确拒收之后，
+// 再没有人重新观测 —— 选取器于是不弹，直到用户碰巧再触发一次 DOM 变化。
+// 这里把「在飞 → 换队列 → 释放」固定成确定顺序，并且释放之后**不再**点任何 tick，
+// 模拟真机上换完之后那段安静时间。
+test('a queue change that lands while an observation is in flight is not swallowed', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true, '先要有一份真替换把选取器打开');
+  const cancelledKey = adoptState(ui.box).key;
+  ui.holdSnapshots(true);
+  adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
+  await ui.flush();
+  assert.equal(adoptState(ui.box).active, false, 'Esc 当场收起');
+  // 收起之后宿主重画了一次 → 面板发起一次观测，这条应答被扣住，也就是「在飞」。
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.pendingSnapshots() > 0, true, '得有一次观测真的在飞');
+  // 就在它飞着的时候，宿主又整份换了一份完全不同的队列，并且又重画了一次。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' }, { hash: 'O', name: 'O' });
+  ui.poke();
+  await ui.flush();
+  // 现在才让在飞的应答落地：它带的是换队列之前的那一份，必须被拒收。
+  ui.releaseSnapshots();
+  await ui.flush();
+  // 之后没有任何 DOM 变化 —— 新那份队列必须已经被问过。
+  assert.equal(adoptState(ui.box).active, true, '在飞观测期间换的新队列被吞掉了：选取器再也没弹');
+  assert.equal(adoptState(ui.box).count, 3, '要问的是新队列那 3 首，不是换之前的两首');
+  assert.notEqual(adoptState(ui.box).key, cancelledKey, '弹的必须是新那份，不是取消掉的那份');
 });
 
 // #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
