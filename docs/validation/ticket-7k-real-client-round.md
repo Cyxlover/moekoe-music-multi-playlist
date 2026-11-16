@@ -299,9 +299,11 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 
 还可以看到 worker 侧给了第二条同向的路径：`lists-bundle.js:1126-1133` 的 `async queueOffer()` 在 `await attach(); await session.settled();` **之后又调 `noteQueue()`**（`:967-977`），若 `dismissQueue` 尚未被 worker 处理，`seen.asked` 仍是 `false`，同一个 key 会被重新登记成 `pendingAdopt = { key: seen.key, lease: currentLease() }`，于是「取消」在 worker 侧被撤销，后续应答继续带 `offer`。
 
-**结论（三选一，按要求）**：**可复现**。5 次自然路径尝试复现 2 次（约 40%，含父代理要求的 3 次重试中的 b1 那一次）；且源码上唯一能同时解释「提示已是 `已取消同步`」与「弹窗仍 active」的链路，就是上面 1→2→3（worker 侧 `noteQueue` 是第二条同向路径）。**本轮只记录事实，不改产品代码**；建议另开修复票处理（重开条件：`closeAdopt` 之后到达的应答不应再 `openAdopt`，或 `closeAdopt` 记下「已取消的 key」并在 `openAdopt` 前比对）。
+**结论（三选一，按要求）**：**可复现**。5 次自然路径尝试复现 2 次（约 40%，含父代理要求的 3 次重试中的 b1 那一次）；且源码上唯一能同时解释「提示已是 `已取消同步`」与「弹窗仍 active」的链路，就是上面 1→2→3（worker 侧 `noteQueue` 是第二条同向路径）。**本轮只记录事实，不改产品代码**；已另开修复票 **#21（7l）** 处理，本轮不修、不等它。
 
-对 #17-A 判定的影响：C.3/C.4/C.8 的「Esc 真能取消」在正常路径上**通过**；本条是**同一条取消路径上的时序缺陷**，命中时表现为「Esc 后弹窗还在」，用户需再按一次 Esc——已如实记入判定表下方附注，不作为掩盖。
+现场快照保留在 `C:\Users\USER\.codex\scratch\moekoe-7k-dumps\stuck-panel-b1.json`（**不要删**，修好后要拿它对照）。
+
+对 #17-A 判定的影响：C.3/C.4/C.8 的「Esc 真能取消」在正常路径上**通过**；本条是**同一条取消路径上的时序缺陷**，命中时表现为「Esc 后弹窗还在」，用户需再按一次 Esc——已如实记入判定表下方附注，不作为掩盖。该缺陷**已开票 #21（7l）**，本轮不修；#21 合并后另行补一轮真机复验（由父代理发起）。
 
 ### C.7 Esc 路径零写入【真】
 
@@ -326,5 +328,62 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 
 附注（必须一并读）：
 
-1. **C.6 是同一条取消路径上的时序缺陷，已复现（5 次自然路径 2 次）**：命中时表现为「Esc 之后弹窗又被打开并停住」，用户需再按一次 Esc（第二次按必关，b1 实测）。所以本节的「Esc 真能取消」是**正常路径通过**，不是「取消永远一次生效」。
+1. **C.6 是同一条取消路径上的时序缺陷，已复现（5 次自然路径 2 次），已开票 #21（7l）待修**：命中时表现为「Esc 之后弹窗又被打开并停住」，用户需再按一次 Esc（第二次按必关，b1 实测）。所以本节的「Esc 真能取消」是**正常路径通过**，不是「取消永远一次生效」。
 2. 「播放全部」四个字在真机 UI 上不存在，本节用的是详情页 `div.actions` 的 `播放`（`button.primary-btn`）（C.1）。
+
+## D. #17-B 队列变化后的确认被拒【真】
+
+票面要求：弹窗打开之后队列又变了，此时点确认要给**中文短句**提示（不是裸 JSON）、弹窗不关、五个列表数字与「用这 N 首」的 N 刷新成新值、存储零写入；之后重选列表再确认要真的落地。
+
+### D.1 制造「弹窗打开后队列又变」
+
+1. 在**考研数学必考曲目**（10 首）上点详情页 `播放` → 队列变 10 首，选取器弹出：`data-adopt.active=true`、`count=10`、`counts=[491,0,0,0,0]`、`pick=null`、`canConfirm=false`、hint `选一个列表，用这 10 首整份覆盖它；其余列表不会变`、`key` 长 421 字符。
+2. **弹窗保持打开**不动它，再用真实 UI 把队列换成**我喜欢**（16 首）：导航「音乐库」→ 点卡片 → 点 `播放`。`queueLen` 由 10 变 **16**（`firstHash=3C7962FE…`、`lastHash=542756F3…`），当前曲换成 `FBD3F85F…`「拾忆」。
+3. 此时弹窗仍是**旧快照**（`count=10`，hint 仍写「这 10 首」）——因为 `isolated.js:586` 的 `if (adoptOffer) return;` 让 `queueTick` 在有待办时短路，这正是 #17-B 要处理的场景。
+
+### D.2 点确认 → 被拒，但给的是人话
+
+选「列表 3」后确认按钮从 `disabled=true` 变为可点（`pick=2`、`canConfirm=true`、`aria-pressed=true` 落在 `列表 3 (0)`），受信点击 `.moekoe-panel__adopt-confirm`：
+
+| 断言 | 实测 | 判定 |
+| --- | --- | --- |
+| 提示是中文短句 | `宿主队列已变化，已取消本次同步；请重新选择列表`（`p.moekoe-panel__adopt-hint` 与 `.moekoe-panel__output` 都是这句，hint 后面用全角空格接一句「选一个列表，用这 16 首…」） | ✅ |
+| 不是裸 JSON | 全文 **不含 `{`、不含 `}`、不含 `"`**，也不是裸的 `拒绝同步` 四个字 | ✅ |
+| 弹窗不关 | `data-adopt.active=true`、`.moekoe-panel__adopt` `hidden=false` | ✅ |
+| N 刷新成新值 | `data-adopt.count` 由 **10 → 16**；hint 里的「用这 N 首」同步变成「用这 16 首」 | ✅ |
+| 选择状态复位 | `pick` 由 2 回到 `null`、`canConfirm=false`（要求按新数字重选） | ✅ |
+| 存储零写入 | `state-after-reject.json` 规范哈希 `1DF3E2C0…`，与基线**完全一致** | ✅ |
+
+对应源码：`lists-bundle.js:794` `if (typeof key === 'string' && key !== '' && queueKey(entries) !== key) throw new Error('队列已变化：拒绝同步');` → `:1147-1153` 捕获后 `if (String(error?.message ?? error).includes('队列已变化')) result.kind = 'stale';` → `isolated.js:339` `readable()` 把它换成 `STALE_ADOPT`（`:338` 的中文整句）→ `:560-574` 写 `adoptProblem/adoptNotice`、重读 `ui.queueOffer()` 刷新 `view`、`openAdopt(seen.offer)` 换上新的 N，最后 `paintAdopt()` 让弹窗留在原地。
+
+一处只记观测：拒绝时 `data-view` 存的是失败结果对象 `{"ok":false,"kind":"stale","error":"队列已变化：拒绝同步"}`（`isolated.js:345` 把最后一次结果整体写进 `data-view`），而**用户可见的文案**在 `data-adopt.hint` / `.moekoe-panel__output`，是中文短句——即「裸 JSON」只存在于调试属性，没有漏到界面上。
+
+截图：`ui-adopt-rejected.png`。
+
+### D.3 按新数字重选并确认 → 真的落地
+
+在被拒的弹窗里重新选「列表 3」（`pick=2`、`count=16`、`canConfirm=true`），再点 `.moekoe-panel__adopt-confirm`：
+
+| 断言 | 实测 | 判定 |
+| --- | --- | --- |
+| 弹窗关闭 | `hidden=true`、`data-adopt.active=false` | ✅ |
+| 面板给成功提示 | `.moekoe-panel__hint` = `已同步到「列表 3」` | ✅ |
+| 列表 3 变成 16 首 | 存储 `lists[2].items.length=16`，首曲 `3C7962FE…`「爱的华尔兹」（= 我喜欢那 16 首的第一首） | ✅ |
+| 其余四个列表不动 | `items` 长度仍是 `491 / 0 / 0 / 0`（列表 2/4/5） | ✅ |
+| `current`/`browsing` 不变 | 仍是 `0` / `0` | ✅ |
+| 面板行文本刷新 | 面板五行实测为 `列表 1 (491)`、`列表 2 (0)`、`列表 3 (16)`、`列表 4 (0)`、`列表 5 (0)` | ✅ |
+| 存储确实写了 | `state-after-adopt-d.json` 规范哈希 `BF267348281D21B605DA8D7679532A6801FD8E28CEA031A66E49AEEAB71E5F93`（≠ 基线） | ✅（预期内唯一一次写入，G 节会还原） |
+
+截图：`ui-after-adopt.png`。
+
+**一处只记观测、不下结论**：落地之后 `data-ready.lists[2].count` 仍是 **0**，而存储与面板行都是 16。`data-ready` 是启动时那一次 `open()` 结果的快照（`isolated.js:665`、`:687`），面板行与 `data-view.lists` 才来自 worker 的实时视图。这一差异本轮只记录，不判为缺陷，但**下一轮若有人用 `data-ready` 判「列表有几首」会读错**，故在此显式写明。
+
+### D.4 本节判定
+
+| 票面断言 | 判定 | 依据 |
+| --- | --- | --- |
+| 队列变化后点确认给中文短句 | **通过** | D.2：`宿主队列已变化，已取消本次同步；请重新选择列表`，无 JSON 片段 |
+| 弹窗不关 | **通过** | D.2：`active=true`、`hidden=false`，且可继续选行/确认 |
+| 五个数字与 N 刷新 | **通过（N）** | D.2：`count` 10→16、hint 文案同步；五个列表数字本身在拒绝时没有变化（**因为这次没有写任何列表**，本就应该不变），落地后 D.3 实测刷新为 `491/0/16/0/0` |
+| 存储零写入（拒绝路径） | **通过** | D.2：规范哈希 = 基线 `1DF3E2C0…` |
+| 重选后真的落地 | **通过** | D.3：`lists[2].items.length=16`、其余列表与 `current`/`browsing` 不变 |
