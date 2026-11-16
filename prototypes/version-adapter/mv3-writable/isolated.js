@@ -264,6 +264,12 @@
   // 否则命令排队跑完后的重画会立刻把它盖掉。
   // #24（7o）：它和下面的 adoptProblem 一样，只属于那一次选取器动作 —— 生命周期见 command()。
   let adoptNotice = '';
+  // #25（7q）：上一条**播放尝试**的失败原因。播放失败是持久事实，可它只存在一次命令的
+  // 结果里（view.effect），而每条成功命令都会整体换掉 view —— 于是「点刷新/点列表名」这类
+  // 与播放无关的成功命令会把它顺手冲掉。这里把它单独记一份，只有下一次播放尝试产生了
+  // 新结果（成功 → 清空，失败 → 换成新原因）才替换。保存失败不需要这一份：
+  // 会话层的 saveError 对同一账号本来就是粘性的，每次 view.save 都会照实带出来。
+  let playProblem = '';
 
   const paint = () => {
     if (!view || view.ok !== true) return;
@@ -331,8 +337,13 @@
     // #24（7o）：优先级一个字没改，但「选取器刚给出的结果」这两位不再常驻 —— 它们只活到
     // 下一次成功命令（见 command()）或下一份选取器（见 queueTick()）为止；
     // 失败与保存失败是持久事实，仍然一直留到下一次同类结果。
-    const failed = view.effect && view.effect.kind === 'failed';
-    hint.textContent = failed ? '播放失败：' + view.effect.error
+    // #25（7q）：播放失败只在下一次**播放尝试**产生结果时才消失，所以提示链要读
+    // playProblem（跨命令保留的那一份），而不是当前这一轮命令的 view.effect —— 后者对
+    // 「点刷新/点列表名/拖动排序」这些命令一律是 null，读了就等于把失败事实吞掉。
+    const failed = view.effect && view.effect.kind === 'failed'
+      ? String(view.effect.error ?? '未知原因')
+      : playProblem;
+    hint.textContent = failed ? '播放失败：' + failed
       : view.save ? '保存失败：' + view.save
         : adoptProblem ? adoptProblem
           : adoptNotice ? adoptNotice
@@ -363,7 +374,23 @@
           return result;
         }
         const requested = result.effect;
-        view = { ...result, effect: await perform(requested) };
+        // #25（7q）：结果行（output）只说「最近一次命令的直接结果」。这一轮成功了，
+        // 上一条命令留下的那句拒绝说明就过期了 —— 必须在这里显式清空。
+        // 旧代码只在失败路径写 output、成功路径一辈子不碰它，于是真机上「右下角那行」
+        // 被一次被拒说明永久占住（ticket-7p-real-round3.md D 节）。
+        // 终态失败「列表读取失败：…」与菜单错误写在 command() 之外，只在这一行真正
+        // 跑过一次成功命令时才被清掉，符合「最近一次命令的直接结果」。
+        output.textContent = '';
+        const effect = await perform(requested);
+        // #25（7q）：播放失败只被「下一次播放尝试的结果」替换：
+        // 真的把歌交给宿主（kind === 'play'）才算一次尝试 —— 成功就清掉上一条失败，
+        // 失败就换成这次的原因；effect.kind === 'hint'（列表为空）根本没走到播放，
+        // 不算尝试，上一条失败仍然成立，一个字都不动。
+        // 与播放无关的成功命令（刷新/浏览/排序/重命名/移除/清空/选取器）一律不碰它。
+        if (requested && requested.kind === 'play') {
+          playProblem = effect && effect.kind === 'failed' ? String(effect.error ?? '未知原因') : '';
+        }
+        view = { ...result, effect };
         // #23（7n）：result 里的 currentSong 是命令**开始时** sync() 取到的快照，画的是点歌之前的那一首；
         // 而走到这里的 'play' 已经过了 confirmStarted（宿主真的出声了，规格 16/18）。
         // 此刻就把当前曲换成刚播的这一首，紧接着的 paint() 才能立刻把该行标成正在播放，
