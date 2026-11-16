@@ -88,6 +88,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     for (const [id, item] of due) { timers.delete(id); item.fn(); }
   };
   const requests = [];
+  // 请求 id 必须唯一：夹具会用 holdSnapshots 把应答扣在手里，而「requests.length + 1」在扣住期间
+  // 会被算成同一个数，两条在途请求就撞成一个 id —— 先到的那条再也等不到应答（测试自己挂死）。
+  let idSeq = 0;
   const panelListeners = {};
   const box = node('aside');
   const window = {
@@ -116,7 +119,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   vm.runInNewContext(PANEL, {
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
-    chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
+    chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
     setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
     clearTimeout: id => { timers.delete(id); }, __moekoeLists: { createLists }
   });
@@ -762,6 +765,7 @@ async function injectTwice({ seed, signedOut = false } = {}) {
   await import(`${WORKER}?v=${Math.random()}`);
 
   const requests = [];
+  let idSeq = 0;
   const messageListeners = [];
   const body = { children: [], append(item) { body.children.push(item); } };
   const document = {
@@ -784,7 +788,7 @@ async function injectTwice({ seed, signedOut = false } = {}) {
   const context = vm.createContext({
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
-    chrome: globalThis.chrome, crypto: { randomUUID: () => String(requests.length + 1) },
+    chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
     setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
   });
   const flush = async () => {
