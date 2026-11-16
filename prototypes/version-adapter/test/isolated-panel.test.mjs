@@ -251,6 +251,57 @@ test('clicking a song in the browsed list makes it current and actually starts t
   assert.equal(ui.doc().accounts['900000001'].current, 1);
 });
 
+// ---- 本票（#23）：点歌之后面板立刻显示正在播放，不用再点「刷新」 ----
+// 根因：命令开始时 sync() 取到的快照画的是点歌**之前**的当前曲（isolated-lists.mjs:102），
+// 而 confirmStarted 通过之后重画的那一次仍然用这份旧快照 —— 用户于是要先点「刷新」才看得见高亮。
+test('clicking a song marks that row as playing right away, without pressing refresh', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  // 列表 2 里就是宿主的当前曲 A 加上待点的 Z：改之前 A 高亮，点完 Z 之后该轮到 Z。
+  account.lists[1].items.push(online('A'), online('Z'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  await named(ui.box, '列表 2', 'button')[0].click(); await ui.flush();
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 1, '进面板时宿主的当前曲就在高亮');
+  assert.equal(named(songRows(ui.box)[1], '（正在播放）').length, 0);
+  await named(songRows(ui.box)[1], '• Z', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.deepEqual(painted.effect, { kind: 'play', hash: 'Z' });
+  // 整个用例没有点过「刷新」：这一轮重画就必须把刚点的那首算作当前曲。
+  assert.deepEqual(painted.currentSong, online('Z'), '点歌成功之后当前曲要当场变成刚点的那首');
+  assert.equal(named(songRows(ui.box)[1], '（正在播放）').length, 1, '刚点的那一行要立刻写出「正在播放」');
+  assert.equal(named(songRows(ui.box)[1], '正在播放', 'span').length, 1, '右侧的播放标记也要立刻出现');
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 0, '上一首的高亮要立刻撤掉');
+  assert.equal(named(songRows(ui.box)[0], '正在播放', 'span').length, 0);
+});
+
+// 反向：宿主没真的开播（#18 现场：current 被乐观改成目标歌、位置一动不动）时，
+// 当前曲必须保持命令开始时的原值，一行都不许被标成正在播放。
+test('a song click the host never really starts leaves the playing highlight exactly where it was', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('B', 'B'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    stallPlay: true
+  });
+  await named(ui.box, '列表 2', 'button')[0].click(); await ui.flush();
+  const before = view(ui.box).currentSong;
+  assert.deepEqual(before, online('A'), '命令开始时宿主正在放的是 A');
+  await named(songRows(ui.box)[0], '• B', 'button')[0].click(); await ui.flush();
+  const painted = view(ui.box);
+  assert.equal(painted.effect.kind, 'failed', '没出声就是失败');
+  assert.equal(painted.effect.reason, 'not-started');
+  assert.deepEqual(painted.currentSong, before, '播放失败时当前曲必须保持原值');
+  assert.equal(named(ui.box, '（正在播放）').length, 0, '失败时一行都不许被标成正在播放');
+  assert.equal(exact(ui.box, '正在播放', 'span').length, 0, '失败时也不许出现播放标记');
+  assert.deepEqual(songRows(ui.box).map(row => row.children[0].textContent), ['• B'], '歌曲行维持原样');
+});
+
 test('a save the worker refuses is shown on the panel', async () => {
   const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }] } });
   const input = all(ui.box).find(item => item.tagName === 'input');
