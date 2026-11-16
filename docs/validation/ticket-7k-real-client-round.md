@@ -207,6 +207,8 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 
 因此本轮用**宿主自己的 `播放` 按钮**触发整体替换：`Input.dispatchMouseEvent` 发 `mouseMoved → mousePressed → mouseReleased`（`button:'left'`, `clickCount:1`），坐标取 `getBoundingClientRect()` 中心（实测 451,290），返回 `topIsSelf:true`（命中元素即目标本身，未被插件面板遮挡）。**没有退化成 JS 直调 `addPlaylistToQueue`**。
 
+> 措辞约定：本节所有「点 `播放`」一律指**详情页 `div.actions` 里的 `播放`（`button.primary-btn`）**。这就是本版 UI 里触发整体替换的入口，与票面写的「播放全部」是同一类操作；**本版 UI 的实际文案是「播放」，「播放全部」这四个字在真机界面上并不存在**（见上表）。请不要把本节记成「播放全部已验证」。
+
 换的两个歌单（都不是当前那 491 首，原因见 `prototypes/version-adapter/mv3-writable/lists-bundle.js:232-251`：`classifyQueue` 在长度相同且逐位 key 相同时返回 `same`，不会弹选取器）：
 
 | 歌单 | URL | 首数 | 实测队列 |
@@ -267,17 +269,39 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 2. **【源码】**插件只在捕获阶段拦 Esc、别的键一概放行（`isolated.js:426-432`：`if (code !== 'Escape' && code !== 'Esc') return;`），且弹窗关掉就摘监听（`:433`、`:695` 的 `bindDocumentKeys(false)`），不留常驻吞键；宿主 `PlayerControl` 是在 document 上按**冒泡阶段**注册 keydown，捕获阶段必然先跑。
 3. **【真】秒级采样**：Esc 前后 `playing` 一直是 `true`、`current.hash` 未变、进度继续自然前进（`82.403345 → 86.924279`），没有出现暂停/切歌/跳转。
 
-### C.6 一次「取消后又被重新打开」的现场（只记观测，不下结论）
+### C.6 Esc 取消后选取器被重新打开【真+源码，可复现】
 
-同一套动作在 21:29–21:31 的一次尝试里出现了异常：焦点已在 `body`、Esc 已派发，面板提示已经是 `已取消同步`（说明 `closeAdopt` 跑过），但 `data-adopt.active` 仍是 `true`、`hidden` 仍是 `false`，并且 **30 秒后仍停在打开状态**；此后按 C.4 重做同一步骤（21:32:37）则 +200 ms 内关闭、+1000 ms 仍关闭，**两次重试均正常**。
+这条不是花絮：同一套自然操作（真点导航 → 真点卡片 → 真点 `播放` → 真点头部把焦点移回 `body` → 真 `Escape`）在真机上**会以一定比例出现「Esc 之后弹窗仍开着」**。共 5 次自然路径尝试，其中 **2 次复现**（22:51 之前那次与 b1），另外 3 次正常关闭：
 
-只记观测与源码上的可疑路径，不判缺陷：
+| 时刻（Esc） | 歌单 / 首数 | 焦点在 body | +300 ms | +1 s | +3 s | +10 s | 结果 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 21:29–21:31（首见） | 考研数学必考曲目 / 10 | 是 | active | active | active | active（>30 s 仍开） | **复现** |
+| 21:32:37.859 | 考研数学必考曲目 / 10 | 是 | 关 | 关 | — | — | 正常 |
+| 21:51:21.155（b1） | 苏音唯美，爱泷不悔 / 58 | 是 | active | active | active | active（到 22:00 前一直开） | **复现** |
+| 21:58:38.024（b2） | 考研数学必考曲目 / 10 | 是 | 关 | 关 | 关 | 关 | 正常 |
+| 21:59:59.583（b3） | 苏音唯美，爱泷不悔 / 58 | 是 | 关 | 关 | 关 | 关 | 正常 |
 
-- `isolated.js:524-541` `closeAdopt` 先把 `adoptOffer` 置空再异步 `ui.dismissQueue(offer.key)`；
-- `:515-521` `openAdopt` 用 `same = adoptOffer && adoptOffer.key === offer.key` 判「同一次替换」，`adoptOffer` 已被置空时恒为 `false`，于是任何**已在飞**的 `ui.queueOffer()` 应答到达时都会重新打开选取器；
-- `:583-599` `queueTick` 开头有 `if (adoptOffer) return;`，重开之后没有人再把它关掉，直到下一次 DOM 变化触发新的 tick。
+复现时的实测细节（b1，`C:\Users\USER\.codex\scratch\moekoe-7k-dumps\stuck-panel-b1.json`）：
 
-即：这是一次**时序相关、未能稳定复现**的现象（猜测是「Esc 时正好有一次 `queueOffer` 观测在飞」，尚未证实），本轮不据此判定 #17-A 未通过，但把它记录在此，供 #17 后续单独排查。
+| 项 | 值 |
+| --- | --- |
+| `data-adopt.active` / `hidden` | `true` / `false`（+300 ms 起直到 +10 s 不变） |
+| 面板提示 `p.moekoe-panel__hint` | **`已取消同步`** —— 只有 `closeAdopt` 会写这句（`isolated.js:531/:538`），所以「Esc 没生效」可以排除，实际是**关掉之后又被打开** |
+| `data-view` | 存在，527 字符（键：`accountId,current,browsing,lists,effect,save,hint,playing,currentSong`） |
+| 确认按钮 | `pick=null` 故 `disabled=true`；点 `[data-moekoe-adopt-row="2"]` 后 `pick=2`、按钮**变为可点** → 卡住的弹窗仍是活的，用户没有被锁死 |
+| 再按一次 Esc | **可关**：+400 ms `active=false`/`hidden=true`，+3 s 仍关 |
+
+**源码判断（【源码】，可判定）**：代码结构上这是一条真实存在的路径，三个环节缺一不可——
+
+1. `isolated.js:524-541` `closeAdopt(dismiss)` 先把 `adoptOffer / adoptPick / adoptSource / adoptProblem` 全部清空，**然后才**异步发 `ui.dismissQueue(offer.key)`；
+2. 与此同时，`queueTick()`（`isolated.js:583-599`）里可能正有一次 `const seen = await ui.queueOffer()` 在飞；应答到达时若有 `seen.offer`，就走 `:591-595` 的 `openAdopt(seen.offer)`。而 `openAdopt`（`:515-521`）用 `const same = adoptOffer && adoptOffer.key === offer.key;` 判断「是不是同一次替换」，此时 `adoptOffer` 已被 ① 清成 `null`，`same` 恒为 `false` → 重新 `adoptOffer = offer` → `paintAdopt()` 把 `hidden` 改回 `false`，弹窗重开；
+3. 重开之后 `queueTick()` 开头的 `if (adoptOffer) return;`（`:586`）让后续观测全部短路，**没有任何机制再把弹窗关掉**，所以它会一直停在那里，直到用户再按一次 Esc 或点取消。
+
+还可以看到 worker 侧给了第二条同向的路径：`lists-bundle.js:1126-1133` 的 `async queueOffer()` 在 `await attach(); await session.settled();` **之后又调 `noteQueue()`**（`:967-977`），若 `dismissQueue` 尚未被 worker 处理，`seen.asked` 仍是 `false`，同一个 key 会被重新登记成 `pendingAdopt = { key: seen.key, lease: currentLease() }`，于是「取消」在 worker 侧被撤销，后续应答继续带 `offer`。
+
+**结论（三选一，按要求）**：**可复现**。5 次自然路径尝试复现 2 次（约 40%，含父代理要求的 3 次重试中的 b1 那一次）；且源码上唯一能同时解释「提示已是 `已取消同步`」与「弹窗仍 active」的链路，就是上面 1→2→3（worker 侧 `noteQueue` 是第二条同向路径）。**本轮只记录事实，不改产品代码**；建议另开修复票处理（重开条件：`closeAdopt` 之后到达的应答不应再 `openAdopt`，或 `closeAdopt` 记下「已取消的 key」并在 `openAdopt` 前比对）。
+
+对 #17-A 判定的影响：C.3/C.4/C.8 的「Esc 真能取消」在正常路径上**通过**；本条是**同一条取消路径上的时序缺陷**，命中时表现为「Esc 后弹窗还在」，用户需再按一次 Esc——已如实记入判定表下方附注，不作为掩盖。
 
 ### C.7 Esc 路径零写入【真】
 
@@ -300,4 +324,7 @@ Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlis
 | Esc 不触发宿主播放器快捷键 | **通过（真+源码）** | C.5：`settings.shortcuts` 无 Esc；秒级采样无暂停/切歌 |
 | 取消路径零写入 | **通过** | C.7，两次快照规范哈希均等于基线 |
 
-附注（不作为判定依据）：C.6 的一次「取消后重开」现场；「播放全部」在真机 UI 上无字面按钮，改用详情页 `播放`（C.1）。
+附注（必须一并读）：
+
+1. **C.6 是同一条取消路径上的时序缺陷，已复现（5 次自然路径 2 次）**：命中时表现为「Esc 之后弹窗又被打开并停住」，用户需再按一次 Esc（第二次按必关，b1 实测）。所以本节的「Esc 真能取消」是**正常路径通过**，不是「取消永远一次生效」。
+2. 「播放全部」四个字在真机 UI 上不存在，本节用的是详情页 `div.actions` 的 `播放`（`button.primary-btn`）（C.1）。
