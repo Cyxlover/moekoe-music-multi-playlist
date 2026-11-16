@@ -66,6 +66,16 @@ test('the persisted description round-trips through the host object and carries 
     assert.equal(text.includes('handle'), false);
     assert.equal(text.includes('file'), false, '绝不把 File 带进可恢复数据');
   }
+  // #22（7m）：显示用的歌手与封面是**播放时**从宿主队列/currentSong 只读取来的临时值，
+  // 不进持久化描述。宿主对象只带身份（来源标记 + hash + 名字），所以列表存下来、
+  // 换账号、换版本之后仍能重建同一条身份；真实 author/img 由 bridge 的 metadata() 在
+  // 点播/追加那一刻现取现用，取不到就不传，让宿主走默认分支。
+  for (const entry of cases.map(([e]) => e)) {
+    const shape = hostSong(entry);
+    for (const key of ['author', 'img', 'cover', 'timeLength']) {
+      assert.equal(Object.hasOwn(shape, key), false, entry.source + ' 的持久化描述不该带显示字段 ' + key);
+    }
+  }
 });
 
 // ---- 本地：能不能开播只看两条宿主事实 ----

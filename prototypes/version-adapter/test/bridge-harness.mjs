@@ -1,0 +1,102 @@
+// 把**真的** mv3-writable/capability-main.js 装进一个 vm，只替换浏览器 API（XHR / crypto /
+// 定时器）与宿主对象。不能替换 adapter 的任何函数：那样测的就不是生成物了。
+//
+// 供 capability-limits.test.mjs（#15）与 playback-metadata.test.mjs（#22）共用：
+// 两个文件都必须跑 `node mv3-writable/build-main.mjs` 之后的那份生成物，所以只读一次文件。
+// `calls` 记录每次宿主入口的**完整实参**（含 undefined），用来钉住点播/追加交给宿主的
+// 歌手与封面；`plays` 保持只有 {source, hash} 的旧形状，既有断言原样可用。
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { BUILD } from '../adapter.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const writable = path.join(here, '..', 'mv3-writable');
+export const mainSource = await fs.readFile(path.join(writable, 'capability-main.js'), 'utf8');
+export const bridgeTemplate = await fs.readFile(path.join(writable, 'capability-bridge.txt'), 'utf8');
+
+const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(byte, 16)));
+
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' } } = {}) {
+  const plays = [];
+  const pauses = [];
+  const calls = [];
+  const outbox = [];
+  const listeners = {};
+
+  const player = {
+    currentSong: { ...currentSong },
+    playing: true,
+    pause: async () => { pauses.push(true); player.playing = false; },
+    addSongToQueue: async (...args) => {
+      const [hash, name] = args;
+      calls.push({ entry: 'addSongToQueue', args });
+      plays.push({ source: 'online', hash });
+      player.currentSong = { hash, name, author: args[3], img: args[2] };
+      player.playing = true;
+    },
+    addLocalMusicToQueue: async target => {
+      calls.push({ entry: 'addLocalMusicToQueue', args: [target] });
+      plays.push({ source: 'local', hash: target.hash });
+      player.currentSong = { isLocal: true, hash: target.hash, name: target.name };
+      player.playing = true;
+    },
+    addCloudMusicToQueue: async (...args) => {
+      const [hash, name] = args;
+      calls.push({ entry: 'addCloudMusicToQueue', args });
+      plays.push({ source: 'cloud', hash });
+      player.currentSong = { isCloud: true, hash, name, author: args[2], timeLength: args[3], img: args[4] };
+      player.playing = true;
+    }
+  };
+  const playerComponent = { type: { __name: 'PlayerControl' }, exposed: player, subTree: null };
+  const auth = { UserInfo: { userid: '900000001' }, $subscribe: () => () => {} };
+  const stores = new Map([['MoeData', auth], ['MusicQueue', { getQueue: () => queue }]]);
+  const app = { config: { globalProperties: { $pinia: { _s: stores } } } };
+  const appRoot = {
+    isConnected: true,
+    __vue_app__: app,
+    _vnode: { component: { appContext: { app }, subTree: { component: playerComponent } } }
+  };
+
+  const origin = 'http://127.0.0.1';
+  const window = {
+    addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
+    removeEventListener: () => {},
+    postMessage: message => outbox.push(message)
+  };
+  const document = {
+    location: { origin, protocol: 'http:', pathname: '/index.html' },
+    querySelectorAll: selector => selector === 'script[type="module"][src]'
+      ? [{ src: `${origin}/${BUILD.script}` }]
+      : [appRoot]
+  };
+
+  const sandbox = {
+    window, document,
+    location: { hostname: '127.0.0.1', protocol: 'http:', pathname: '/index.html', origin },
+    // 桥每次动作都会先验前端指纹；验的是本机安装包里那个前端，夹具拿不到它的字节，
+    // 所以让 digest 直接返回 BUILD.sha256 —— 被替换的只有「读文件算哈希」这一件事。
+    crypto: { subtle: { digest: async () => hexBytes(BUILD.sha256).buffer } },
+    XMLHttpRequest: class { open() {} send() { this.status = 200; this.response = new ArrayBuffer(8); this.onload(); } },
+    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    URL, console
+  };
+  vm.runInNewContext(mainSource, sandbox, { filename: 'capability-main.js' });
+
+  let seq = 0;
+  const ask = (action, payload) => new Promise((resolve, reject) => {
+    seq += 1;
+    const id = `${String(seq).padStart(8, '0')}-0000-4000-8000-000000000000`.slice(0, 36);
+    const timer = setTimeout(() => reject(new Error('桥没有回应')), 1000);
+    const index = outbox.length;
+    for (const fn of listeners.message || []) fn({ source: window, origin, data: { channel: 'moekoe-capability-request', action, id, payload } });
+    const poll = () => {
+      const hit = outbox.slice(index).find(message => message.id === id);
+      if (hit) { clearTimeout(timer); resolve(hit.result); } else setImmediate(poll);
+    };
+    poll();
+  });
+  return { ask, plays, pauses, calls, player };
+}
