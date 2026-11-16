@@ -204,6 +204,30 @@ EXIT=0
 
 重新生成后 `git status --porcelain` 为空，`git hash-object <工作树文件>` 与 `git rev-parse HEAD:<同一路径>` 都是 `beb5f108e2685401b15b39da4031b447b39f2344` —— 生成物 = 源码。
 
+### 5.1 打包
+
+`isolated.js` / `isolated-lists.mjs` / `lists-bundle.js` 都变了，所以按票面重打包（`node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`，连跑两次字节数与 SHA-256 相同）：
+
+| | 值 |
+| --- | --- |
+| ZIP | `moekoe-multi-playlist-1.0.0.zip` |
+| 字节 | 61190 |
+| SHA-256 | `6ac328c06dc6477edc870842fbaf42502dc523cfb2b5133f2fd3685f19464ed1` |
+| `verify-package.mjs` | `ok: true`、`errors: []` |
+
+六条目逐个与 `git cat-file blob HEAD:prototypes/version-adapter/mv3-writable/<f>` 比字节，全部 equal、CR 计数 0：
+
+| 条目 | 字节 | blob |
+| --- | --- | --- |
+| `manifest.json` | 783 | `9e6894a09a7a9747deb7ffa3c6ee60eee182bbe0` |
+| `panel.css` | 12037 | `dbc51102960e11badc156e5eed67ae515f4df22a` |
+| `worker.js` | 24129 | `0a8f89c02d643b2ae5b20f73828c045695a4dc01` |
+| `lists-bundle.js` | 71312 | `beb5f108e2685401b15b39da4031b447b39f2344` |
+| `isolated.js` | 39942 | `4bd8b7a7af2553c52ed18bc80bd12c0bc852fda9` |
+| `capability-main.js` | 25888 | `fdbb8a23ce8423cad7f2206827d8ad59bca67301` |
+
+旧包 59555 B / `7922119a6d6460d1c26ec7899de533ac7af55672ed7252b02dc64f39c3404df5`（#18 那一版）已改名留档为 `moekoe-multi-playlist-1.0.0-before-7h-fix.zip`。
+
 ---
 
 ## 6. 分级
