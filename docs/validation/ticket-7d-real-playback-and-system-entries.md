@@ -467,3 +467,29 @@ ASAR 中 `MediaNextTrack` / `MediaPreviousTrack` / `MediaPlayPause` / `MediaStop
 - 因此「同列表跨来源同 hash 三选」判 **不适用**，理由：**用户账号内不存在跨来源同 hash 的真实歌曲对，在不伪造 hash 的前提下无法构造**。不伪造 hash 强行凑一条。
 
 ---
+
+## 9. F：失败与模式
+
+### 9.1 单曲循环下的追加「不断音、不插队、不自动开播」：未做（入口无法触发）
+
+- 能测的部分：把播放模式真的切到「单曲循环」（点播放条模式按钮 → 菜单里点「单曲循环」），`localStorage.player_playback_mode` 由 `"0"` 变为 **`"2"`**，并在整个观测窗口内保持；窗口期内《伤心太平洋》`CF652DD52EF0AC8B4449CB39FF04A7DD` 连续播放，音频 `currentTime` 从 `161.886046` 单调走到 `168.568885`（`paused:false`, `readyState:4`, src 不变），队列 491 未动 —— 说明单曲循环本身不打断。
+- **缺的那一步**：这一项要验的是「在单曲循环下，通过插件入口**追加**一条后不断音」，必须先能触发插件那条「添加到播放列表」右键入口。实测打不开：
+  1. 首页「每日推荐」的 `div.song-item` 行（`div.song-info > div.song-title`，如「因为了解」`(533,611)`）用**可信右键**（`Input.dispatchMouseEvent` 的 `mousePressed/mouseReleased button:right`）点击后，DOM 里只出现常驻容器（`app-header` / `player-container` / `moekoe-panel`），**没有任何上下文菜单**（`menuItems` 无「添加到播放列表」，`hasAddEntry=false`）。
+  2. 队列抽屉（`.queue-popup`）里的行右键同样无菜单。
+  3. 早期用合成 `MouseEvent('contextmenu')` 也打不开（合成事件被宿主忽略）。
+- 结论：**未做（入口无法触发）**。本项「单曲循环下追加不切歌」的 UI 路径在本机真实客户端上无法走到，只保留了「单曲循环本身不断音」的旁证。追加语义本身在隔离夹具（`docs/validation/ordinary-queue-file-fixture.md`，ticket #2/#13）里已有断言，但那不是真实客户端证据，不拿来冒充。
+
+### 9.2 断网失败路径【真】（发现产品缺陷，只记录不修）
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7d-cdp\f2-offline.mjs`：在**同一个 CDP 会话**里 `Network.enable` + `Network.emulateNetworkConditions({offline:true, latency:0, downloadThroughput:0, uploadThroughput:0})`（会话级设置，换连接即失效，所以必须同会话），再点面板列表 1 第 0 行（在线《伤心太平洋》），抓 9 秒，最后恢复在线。
+
+- 插件侧结果：`data-view.effect = {kind:"play", hash:"CF652DD52EF0AC8B4449CB39FF04A7DD"}` —— 插件把这次播放判为**成功**；`listCounts [491,4,0,0,0]`（条目保留，符合"失败要保留条目"）。
+- 但**记录被写脏**：`recordsAfter[0]` 从 `E5CC5B3EFAF927A85B97EDADD3266239` 变成 `CF652DD52EF0AC8B4449CB39FF04A7DD` —— 给一首根本没播起来的歌记了"当前曲"。
+- 宿主侧事实：`current_song` 仍是上一首云盘 `3E00DF5DFB494158C17EB37370C15EC6`，`player_progress = "0"`，队列 491 —— **宿主实际没有切到那首歌**。Media 域在约 5 秒内出现**几十次** `playerCreated` → `kLoad http://fs.youthandroid2.kugou.com/...flac` → `kWebMediaPlayerDestroyed` 的循环（宿主自己在上游取流失败后反复重建播放器重试）。
+- 结论：**断网时插件把失败报成 `play` 成功并写了列表记录**，违反规格 16/18「返回的 song 对象 ≠ 真正开播、不得把失败当成功」。这是**产品缺陷**，按父代理要求只记录不修，列入 §12 移交项。宿主的重建重试循环也一并记录（宿主行为，非插件）。
+
+### 9.3 账号切换时宿主在途云盘请求仍开播：未做
+
+不改账号数据、不登出真实账号是本票红线，因此没有做真实账号切换。该项在 `docs/validation/ordinary-queue-file-fixture.md` 的隔离夹具里已有结论（`ordinary-clear-host-pending`：插件无权取消已进入宿主的播放任务），本票如实记为**未做（会触碰真实账号数据，超出授权）**，并把该已知结论原样移交 §12。
+
+---
