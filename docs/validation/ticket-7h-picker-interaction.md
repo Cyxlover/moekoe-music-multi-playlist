@@ -95,7 +95,7 @@ const bindDocumentKeys = on => {
 }
 ```
 
-同文件 `noteQueue()` 补一条：`kind:'same'` 但 `key` 变了时把 `pendingAdopt` 换成新 key。原因是 `observeQueue()` 每次观测都推进基线，第二次看到同一份（已经变过的）队列会返回 `kind:'same'` + 新 key；不补这一步，被拒之后用户再点确认只会被永远拒绝下去。
+本票**没有**改 `noteQueue()`。`42b1c9f..0f9010b` 里 `isolated-lists.mjs` 的改动只有上面 `catch` 块那 8 行，`noteQueue()` 函数体与基线逐字相同。拒绝之后仍能重新确认，由新增用例的最后一条断言钉住（重选列表 → 再确认 → 真的落地且弹窗收起），不是靠补位。
 
 `prototypes/version-adapter/mv3-writable/isolated.js`：
 
@@ -120,7 +120,7 @@ const bindDocumentKeys = on => {
 
 ### 3.1 A（`test/isolated-panel.test.mjs`：`Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards`）
 
-红（实现前，断言还是 `getAttribute('tabindex')` 那版）：
+红（实现前，断言当时写成 `getAttribute('tabindex')`；下一条是同一断言改成 `tabIndex` 属性后的写法，**不是断言被改过，是同一断言的两种写法**）：
 
 ```
 ✖ Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards (3.8658ms)
@@ -130,7 +130,7 @@ const bindDocumentKeys = on => {
     expected: '-1',
 ```
 
-红（定稿形态，把 `tabIndex` / `focus()` / `bindDocumentKeys` 三行临时注掉再跑）：
+红（定稿形态：把 `tabIndex` / `focus()` / `bindDocumentKeys` 三行临时注掉再跑，断言写成 `tabIndex` 属性的同一条件）：
 
 ```
 ✖ Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards (11.0056ms)
@@ -195,7 +195,7 @@ EXIT=0
 
 ## 5. 生成物
 
-本票改了 `isolated-lists.mjs`（`kind:'stale'` + `noteQueue()` 的新 key 补位），所以必须重跑 `node mv3-writable/build-isolated.mjs`。判定用 `git hash-object`（`core.autocrlf=true`，工作树是 CRLF，磁盘 SHA-256 不作数）：
+本票改了 `isolated-lists.mjs`（仅 `kind:'stale'` 归一，8 行），所以必须重跑 `node mv3-writable/build-isolated.mjs`。判定用 `git hash-object`（`core.autocrlf=true`，工作树是 CRLF，磁盘 SHA-256 不作数）：
 
 | | `prototypes/version-adapter/mv3-writable/lists-bundle.js` |
 | --- | --- |
@@ -203,6 +203,30 @@ EXIT=0
 | 收尾（重新生成后） | `beb5f108e2685401b15b39da4031b447b39f2344` |
 
 重新生成后 `git status --porcelain` 为空，`git hash-object <工作树文件>` 与 `git rev-parse HEAD:<同一路径>` 都是 `beb5f108e2685401b15b39da4031b447b39f2344` —— 生成物 = 源码。
+
+### 5.1 打包
+
+`isolated.js` / `isolated-lists.mjs` / `lists-bundle.js` 都变了，所以按票面重打包（`node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`，连跑两次字节数与 SHA-256 相同）：
+
+| | 值 |
+| --- | --- |
+| ZIP | `moekoe-multi-playlist-1.0.0.zip` |
+| 字节 | 61190 |
+| SHA-256 | `6ac328c06dc6477edc870842fbaf42502dc523cfb2b5133f2fd3685f19464ed1` |
+| `verify-package.mjs` | `ok: true`、`errors: []` |
+
+六条目逐个与 `git cat-file blob HEAD:prototypes/version-adapter/mv3-writable/<f>` 比字节，全部 equal、CR 计数 0：
+
+| 条目 | 字节 | blob |
+| --- | --- | --- |
+| `manifest.json` | 783 | `9e6894a09a7a9747deb7ffa3c6ee60eee182bbe0` |
+| `panel.css` | 12037 | `dbc51102960e11badc156e5eed67ae515f4df22a` |
+| `worker.js` | 24129 | `0a8f89c02d643b2ae5b20f73828c045695a4dc01` |
+| `lists-bundle.js` | 71312 | `beb5f108e2685401b15b39da4031b447b39f2344` |
+| `isolated.js` | 39942 | `4bd8b7a7af2553c52ed18bc80bd12c0bc852fda9` |
+| `capability-main.js` | 25888 | `fdbb8a23ce8423cad7f2206827d8ad59bca67301` |
+
+旧包 59555 B / `7922119a6d6460d1c26ec7899de533ac7af55672ed7252b02dc64f39c3404df5`（#18 那一版）已改名留档为 `moekoe-multi-playlist-1.0.0-before-7h-fix.zip`。
 
 ---
 
@@ -213,7 +237,7 @@ EXIT=0
 | `Esc` 在 `document` 捕获阶段被吃掉、不冒到宿主替身监听器、关掉后监听摘除、焦点在 `body` 时同样能关 | **【隔离】**（复制运行时 + 真实 1.7.2 `app.asar` 的 file 夹具，真实 Chromium + 真实 `loadExtension()`） |
 | 弹窗弹出时 `tabIndex === -1`、焦点在弹窗内 | **【隔离】** |
 | 拒绝写中文短句、五个数字与 N 刷新、弹窗保持打开、零写入 | **【规则】**（Node 假 DOM，`isolated-panel.test.mjs`） |
-| `kind:'stale'` 的归一、`noteQueue()` 的 key 补位 | **【规则】**（Node） |
+| `kind:'stale'` 的归一 | **【规则】**（Node） |
 | `adoptQueue` 的保护逻辑未变（双次 `assertCurrent` + `queueKey` 复查） | **【源码】**（仓库源码） |
 | 文档与实现对齐（`data-moekoe-adopt-source` 只在冲突时出现） | **【源码】**（`isolated.js` 的 `paintAdopt()`） |
 
