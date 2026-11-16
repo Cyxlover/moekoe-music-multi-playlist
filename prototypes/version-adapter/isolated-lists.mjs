@@ -12,6 +12,10 @@ export function createLists({ capability, worker }) {
   // 就会把基线推进到当前队列：只算一次的话，没等用户回答，第二次观测就变成「没变化」，
   // 提示会凭空消失。这里只存观测到的事实与当时的租约，不含任何列表数据（要求 1）。
   let pendingAdopt = null;
+  // #21：用户取消过的那一份替换，按 queueKey 记成作废。它必须比 pendingAdopt 与 adapter 的 asked
+  // 活得更久——取消的往返是异步的，而「取消之后才落地的观测应答」正是在这段缝里把弹窗叫回来的。
+  const cancelledKeys = new Set();
+  const isCancelled = key => typeof key === 'string' && key !== '' && cancelledKeys.has(key);
   const accountListeners = new Set();
   // 会话只认这个代理：账号与队列都来自 MAIN 的快照，代次由本层在账号变化时推进。
   // 它不持有任何宿主对象，rawQueue() 交回的是由来源描述重建的歌对象。
@@ -68,6 +72,8 @@ export function createLists({ capability, worker }) {
       generation += 1;
       // 换了账号：上一个账号还没处理的「队列整体替换」作废，绝不能拿它去问新账号（要求 8）。
       pendingAdopt = null;
+      // 作废标记同理属于上一个账号：新账号的队列是另一回事，不能被旧 key 压着不问。
+      cancelledKeys.clear();
       for (const fn of accountListeners) fn({ id: accountId, generation });
     }
     return snapshot;
@@ -103,7 +109,7 @@ export function createLists({ capability, worker }) {
   // 选取器要显示的信息：会覆盖成几首、是不是超限（要求 6）、有没有跨来源同 hash 需要选（要求 7）。
   // 只读：算不出来（列表未就绪）就先不给数量，面板照常能弹出并让用户取消。
   function offerView() {
-    if (!pendingAdopt) return null;
+    if (!pendingAdopt || isCancelled(pendingAdopt.key)) return null;
     const offer = {
       key: pendingAdopt.key,
       lease: pendingAdopt.lease ? { ...pendingAdopt.lease } : null,
@@ -158,7 +164,9 @@ export function createLists({ capability, worker }) {
   function noteQueue() {
     let seen;
     try { seen = session.observeQueue(); } catch { return null; }
-    if (seen.kind === 'replace' && !seen.asked) {
+    // 取消作废过的那一份，哪怕应答迟到也不许再挂回来（#21）。
+    if (pendingAdopt && isCancelled(pendingAdopt.key)) pendingAdopt = null;
+    if (seen.kind === 'replace' && !seen.asked && !isCancelled(seen.key)) {
       pendingAdopt = { key: seen.key, lease: currentLease() };
     } else if (seen.kind === 'replace' || seen.asked) {
       // 已经被用户取消过的那一次替换，或旧账号遗留的待办：都不许再弹（要求 5、8）。
@@ -345,9 +353,13 @@ export function createLists({ capability, worker }) {
       }
     },
     // 取消：记下「这次替换已经问过了」，同一次替换不再反复弹（要求 5）。取消不写任何列表。
-    // 和别的方法一样交回一份完整视图：面板把每次结果都当成新的 view 用，缺字段会让它画不出来。
+    // #21：作废标记必须在入口就同步落地，不能等 sync() 回来。取消自己也要走一轮 attach/settled 才
+    // 把 asked 记进 adapter，这段窗口里迟到（甚至后发先至）的观测应答会把同一份 offer 又挂回来，
+    // 面板那边 adoptOffer 已被 Esc 清空，于是重新弹出并卡住。标记按 queueKey 记，
+    // 队列真的换成另一份（新 key）时照旧会问——那是新事件。
     async dismissQueue(key) {
       try {
+        if (typeof key === 'string' && key !== '') cancelledKeys.add(key);
         const snapshot = await sync();
         const dismissed = session.dismissQueue(key);
         if (dismissed) pendingAdopt = null;

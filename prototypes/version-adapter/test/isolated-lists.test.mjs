@@ -699,6 +699,7 @@ test('a queue reply that lands after dismissQueue with the same key does not han
   assert.equal(batch.length, 2, '取消与观测各有一条应答在飞');
   // 后发的观测先落地，取消的标记还在路上 —— 真机上就差这几个微任务。
   for (const settle of batch.reverse()) settle();
+  hold = false;
   const dismissed = await dismissing;
   const late = await offering;
   assert.equal(dismissed.dismissed, true, '取消确实被记下来了');
