@@ -100,7 +100,7 @@
 
 - `noteQueue()`（`:158-168`）：每次 `sync()` 之后看一眼 `observeQueue()`。`kind === 'replace' && !asked` 时记下 `pendingAdopt = {key, lease}`；已经被取消过的那一次、或旧账号遗留的待办，一律清掉（要求 5、8）。它**只登记事实，一个列表都不写**。
 - `offerView()`（`:105-121`）：把待办变成面板能直接画的东西 `{key, lease, count, tooMany, conflict}`；`adoptionPlan` 抛错时（列表还没就绪）先不给数量，不影响后面重算。
-- `queueOffer()`（`:313-319`）：`sync()` → `settled()` → 返回完整视图（含 `offer`）。
+- `queueOffer()`（`:313-324`）：**只读观测**——`attach()`（幂等）→ `settled()` → `noteQueue()` → 返回完整视图（含 `offer`）。它**不走 `sync()`**，因此不会经过 `recordNative`：这条链路会被面板的 `MutationObserver` 反复调用，一旦顺手记录宿主当前曲，用户什么都没做记录也会跟着漂（见 §3.5）。
 - `adoptQueue(index, lease, key, options)`（`:322-334`）：`assertCurrent(lease)` → `settled()` → `attach()` → **再** `assertCurrent(lease)` → `session.adoptQueue(...)` → `settled()`；只有 `adopted` / `empty` 才清掉待办，超限或缺来源时选取器留在原地等用户处理。
 - `dismissQueue(key)`（`:336-343`）：交给会话层记 `asked`，并把完整视图交回面板（面板把每次结果都当新 view 用，所以这里不能只回一个布尔值）。
 
@@ -122,16 +122,16 @@
 
 ## 3. 验证
 
-### 3.1 新增测试（34 条，全部先红后绿）
+### 3.1 新增测试（35 条，全部先红后绿）
 
 | 文件 | 条数 | 基线 → 现在 | 覆盖什么 |
 | --- | --- | --- | --- |
 | `prototypes/version-adapter/test/list-store.test.mjs` | +8 | 15 → 23 | `queueKey` 的顺序/来源敏感；`classifyQueue` 五态；`adoptPlan` 的记录重建、超限整份拒绝、去重、跨来源冲突 |
 | `prototypes/version-adapter/test/adapter.test.mjs` | +10 | 19 → 29 | 观测不改数据；插入不弹；插件自己的追加不算替换；只覆盖被选中的列表且两个游标不动；记录按身份；501 首拒绝；冲突需要选择；同一替换只问一次、取消后不再问；切账号后被拒；队列变了被拒 |
-| `prototypes/version-adapter/test/isolated-lists.test.mjs` | +8 | 24 → 32 | 能力层报新队列 → 出待办且落盘逐字节不变；点第 3 个只第 3 个变；取消不改不重问；插入不弹；插件自己播放不算替换；切账号丢弃待办并拒确认；501 首；跨来源要选来源 |
+| `prototypes/version-adapter/test/isolated-lists.test.mjs` | +9 | 24 → 33 | 能力层报新队列 → 出待办且落盘逐字节不变；点第 3 个只第 3 个变；取消不改不重问；插入不弹；插件自己播放不算替换；切账号丢弃待办并拒确认；501 首；跨来源要选来源；**观测只读（退回项回归，见 §3.6）** |
 | `prototypes/version-adapter/test/isolated-panel.test.mjs` | +8 | 23 → 31 | 面板真的画出五个实际名称；点第 3 个的端到端；取消文案与幂等；插入不弹；插件自己播放不弹；超限禁用确认；跨来源选来源；切账号后自动关闭 |
 
-`npm test`：**230 pass / 0 fail / 0 skipped，12 个文件，1037.8 ms**（本票改动前基线是 196 pass）。这一条是本机实测值。
+`npm test`：**231 pass / 0 fail / 0 skipped，12 个文件，1607.8 ms**（本票改动前基线是 196 pass）。这一条是本机实测值。
 
 ### 3.2 红 → 绿原文（逐字）
 
@@ -205,17 +205,118 @@
 | B 不自动写 | `noteQueue()` 观测到替换就直接 `session.adoptQueue(0, …)` | `isolated-lists`+`isolated-panel` 57/63（6 红） | `只弹出、没确认：五个列表的条目与记录逐字节不变`；`取消了就什么都不写：五个列表与记录逐字节不变` |
 | C 只动被选中列表 | `adoptQueue()` 把新内容写进全部五个列表 | `adapter`+`isolated-lists`+`isolated-panel` 89/92（3 红） | `其余四个列表一个元素都不许动`；`only the list the user picked is overwritten, and both cursors stay exactly where they were` |
 
-三处变异用 `git checkout --` 还原后逐一核对：`adapter.mjs` / `list-store.mjs` / `isolated-lists.mjs` 的 `git hash-object` 与 `HEAD:` 全部相同（`same=True`），随后 `npm test` 重回 230 pass / 0 fail。
+三处变异用 `git checkout --` 还原后逐一核对：`adapter.mjs` / `list-store.mjs` / `isolated-lists.mjs` 的 `git hash-object` 与 `HEAD:` 全部相同（`same=True`），随后 `npm test` 重回 230 pass / 0 fail（那是退回修复之前的数字；加上退回项的回归用例后是 231 pass）。
 
 ### 3.4 全份
 
-`npm run test:all`（`MOEKOE_TEST_ELECTRON` 指向复制运行时）本机实测：
+`npm run test:all`（`MOEKOE_TEST_ELECTRON` 指向复制运行时）在修复之后连跑三次，每次跑前重新把 `test/mv3-electron.cjs` 覆盖到复制运行时并核对 SHA-256（131186 B / `043797F2FF133AC135076AB7B6A8FEF38403D39D8287725F87813E4EABF1F4A2`），每次跑前 `MoeKoe Music` / `electron` 进程数为 0：
+
+| 次 | tests | pass | fail | skipped | duration | exit |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 294 | 281 | 0 | 13 | 203938.2 ms | 0 |
+| 2 | 294 | 281 | 0 | 13 | 209172.8 ms | 0 |
+| 3 | 294 | 281 | 0 | 13 | 202704.4 ms | 0 |
+
+13 条 skip 全部是 `test/mv3-session.test.mjs:994` 的 `retiredPending`（用户已取消插件待播，保留历史证据但停止实验），与本票无关。本票自始至终没有启动真实客户端。
+
+修复之前那次全量（`ab4d508`）是 `293 / 280 / 0 / 13`——比现在少一项，因为那时还没有退回项的回归用例。加上那条用例后总数成为 294。
+
+### 3.5 退回项：观测路径必须只读（必现缺陷，不是抖动）
+
+**现象。** 合并代理在合并前的 `test:all` 上抓到 `writable-lifecycle` 必现红（两次跑里红一次，随后连续复现），失败固定在 `test/mv3-session.test.mjs:543`：
 
 ```
-tests 293 / pass 280 / fail 0 / cancelled 0 / skipped 13 / duration_ms 205523.1
+AssertionError [ERR_ASSERTION]: a new page restores current, browsing and names
++ actual - expected
+  {
+    browsing: 1,
+    current: 0,
+    names: [ '列表 1', '通勤', '列表 3', '列表 4', '列表 5' ],
++   records: [ 'D', null, null, null, null ]
+-   records: [ 'A', null, null, null, null ]
+  }
+  at sessionTest (…/test/mv3-session.test.mjs:543:14)
 ```
 
-13 条 skip 全部是 `test/mv3-session.test.mjs:994` 的 `retiredPending`（用户已取消插件待播，保留历史证据但停止实验），与本票无关。跑之前确认过没有 `MoeKoe Music` / `electron` 进程占用复制运行时；本票自始至终没有启动真实客户端。
+`current`、`browsing`、五个列表名两侧完全一致，只有 `records[0]` 一个格子不同：刷新前是 `A`（宿主刚播完的那首），刷新后变成 `D`（同一个 45 秒空档里宿主**更早**播过的那首）。
+
+**根因。** 我在第 4 片把面板的观测挂到了 `MutationObserver` 上：
+
+- `mv3-writable/isolated.js:517-521` 观测器回调从只调 `menuTick()` 变成 `menuTick()` + `queueTick()`；
+- `mv3-writable/isolated.js:558` 启动后立刻 `void queueTick()`。
+
+`queueTick()` → `isolated-lists.mjs` 的 `queueOffer()` → 当时它是 `sync()`，而 `sync()` 的最后两步是 `recordNative(snapshot); noteQueue();`，`recordNative()` 会把**宿主此刻正在播的歌**写进当前列表的 `records` 并 `persist`。于是「宿主重画自己的界面」这种和插件无关的 DOM 变化，都会变成一次「用宿主当前曲覆写记录」的写入；45 秒空档里宿主换过曲（先 `choose` 播 `D`、再宿主播 `A`），记录就随宿主实时漂移，跨页面刷新前后被切成两种值。#13 基线稳定，是因为那时观测器只挂 `menuTick()`，根本没有这条写入路径。
+
+**修法。** `prototypes/version-adapter/isolated-lists.mjs` 的 `queueOffer()` 不再走 `sync()`：
+
+```js
+    async queueOffer() {
+      try {
+        const snapshot = await attach();
+        await session.settled();
+        noteQueue();
+        return view(snapshot);
+      } catch (error) { return failed(error); }
+    },
+```
+
+观测路径现在只做三件事：`attach()`（幂等：取快照、账号变了推进代次）、等已有写入落地、`noteQueue()`（只登记队列现状与待办）。它不调用 `recordNative`、不推 `epochs`、不 `persist`。`recordNative` 只保留在用户操作路径（`choose` / `resume` / `append` / `remove` / `clear` / `adoptQueue`，以及用户主动点「刷新」的 `refresh()`）。`view()` 与 `menuTick()` 本来就没有写副作用，已逐条核过。
+
+**红 → 绿（同一台机、同一份复制运行时、同一份入口副本）。** 修复前（tip `ab4d508`）单独跑该场景：
+
+```
+RUN 1 : ℹ tests 1 | ℹ pass 0 | ℹ fail 1
+RUN 2 : ℹ tests 1 | ℹ pass 0 | ℹ fail 1
+RUN 3 : ℹ tests 1 | ℹ pass 0 | ℹ fail 1
+   AssertionError [ERR_ASSERTION]: a new page restores current, browsing and names
+```
+
+3 跑 3 红，说明它是**必现缺陷**而不是抖动。修复后（tip `5a2b744`）同一个场景：
+
+```
+RUN 1 : ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ duration_ms 49116.0
+RUN 2 : ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ duration_ms 49147.9
+RUN 3 : ℹ tests 1 | ℹ pass 1 | ℹ fail 0 | ℹ duration_ms 49016.2
+```
+
+3 跑 3 绿。修复前后的命令：
+
+```
+$env:MOEKOE_TEST_ELECTRON='C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe'
+node --test --test-name-pattern='the stored lists survive the worker being left idle' test/mv3-session.test.mjs
+```
+
+（跑前都把 `test/mv3-electron.cjs` 覆盖到复制运行时的 `resources\app\index.cjs` 并核对 SHA-256。修复前那一组用的是 `ab4d508` 的入口副本，修复后用 `5a2b744` 的；副本与仓库不一致时该场景会在 `test/mv3-session.test.mjs:91` 报 `Refresh the isolated test entry before running`，那一类红一律作废、不算证据。）
+
+### 3.6 只读性回归测试（`5a2b744`）
+
+`prototypes/version-adapter/test/isolated-lists.test.mjs` 末尾新增一条用例 `observing the host queue never writes a record, however often it happens`（41 行，纯追加，未改动任何既有用例）：
+
+- **怎么造「两次观测之间宿主换曲」**：用 `workerStore({ seed })` 起真 Worker，种子里列表 1 有 `A`、`B`、`D` 三首且记录是 `A`；`hostStub` 的当前曲先是 `A`。`await lists.open()` 之后记下 `store.doc()` 的深拷贝与 `store.writes.length`，然后 `host.setCurrent({hash:'D'})` → `await lists.queueOffer()` → `host.setCurrent({hash:'B'})` → `await lists.queueOffer()` → 再 `await lists.queueOffer()`。队列条目一首没变（只是当前曲在换），所以 `offer` 应当一直是 `null`。
+- **断言了什么**：
+  - `first.offer === null`、`second.offer === null`——换曲不是整份替换，不该弹选取器；
+  - `store.doc().accounts['900000001'].records.map(record => record.id ?? null)` 深等 `['A', null, null, null, null]`——记录一格都不许动；
+  - `store.writes.length === writesBefore`——观测不该产生任何存储写入；
+  - `store.doc()` 深等观测前的深拷贝——五个列表、记录、游标逐字节相同；
+  - `host.plays.length === 0`、`host.pauses.length === 0`——观测也不许碰播放或暂停宿主。
+
+- **红 → 绿原文**。修复前（`queueOffer()` 还走 `sync()`）：
+
+```
+✖ observing the host queue never writes a record, however often it happens (4.2ms)
+  AssertionError [ERR_ASSERTION]: 观测不是写操作：宿主换了曲，记录一格都不许动
+  + actual - expected
+    actual: [ { source: 'online', id: 'B', hash: 'B', name: 'B' }, null, null, null, null ]
+    expected: [ 'A', null, null, null, null ]
+```
+
+`actual` 是最后一次观测时宿主正播的 `B`——两次观测之间记录被写了两次（`D` 再 `B`）。修复后：
+
+```
+ℹ tests 33 | ℹ pass 33 | ℹ fail 0
+```
+
+该文件其余 32 条用例全程未改，条数从 32 变 33 只因为这一条。
 
 ## 4. 生成物与打包
 
@@ -229,15 +330,16 @@ tests 293 / pass 280 / fail 0 / cancelled 0 / skipped 13 / duration_ms 205523.1
 | `mv3-writable/isolated.js` | `9639edbcd2bd1377d04bb40e686bb7d4262a834c` | 同值 |
 | `mv3-writable/panel.css` | `dbc51102960e11badc156e5eed67ae515f4df22a` | 同值 |
 
-（`capability-main.js` 与 `worker.js` 本票没改；`lists-bundle.js` 因为改了 `adapter.mjs` 与 `isolated-lists.mjs` 而重建，`worker.js` 重建后内容不变。）
+（`capability-main.js` 与 `worker.js` 本票没改；`lists-bundle.js` 因为改了 `adapter.mjs` 与 `isolated-lists.mjs` 而重建，`worker.js` 重建后内容不变。退回项修复只动了 `isolated-lists.mjs`，所以只有 `lists-bundle.js` 跟着变：`141270d3…` → `62ec81cf…`，`isolated.js` 与 `panel.css` 不变。）
 
-**重打包**：运行时文件清单没变（`PACKAGE_ENTRIES` 仍是 6 项，没有新增文件），但 `lists-bundle.js` 内容变了，所以重打了包。旧包先改名留档为 `moekoe-multi-playlist-1.0.0-before-ticket-7e2.zip`，新包：
+**重打包**：运行时文件清单没变（`PACKAGE_ENTRIES` 仍是 6 项，没有新增文件），但 `lists-bundle.js` 内容变了，所以重打了包。旧包（退回项修复之前那次，56371 B / `c920f71c…`）先改名留档为 `moekoe-multi-playlist-1.0.0-before-7e2-fix.zip`，新包：
 
 | 项 | 值 |
 | --- | --- |
 | 路径 | `C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip` |
-| 字节数 | `56371` |
-| SHA-256 | `c920f71c6d26e84a8fe6e43d7a3f1a2899683882e9fc39be7d2f3da797a576a5` |
+| 字节数 | `56582` |
+| SHA-256 | `fbc83ddf5a070787c0f457c6125d39160b6fc7d60e29157cf753d2e4b6a73ffe` |
+| 连打两次 | 两次 SHA-256 完全相同（`fbc83ddf…`），说明打包可复现 |
 | `verifyPackage().ok` | `true`，`errors: []` |
 
 六个条目与 `git cat-file blob HEAD:` 逐字节相同（`same=true`，右侧为包内/仓库字节数）：
@@ -247,7 +349,7 @@ tests 293 / pass 280 / fail 0 / cancelled 0 / skipped 13 / duration_ms 205523.1
 | `moekoe-multi-playlist/manifest.json` | 783 / 783 | 相同 |
 | `moekoe-multi-playlist/panel.css` | 12037 / 12037 | 相同 |
 | `moekoe-multi-playlist/worker.js` | 24129 / 24129 | 相同 |
-| `moekoe-multi-playlist/lists-bundle.js` | 70339 / 70339 | 相同 |
+| `moekoe-multi-playlist/lists-bundle.js` | 70837 / 70837 | 相同 |
 | `moekoe-multi-playlist/isolated.js` | 31300 / 31300 | 相同 |
 | `moekoe-multi-playlist/capability-main.js` | 23728 / 23728 | 相同 |
 
@@ -264,9 +366,12 @@ tests 293 / pass 280 / fail 0 / cancelled 0 / skipped 13 / duration_ms 205523.1
 
 - 判定五态、`adoptPlan` 四出口、`adoptRecord` 的身份回退、超 500 整份拒绝、跨来源冲突需要选择、取消幂等、切账号后拒绝：**【规则】**（`list-store` / `adapter` / `isolated-lists` / `isolated-panel` 四份 Node 测试）。
 - 选取器是 `position: fixed` 浮层、挂在同一个 `aside` 内、`z-index` 压过面板、`body.scrollHeight` 差 0、列五个实际名称与各自数量、`Esc` 取消后写「已取消同步」、选取器里的 keydown 不冒到 `document`（反证：`document.body` 上的同样事件必须收到 `['KeyX']`）、未选列表时确认按钮禁用：**【隔离】**（`lists-file-host` 场景，真实 Chromium + 复制运行时 + 真实 `app.asar` 的 `dist`）。换队列用的是固定 1.7.2 `dist` 里 `PlayerControl.exposed.addPlaylistToQueue` 的真实方法，不是合成钩子。
+- 观测路径只读（观测两次、宿主在中间换了两次曲，记录/存储写入/播放调用全部不变）、`writable-lifecycle` 的 45 秒空档后刷新视图与刷新前一致：**【隔离】** + **【规则】**（前者是 `isolated-lists.test.mjs` 的 Node 用例，后者是 `test:all` 里真实 Chromium 的 `writable-lifecycle` 场景）。
 - 宿主「全部播放」确实把队列整份换掉、`ACTIONS` 里没有替换入口、`note()` 要求歌曲已在列表里：**【源码】**（`app.asar` 内 `PlayerControl` / `MusicQueue` 与仓库源码）。
 
 **本票的隔离证据证明的是结构与规则，真实客户端的选取器行为未验证**：真实的「全部播放」按钮点击、真实账号数据下的呈现与竞态，需要真实客户端才能确认，留给 #11 或后续真机任务。本票不声称已完成真机验收。
+
+全量回归（`test:all`）在修复后连跑三次，三次都是 `294 / 281 pass / 0 fail / 13 skip`、exit 0，耗时 203938 / 209173 / 202704 ms；明细见 §3.4。
 
 ## 6. 已知限制
 
@@ -275,4 +380,6 @@ tests 293 / pass 280 / fail 0 / cancelled 0 / skipped 13 / duration_ms 205523.1
 3. `classifyQueue` 把「同一批歌换了顺序」判为 `reorder`、不弹。如果宿主在一次操作里**既重排又换了歌单内容**，有可能被判成 `reorder` 而漏弹；判据就是「排序后的 key 集合是否相同」，这条写在这里以便日后核对。
 4. 面板照旧**全量渲染** DOM（491 首就 491 行），歌曲区靠容器滚动，未做虚拟滚动。这是 #13 已记录的限制，本票没有改变它。
 5. 选取器与宿主原生「全部播放」按钮之间没有优先级仲裁：用户在选取器开着时再点一次「全部播放」，`queueKey` 复查会拒绝旧确认（`队列已变化：拒绝同步`），但两次替换的真实竞态顺序**未在真实客户端验证**。
-6. `observeQueue` 的基线只在 `sync()`（面板任一操作、以及 DOM 变化触发的观测）时推进。宿主换队列若既不改 DOM 也没有后续面板操作，选取器会等到下一次观测才出现；真实客户端里宿主重画自己的列表，实际路径上是立刻触发。
+6. `observeQueue` 的基线由面板的观测推进（`isolated.js` 里 `MutationObserver` 回调与启动后首次各调一次 `queueTick()`，以及用户在面板上的任一操作）。观测路径**只读**：它只登记队列现状（`noteQueue()`），不写记录、不推 `epochs`、不落盘（见 §3.5）。因此宿主换队列若既不改 DOM 也没有后续面板操作，选取器会等到下一次观测才出现；真实客户端里宿主重画自己的列表，实际路径上是立刻触发。
+
+本票隔离证据只证明结构与规则；真实客户端的选取器行为尚未验证，将由后续真机任务补证。
