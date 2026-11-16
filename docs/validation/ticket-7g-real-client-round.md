@@ -187,9 +187,48 @@
 
 1. **Esc 取消失效**（B.5）：#14 证据文档写「取消路径 = 取消按钮 + Esc」，真机上只有取消按钮可用；Esc 需要弹窗持有焦点，而面板未给弹窗 `tabindex`。
 2. **`[data-moekoe-adopt-source]` 在真机弹窗里不存在**：容器只有 `data-moekoe-adopt`，行只有 `data-moekoe-adopt-row`，没有 `data-moekoe-adopt-source`（源码里也只在文档 §6 出现该字段名）。`docs/validation/ticket-7e2-queue-adoption.md` §6 的描述与实现不符，交 code-review 轮修文档。
-3. **弹窗曲数是建方案那一刻的快照**（B.4）：分块装载时用户会看到一个已经过期的数字（60 vs 307）。保护侧是否拦住「拿过期数字确认」见 B.8。
+3. **弹窗曲数是建方案那一刻的快照**（B.4）：分块装载时用户会看到一个已经过期的数字（60 vs 307）。保护侧是否拦住「拿过期数字确认」见 B.9。
 
-**B 节进度：第 6、9 项【真】通过；第 7 项【真】通过（取消按钮满足，Esc 记为不符）；第 8 项确认路径待做。**
+### B.8 确认路径：只列表 3 变，顺序逐条相同，重载后仍在（第 8 项）【真】
+
+为了让队列成为**新指纹**（B.5 取消时 `dismissQueue` 已记住上一个队列指纹，同一队列不会再弹），换一张歌单重新触发：
+
+| 步骤 | 观测 |
+| --- | --- |
+| 触发前宿主队列 | 307 条（B.2 那张 310 首歌单的残留），`currentIndex` 95，播放器已暂停 |
+| 触发用的歌单 | 首页第 2 张卡「『世界纯音乐极品轻音乐』天籁之醉…」→ `#/PlaylistDetail?global_collection_id=collection_3_1933098369_3313_0`，歌曲列表 **44** 首 |
+| 点「播放」 | (451,290)；随后每 400ms 采样一次「弹窗数字 / 队列长度」 |
+
+采样结果（9 次，跨度 3675ms）：
+
+```
+415ms: 44/44     830ms: 44/44    1236ms: 44/44   1645ms: 44/44   2050ms: 44/44
+2455ms: 44/44   2861ms: 44/44   3269ms: 44/44   3675ms: 44/44
+```
+
+⇒ 44 首在一次装载里就到位，弹窗数字与队列长度**始终一致**。这和 B.4 的 310 首（弹窗 60 / 队列 307）形成对照：数字过期的现象**只出现在分块装载的大歌单**上。
+
+队列稳定后点 `[data-moekoe-adopt-row="2"]`（文本「列表 3 (0)」，(1337,698)），再点 `.moekoe-panel__adopt-confirm`（「同步到这个列表」，(1399,790)）：
+
+- hint 变为「**已同步到「列表 3」**」，弹窗 `hidden=true`；
+- 证据：`b-confirm2-evidence.json`（5520 B，sha256 `7EA7272E4D22CB52B53728B41B5935ACD3B6ABC5F6ED421ADEA7823C92DAD90C`）、`b-confirm2-evidence.png`、`moekoe-7g-shots\b2-panel-list3-after-confirm.png`（251119 B）。
+
+四个数（父代理指定要抓的）：
+
+| 要抓的数 | 观测值 |
+| --- | --- |
+| 确认瞬间宿主队列 | 44 条；顺序 hash 列表 sha256 `AA4342C5CF560864B7988EC72D2A61AD6F2601088A9A4AD9E94FC887C13C71B2`；确认后即时 dump `queue-after-b-confirm.txt` = 44 行 / 3165 B，文件 sha256 `B5D5FED3802609ED401C405601A8404C46C37F01452CDEDD2E07A45560B73F13`，`currentHash 95E45A7D060C2F99E083DC45759F6A9F`（New Morning (清晨)），`currentIndex` 23 |
+| 弹窗自己说的数字 | **44**（= 队列长度，无偏差） |
+| 写入后列表 3 | 44 条；hash 列表 sha256 **同上 `AA4342C5…`**（`orderIdentical=true`，`firstMismatch=null`）；四字段形状 `{hash,id,name,source}` 且 `id===hash`；首条 `38445664EA9EFCC61AFB43509BBE337B` Windy Hill (风之谷)，末条 `CEB887CA0504271C4564059FD4587D99` 河西走廊之梦；`records[2]` 仍为 **null**（采纳不写记录） |
+| 不变项 | `current` 0→0；`browsing` 0→0；列表 1 491 条且 `items` 前后**字节相同**；列表 2/4/5 仍为 0；`scrollHeight` 912→912 |
+
+五列表 counts：`[491,0,0,0,0]` → `[491,0,44,0,0]`（只列表 3 变）。
+
+重载后仍在：`location.reload()` 后 `state-after-b-reload.json`（104459 B，sha256 `EE8C5D1217A56374FAFC45C0AA7DCE982647B434B328CF248BB20CD9852D910E`）仍是 `[491,0,44,0,0]`，列表 3 的 44 条 hash 列表 sha256 仍为 `AA4342C5…`、`orderIdentical=true`。
+
+⇒ **第 8 项【真】通过。** 范围限定写在 B.9：本项只覆盖「一次装载」的歌单；「弹窗数字已过期时点确认」这一分支另外验。
+
+**B 节进度：第 6、9 项【真】通过；第 7 项【真】通过（取消按钮满足，Esc 记为不符）；第 8 项【真】通过（单次装载歌单）。**
 
 ## C. #15 缺陷 1：断网失败不许报成功
 
