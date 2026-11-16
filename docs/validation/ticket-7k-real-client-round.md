@@ -518,3 +518,64 @@ if (adoptOffer.conflict) {
 | 不许写 `items` | **通过** | F.3(a)：`lists` 条目数 `[491,0,16,0,0]` 不变 |
 | 不许写 `current` | **通过** | F.3(a)：`current = 0`、`browsing = 0` 不变 |
 | 面板给中文原因（含「没有真正开始播放」与「播放位置」之一） | **通过** | F.3(b)：`播放失败：宿主没有真正开始播放：播放位置没有推进`，两个要素都在 |
+
+## G. #18 恢复联网后：真开播才写记录【真】
+
+票面要求：恢复联网后真开播（`Media` 域 `kPlaying`、`currentTime` 真实推进两次读数）**才**写记录。
+
+先记一条取证口径（父代理本轮定，避免被误读成缺陷）：CDP `Media` 域里**没有** `kPlaying` 这个属性名。本轮实测 229 条 `Media` 事件，`playerPropertiesChanged` 暴露的属性名只有 `kFrameUrl / kFrameTitle / kMaxDuration / kStartTime / kIsStreaming / kIsRangeHeaderSupported / kIsSingleOrigin / kBitrate / kTotalBytes / kRendererName / kAudioDecoderName / kIsAudioDecryptingDemuxerStream / kIsPlatformAudioDecoder / kAudioTracks / kVideoTracks` 这些。所以「真的出声了」不再依赖 Media 域的命名，而用两条硬读数证明：**宿主 `playing === true`** 且 **`player_progress` 至少两次读数严格递增**（`capability-main.js:245-258` 的 `position()` 读的就是宿主 200 ms 节流写回的播放位置）。
+
+### G.1 时序观测：先出声，后写记录
+
+做法：点歌后每约 200 ms **同时**读两个东西——插件存储里的 `records[0].hash`（`chrome.storage.local`）与宿主播放位置 `localStorage['player_progress']`，把「`records[0]` 第一次变成新 hash」的时刻与「位置第一次 > 0 并持续推进」的时刻对齐比较。脚本 `g-timing.mjs`，原始采样 `C:\Users\USER\.codex\scratch\moekoe-7k-dumps\g-timing.json`。
+
+点击目标：面板列表 1 第 5 行 `• 心要让你听见`（受信 `Input.dispatchMouseEvent`，坐标 `(1316, 521)`）。点击前：`records[0] = B5E47ED8…`（给我一点温柔），`progress = 116.111537`。
+
+| 相对点击 | `progress` | `playing` | 宿主当前曲 | `records[0]` | 宿主队列 | 五个列表 |
+| --- | --- | --- | --- | --- | --- | --- |
+| +0 ms（点击前） | 121.163126 | true | 给我一点温柔 | `B5E47ED8…` | 19 | 491/0/16/0/0 |
+| +217 ms | 0 | false | 心要让你听见 | `B5E47ED8…` | 19 | 491/0/16/0/0 |
+| +451 ms | 0 | false | 心要让你听见 | `B5E47ED8…` | 19 | 491/0/16/0/0 |
+| +668 ms | 0 | **true** | 心要让你听见 | `B5E47ED8…` | 20 | 491/0/16/0/0 |
+| **+886 ms** | **0.193101**（首次 > 0） | true | 心要让你听见 | `B5E47ED8…` | 20 | 491/0/16/0/0 |
+| +1105 ms | 0.473561 | true | 心要让你听见 | `B5E47ED8…` | 20 | 491/0/16/0/0 |
+| **+1323 ms** | 0.473561 | true | 心要让你听见 | **`8FB2573A…`（首次写入）** | 20 | 491/0/16/0/0 |
+| +1543 ms | 0.719831 | true | 心要让你听见 | `8FB2573A…` | 20 | 491/0/16/0/0 |
+| +1763 ms | 0.981406 | true | 心要让你听见 | `8FB2573A…` | 20 | 491/0/16/0/0 |
+| +1967 ms | 1.255108 | true | 心要让你听见 | `8FB2573A…` | 20 | 491/0/16/0/0 |
+| +2183 ms | 1.532068 | true | 心要让你听见 | `8FB2573A…` | 20 | 491/0/16/0/0 |
+| +2387 ms | 1.532068 | true | 心要让你听见 | `8FB2573A…` | 20 | 491/0/16/0/0 |
+| … | … | … | … | … | … | … |
+| +6954 ms | 6.306462 | true | 心要让你听见 | `8FB2573A…` | 20 | 491/0/16/0/0 |
+
+**核心结论：位置首次推进在 +886 ms，`records[0]` 首次写入在 +1323 ms —— 写入时刻 ≥ 开播时刻（晚 437 ms）。** 在 +886 ms 之前（`progress` 还是 `0`）记录一次都没有被写：也就是说「先确认真的开始播了，再落记录」，这正是 #18 要的次序。写入的值 `8FB2573A…` 是「心要让你听见」在宿主里的真实 hash（与 §G.2 的存储读回一致），不是占位值。
+
+`items` 侧：整个过程 `lists` 条目数始终 `[491,0,16,0,0]`，**没有条目被替换或重排**；宿主队列 19 → 20 是点播路径把这首插进宿主队列（同 F.3(c) 口径），与记录无关。
+
+### G.2 另两次独立复现（含存储差异清单）
+
+| 轮次 | 点击的曲目 | 点前 `records[0]` | 点后 `records[0]` | 存储规范哈希 | 宿主队列 |
+| --- | --- | --- | --- | --- | --- |
+| 第一次 | 别让我伤悲（第 3 行） | `8FB2573A…` 心要让你听见 | `209B1B16…` 别让我伤悲 | `BF267348…` → `872B16C3…` | 17 → 18 |
+| 第二次 | 给我一点温柔（第 4 行） | `209B1B16…` | `B5E47ED8…` 给我一点温柔 | `872B16C3…` → `362DD17D…` | 18 → 19 |
+| 第三次（G.1） | 心要让你听见（第 5 行） | `B5E47ED8…` | `8FB2573A…` | `362DD17D…` → 见 H 节还原 | 19 → 20 |
+
+第一次那轮的存储差异清单（`canon.mjs diff`，共 **3 条**，全部落在 `records[0]` 这一个对象上，`items`/`current`/`browsing` 一条差异都没有）：
+
+```
+$.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].hash  8FB2573ACA4189E642C5804DBB2E2D81 → 209B1B16446DB3CF3758974C4EE83DE2
+$.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].id    8FB2573ACA4189E642C5804DBB2E2D81 → 209B1B16446DB3CF3758974C4EE83DE2
+$.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].name  心要让你听见 → 别让我伤悲
+```
+
+第二次那轮的宿主读数（证明两次以上读数严格递增）：点击后 +604 ms `playing=false, progress="0"` → +2421 ms `playing=true, progress="0"` → +3027 ms `0.732749` → +3633 ms `1.263116` → +4238 ms `1.790671` → +4843 ms `2.596075` → +5450 ms `3.114967` → +6055 ms `3.652902` → +8479 ms `6.044907`；同期宿主 `current` 一直是 `B5E47ED8… 给我一点温柔`，`firstHash/lastHash` 未变（`3C7962FE…` / `542756F3…`），即队列没有被整体替换。
+
+### G.3 本节判定
+
+| 票面断言 | 判定 | 依据 |
+| --- | --- | --- |
+| 恢复联网后真开播 | **通过** | G.1/G.2：`playing=true` + `player_progress` 多次严格递增（0 → 0.19 → 0.47 → … → 6.31） |
+| 真开播**才**写记录 | **通过** | G.1：位置首次 > 0 在 +886 ms，`records[0]` 首次写入在 +1323 ms（晚 437 ms）；`progress=0` 期间零写入 |
+| 写入的记录等于该曲真实 hash | **通过** | G.1：`8FB2573A…` =「心要让你听见」的宿主 hash；`records[0].id` 同值 |
+| `items` 未被替换/重排 | **通过** | G.1：`lists` 条目数 `[491,0,16,0,0]` 全程不变；G.2 差异清单只有 `records[0]` 三条 |
+| `Media` 域 `kPlaying` | **不作为判据（观测手段限制）** | G 节开头：Media 域无 `kPlaying` 属性名，实测 229 条事件中不存在；改用 `playing` + `progress` 双读数 |
