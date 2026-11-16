@@ -100,3 +100,96 @@ moekoe-multi-playlist:lists
 `data-ready.imported` 只表示「这一轮有没有新导入」，`null` 即没有新导入，符合票面「`imported` 为空（不重复导入）」。
 
 > 宿主启动时弹出的「音频加载失败」是长期既有现象（用户确认点确定即可、音频正常），本轮不作为缺陷记录。
+
+## B. 安装与升级【真】
+
+### B.1 优雅退出
+
+用宿主自己的全局快捷键退出，不按进程名批量结束：向窗口（`uia:hwnd:2034996:pid:46928`，标题「MoeKoe 萌音」）发 `Ctrl+Q`（`settings.shortcuts.quitApp`），3 秒后 `Get-Process -Name 'MoeKoe Music'` 计数 **0**。
+
+宿主日志同步写下退出痕迹（`main.log` 8124–8126），说明插件是被宿主的卸载流程收掉的，不是被信号打断：
+
+```
+8124: [2026-11-16 20:18:58.528] [info]  卸载插件: 多播放列表
+8125: [2026-11-16 20:18:58.529] [info]  卸载插件: MoeKoe Music 累计听歌时长插件
+8126: [2026-11-16 20:18:58.530] [info]  插件 IPC 处理程序已注销
+```
+
+### B.2 覆盖安装
+
+只覆盖六个文件，不删目录、不动第三方插件目录：
+
+```
+Copy-Item C:\Users\USER\.codex\scratch\moekoe-7k-tools\zipx\moekoe-multi-playlist\* `
+          "$env:APPDATA\moekoemusic\extensions\moekoe-multi-playlist\" -Force
+```
+
+落盘后逐文件取 SHA-256，与 ZIP 条目**三方一致**（ZIP 内 = 落盘 = 仓库 `HEAD` blob，见 A.2）：
+
+| 文件 | 字节 | 落盘 SHA-256 |
+| --- | --- | --- |
+| `manifest.json` | 783 | `FB53BDD25529E644A4E5DF18D5CD9F25F466B28B0144A521CA9DC26E63BC1766` |
+| `panel.css` | 12037 | `1E9AE40661565165760B518C5B4A1279CAD364DE29A00A8CB2DB85ACB9BEA4DB` |
+| `worker.js` | 24129 | `43BD86B0E6695607000C3553510D2ECCF504649851B68819D16E85DB53517EAA` |
+| `lists-bundle.js` | 71312 | `783E010B965E6B69FEB323FD61CC4EBC425730FE668D008FF19BD23BE3D2B4A1` |
+| `isolated.js` | 39942 | `16F3119E155AE7B4FAA261CFCCB7FD3A7D83EC1BED75863A858E0F200BDD642A` |
+| `capability-main.js` | 25888 | `2341950121A980D334C08930930F45F9228549172346EF9D21159A9358041577` |
+
+目录里仍是这 6 个文件，无残留。
+
+### B.3 重启并等待窗口
+
+宿主启动顺序是 `await initializeExtensions()` 再 `createWindow()`（`electron/main.js:48-56`），所以换完文件**必须重启**才会重新加载插件——只刷新页面不够。用同一启动参数 `--remote-debugging-port=9333` 启动：
+
+- 新窗口 `uia:hwnd:8655832:pid:58904`，**新主进程 PID 58904**，启动于 20:19:51，`MoeKoe Music` 进程共 6 个（旧实例已全部退出，未出现双实例）。
+- CDP `http://127.0.0.1:9333/json` 返回 2 个 target：`page | file:///E:/…/resources/app.asar/dist/index.html#/` 与 `service_worker | chrome-extension://doiejbiaefndbbonfdbfgiefgalocnhk/worker.js`。后者的存在本身就是新版 `worker.js` 已被注册的证据。
+
+### B.4 宿主日志加载行
+
+`main.log` 重启后 433465 B / 8131 行（重启前 432777 B / 8123 行，`lastWrite 20:19:53`）。新增段：
+
+```
+8127: [2026-11-16 20:19:51.936] [info]  插件 IPC 处理程序已注册
+8128: [2026-11-16 20:19:51.962] [info]  成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)
+8129: [2026-11-16 20:19:51.964] [info]  成功加载插件: MoeKoe Music 累计听歌时长插件 (donpolckidgcgofhpjbponocihjbiioa)
+```
+
+第 8128 行即票面要求的 `成功加载插件: 多播放列表`，且带的就是本插件的运行时 extension id。
+
+### B.5 注入、账号与列表数
+
+`document.querySelector('aside[data-moekoe-writable]')` 存在（注入成功）。该元素同时挂着 `data-ready`、`data-adopt`、`data-collapsed`，本轮实测 dataset 键恰为 `["adopt","collapsed","moekoeWritable","ready"]`；`data-view` / `data-probe` / `data-menu` / `data-failed` / `data-waiting` 均缺省（即无失败、无等待态）。
+
+`data-ready`（原样 JSON）：
+
+```json
+{"accountId":"[REDACTED_ACCOUNT_ID]","instance":"19a2cbb2-1c4f-4672-b24f-bc15d8831d1d",
+ "lists":[{"index":0,"name":"列表 1","count":491,"record":"8FB2573ACA4189E642C5804DBB2E2D81"},
+          {"index":1,"count":0,"record":null}, … {"index":4,"count":0,"record":null}],
+ "imported":null}
+```
+
+| 票面断言 | 实测 | 判定 |
+| --- | --- | --- |
+| 账号是 `[REDACTED_ACCOUNT_ID]` | `accountId=[REDACTED_ACCOUNT_ID]` | ✅ |
+| 列表 1 仍是 491 首 | `lists[0].count=491` | ✅ |
+| `imported` 为空（不重复导入） | `imported=null` | ✅ |
+| 新实例（不是旧内存态） | `instance` 由基线 `1ccca596-…` 变为 `19a2cbb2-…` | ✅ |
+
+`data-adopt` = `{"active":false,"key":null,"count":null,"tooMany":null,"conflict":null,"pick":null,"source":null,"canConfirm":false,"names":["列表 1"…"列表 5"],"counts":[491,0,0,0,0]}`，与基线一致；`data-collapsed="false"`。
+
+### B.6 升级没有写存储【真】
+
+重启后重取 `chrome.storage.local.get(null)` 存为 `state-after-restart.json`，与 `state-before-k.json` 做**键排序后的规范 JSON**比对（两份文件缩进不同、字节数不同，必须比语义）：
+
+| 项 | 值 |
+| --- | --- |
+| 规范字节数 | 均为 **61987** |
+| 规范 SHA-256 | 均为 `1DF3E2C0D2D30D12E4726B40FFE02881EC672A9AFFB5762F95FF420D9DDD7588` |
+| 逐路径差异 | **0 条**（`same:true`） |
+
+即：换包 + 重启 + 注入都没有写插件存储，`imported.done` 仍是 `true` 且没有重新导入。这个规范哈希 `1DF3E2C0…` 因此成为后续各节「存储零写入」的统一判据。
+
+### B.7 一处只记观测、不下结论的差异
+
+`data-ready.lists[0].record`：基线（旧版）是 `CF652DD52EF0AC8B4449CB39FF04A7DD`（= 列表 1 第 1 首的 id），换包后是 `8FB2573ACA4189E642C5804DBB2E2D81`（= 存储 `records[0].id`）。新版取值与源码一致（`prototypes/version-adapter/mv3-writable/lists-bundle.js:613`：`record: doc.records[index]?.id ?? null`），旧版为何取到首曲 id 本轮未追查，只记为观测。
