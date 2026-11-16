@@ -399,6 +399,10 @@
   // 用户已经决定：宿主把队列整份换掉时，弹选取器让用户挑一个列表，选定的那个被新队列整份覆盖；
   // 不选就什么都不写。判定在会话层按条目身份与顺序做（不看调用次数），这里只负责问与不问。
   let adoptOffer = null;   // 会话层给出的待办：{key, lease, count, tooMany, conflict}
+  // #21：用户取消过的那些 offer，按 queueKey 记住。在飞观测应答回来时按它丢弃，
+  // 而不是去问「当前有没有 adoptOffer」——取消一落 adoptOffer 就没了，那个判断必然放行。
+  const voidedKeys = new Set();
+  const isVoided = key => typeof key === 'string' && key !== '' && voidedKeys.has(key);
   let adoptPick = null;    // 用户选中的列表号；没选就是 null
   let adoptSource = null;  // 跨来源同 hash 时用户选定的来源
   let adoptBusy = false;
@@ -513,7 +517,7 @@
   }
 
   function openAdopt(offer) {
-    if (!offer) { adoptOffer = null; paintAdopt(); return; }
+    if (!offer || isVoided(offer.key)) { adoptOffer = null; paintAdopt(); return; }
     const same = adoptOffer && adoptOffer.key === offer.key;
     adoptOffer = offer;
     if (!same) { adoptPick = null; adoptSource = null; }
@@ -524,6 +528,11 @@
   function closeAdopt(dismiss) {
     if (!adoptOffer) return;
     const offer = adoptOffer;
+    // #21：作废标记按 queueKey 记，且**不依赖 adoptOffer 是否为空**。Esc 一落 adoptOffer 就没了，
+    // 而取消真正在会话层/adaptor 落地还要等一轮 attach/settled 往返；这段缝里，先前发起的那次观测
+    // 应答会带着同一份 offer 回来，旧代码看到「当前没有 offer」就照开，之后 queueTick 又因为
+    // `if (adoptOffer) return` 一路短路，弹窗再也关不掉（真机 >30s，还得再按一次 Esc）。
+    if (typeof offer.key === 'string' && offer.key !== '') voidedKeys.add(offer.key);
     adoptOffer = null;
     adoptPick = null;
     adoptSource = null;
@@ -583,7 +592,9 @@
   let queueTickBusy = false;
   const queueTick = async () => {
     if (queueTickBusy || closed || !ui || !view || view.ok !== true) return;
-    if (adoptOffer) return; // 已经在问用户了，不再重复问
+    // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
+    // 作废的那份留在 adoptOffer 上也绝不能把它永久短路（#21）。
+    if (adoptOffer && !isVoided(adoptOffer.key)) return;
     queueTickBusy = true;
     try {
       const seen = await ui.queueOffer();
