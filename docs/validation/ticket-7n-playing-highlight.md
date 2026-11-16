@@ -6,7 +6,8 @@
 - 工作树：`C:\Users\USER\.codex\worktrees\moekoe-ticket-23\MoeKoe Music plugin`；分支 `implement/ticket-23`；基线 `a4c509d`。
 - 一句话：用户在插件面板里点一首歌，歌**已经在播**（宿主底部播放条在走），面板里那一行却毫无变化；必须再点面板右下角「刷新」，那一行后面才出现「（正在播放）」与右侧的播放标记。用户原话：「这不合理，应该在我点击歌曲时就立刻显示正在播放」。
 - 本票**不**启动、不操作真实客户端；不 push、不建 PR、不做 `gh` 写操作；不改 `E:\酷狗音乐概念版\`。
-- 本票**不动**：`list-store.mjs`、`adapter.mjs`、`isolated-lists.mjs`、`worker-bridge.txt`、`worker.js`、`capability-bridge.txt`、`capability-main.js`、`manifest.json`、`panel.css`。实际改动只有 `mv3-writable/isolated.js` 与 `test/isolated-panel.test.mjs`（`git diff --name-only a4c509d..HEAD` 只有这两个文件）。
+- 本票**不动**：`list-store.mjs`、`adapter.mjs`、`isolated-lists.mjs`、`worker-bridge.txt`、`worker.js`、`capability-bridge.txt`、`capability-main.js`、`manifest.json`、`panel.css`。本票自己的改动只有 `mv3-writable/isolated.js` 与 `test/isolated-panel.test.mjs`（`git diff --name-only a4c509d..234974f` 只有这两个文件，外加证据文档）。分支上另有一个 `389d907` 是把 `integration/multi-playlist`（含 #22/7m）合进来 —— 那是打包前置条件，见 §8.2，不是本票修改了那些文件。
+- **真机未验证**（详见 §9）。
 
 ## 2. 根因（已核对到行）
 
@@ -208,7 +209,9 @@ $ node --test --test-name-pattern="never really starts" test/isolated-panel.test
 | `8d496c0` | 新增点歌后立刻显示正在播放的用例（先红） |
 | `f72c9a5` | 点歌成功后就地更新当前曲，面板立刻显示正在播放 |
 | `cae6ac5` | 补一条按 id 而不是 hash 认高亮的用例 |
-| （本文档） | 证据文档 |
+| `234974f` | 证据文档（根因、为何不能乐观更新、三条用例红绿、门禁数字） |
+| `389d907` | Merge branch 'integration/multi-playlist' into implement/ticket-23（合入 #22/7m，打包前置条件见 §8） |
+| （本次） | 补重打包记录与六条目对照 |
 
 ## 7. 门禁
 
@@ -222,7 +225,9 @@ equal = True
 
 `$env:MOEKOE_TEST_ELECTRON = 'C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe'`。
 
-结果（唯一一次全份运行，未重跑）：
+结果（两次全份运行，各自只跑一次，均未重跑单条）：
+
+合并 #22 之前（HEAD `234974f`，树 = `a4c509d` + 本票）：
 
 ```
 ℹ tests 313
@@ -235,9 +240,24 @@ equal = True
 ℹ duration_ms 189670.7226
 ```
 
+合并 `integration/multi-playlist`（`7e2f926`，含 #22/7m）之后（HEAD `389d907`，这是交付树）：
+
+```
+ℹ tests 320
+ℹ suites 0
+ℹ pass 307
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 13
+ℹ todo 0
+ℹ duration_ms 176201.7739
+```
+
 - 基线（集成树 `a4c509d`）：310 tests / 297 pass / 0 fail / 13 skip。
-- 本票：**313 tests / 300 pass / 0 fail / 13 skip**，比基线多 3 条全绿（就是 §5 的三条新用例）；skip 数与基线的 13 条相同，没有新增被跳过的用例。
-- 本轮**没有**出现 `Timed out waiting for diagnostic session` 之类的抖动，也没有为此改超时或改驱动器。
+- 合并前：313 / 300 / 0 / 13 —— 比 `a4c509d` 多 3 条全绿，就是 §5 的三条新用例。
+- 合并 #22 后：320 / 307 / 0 / 13 —— 比合并前多 7 条（#22/7m 带来的用例），本票那 3 条仍全绿；skip 数与基线相同，没有新增被跳过的用例。合入后 `capability-main.js` 回到 28733 B，六个运行时条目与 #22 的包一致（见 §8）。
+- 合并后这一轮之前，集成树 `F:\MoeKoe Music plugin` 上另有一次针对 #22 的全份运行（317 / 304 / 0 / 13）。我等到那次跑完、`moekoe-copied-runtime` 下无进程、`%TEMP%` 下无 `moekoe-mv3-fixture-*` 残留之后才开始自己这一轮，避免两轮共用 `moekoe-copied-runtime` 与端口。
+- 两轮都**没有**出现 `Timed out waiting for diagnostic session` 之类的抖动，也没有为此改超时或改驱动器。
 
 ### 7.1 关于跑门禁时真实客户端在运行
 
@@ -257,13 +277,90 @@ equal = True
 
 真实客户端的 5 个进程**一个都没碰**，也没有按路径批量杀进程（那是票面明令禁止的）。本轮与真实客户端并存运行，未观察到超时抖动；若将来出现，处理方式是先单独重跑那一条并如实记录，而不是放宽超时或改驱动器。
 
-## 8. 运行时文件与安装包
+## 8. 打包
 
-- 六个运行时文件相对基线**逐字节未变**：
-  `git diff --stat a4c509d..HEAD -- mv3-writable/capability-main.js mv3-writable/capability-bridge.txt mv3-writable/worker.js mv3-writable/lists-bundle.js mv3-writable/manifest.json mv3-writable/panel.css` → 空。
-- `isolated.js` 是手写源、不受 `build-*.mjs` 管辖，改它不需要重跑 build；六个运行时文件都没动，所以**包内容不变**。
-- 既有包对照：`C:\Users\USER\.codex\scratch\moekoe-package-archive\moekoe-multi-playlist-1.0.0.baseline-a4c509d.zip` = **62397 B**，
-  SHA-256 **DEB5B6B6986C91BE8FBF82970FFBE7C6DF2D53E3BBDA408E37741151E6EF7C2D**（与基线 `a4c509d` 的包一致）。
+### 8.1 本票改了 `isolated.js`，所以必须重打包
+
+`verify-package.mjs` 的 `PACKAGE_ENTRIES` 是包内允许的六个条目：
+
+```js
+export const PACKAGE_ENTRIES = [
+  'manifest.json',
+  'panel.css',
+  'worker.js',
+  'lists-bundle.js',
+  'isolated.js',
+  'capability-main.js',
+];
+```
+
+**`isolated.js` 就是其中之一。** 本票改的正是它（41864 → 43138 B，LF 归一后；工作树里带 CRLF 是 43881 B，`build-package.mjs` 的 `readNormalized()` 会归一成 LF 再入包），所以**本票的修复不进包就等于没交付，必须重打包**。`isolated.js` 虽是手写源、不需要 `build:isolated` 之类的构建，但它是打包输入，不是包外文件。
+
+### 8.2 打包前必须先合入 #22，否则会退化元数据修复
+
+这是这次差点踩到的坑，写下来防止重演：
+
+- 本票分支的基线 `a4c509d` **不含** #22/7m（`git merge-base --is-ancestor a4c509d integration/multi-playlist` 成立，`a4c509d..integration/multi-playlist` 有 `8bd2370`/`7b53880`/`8ed59e4`/`6bb540c`/`7e2f926`）。7m 把 `capability-main.js` 从 25888 B 改到 **28733 B**。
+- 归档的旧包 `after-7m-before-7n.zip` 是 **7m 树**（`capability-main.js` = 28733 B / `5BA75A01…`，与 `7b53880` 的 blob 逐字节相同），只有 `isolated.js` 还是 7n 之前的 41864 B。
+- 因此**若直接从 `implement/ticket-23` 重打包，包里的 `capability-main.js` 会从 28733 掉回 25888，悄悄退回 #22 修掉的 fixture 占位符**。先 `git merge integration/multi-playlist`（`389d907`，零冲突：7m 与 7n 改的文件不相交），再打包，`capability-main.js` 才留在 28733。
+
+### 8.3 旧包归档
+
+| 包 | 字节 | SHA-256 |
+| --- | --- | --- |
+| `moekoe-package-archive\moekoe-multi-playlist-1.0.0.baseline-a4c509d.zip`（纯基线） | 62397 | `DEB5B6B6986C91BE8FBF82970FFBE7C6DF2D53E3BBDA408E37741151E6EF7C2D` |
+| `moekoe-package-archive\moekoe-multi-playlist-1.0.0.after-7m-before-7n.zip`（7m 树 + 旧 `isolated.js`，本票打包前从 `moekoe-package\` 挪来留档） | 63351 | `7BEF1C10A443AAE936C9C7DACB8B169CE70BB6E35CA01364CF3F7C87D963F11A` |
+
+### 8.4 新包（本票交付包）
+
+连跑两次 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`，两次字节与 SHA-256 **完全相同**（时间戳固定、条目名用 `/`、deflate level 9，所以可复现）：
+
+```
+build1  63795 bytes  671B1B2633AEEF22DB80D948CFE07F5D028C03344D1092B232E717F4BC5FCF35
+build2  63795 bytes  671B1B2633AEEF22DB80D948CFE07F5D028C03344D1092B232E717F4BC5FCF35
+identical = True
+```
+
+`node verify-package.mjs C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip` 原文：
+
+```json
+{
+  "zip": "C:\\Users\\USER\\.codex\\scratch\\moekoe-package\\moekoe-multi-playlist-1.0.0.zip",
+  "ok": true,
+  "bytes": 63795,
+  "topDir": "moekoe-multi-playlist",
+  "entries": [
+    { "name": "moekoe-multi-playlist/capability-main.js", "size": 28733, "sha256": "5ba75a015743d768aa411cdbb445666fcef2ae93a8b613b48d8c4e7c1d6acb4e" },
+    { "name": "moekoe-multi-playlist/isolated.js", "size": 43138, "sha256": "eaa782f3f4a7d24e6e8ec532d7c1c6902a9c9b9c11b3ea9c5e40d06b13bf3641" },
+    { "name": "moekoe-multi-playlist/lists-bundle.js", "size": 72476, "sha256": "0f1b30b91633b77f86b12156a53deac0dd0e79c591b822ebdb9472f352c6d3df" },
+    { "name": "moekoe-multi-playlist/manifest.json", "size": 783, "sha256": "fb53bdd25529e644a4e5df18d5cd9f25f466b28b0144a521ca9dc26e63bc1766" },
+    { "name": "moekoe-multi-playlist/panel.css", "size": 12037, "sha256": "1e9ae40661565165760b518c5b4a1279cad364de29a00a8cb2db85acb9bea4db" },
+    { "name": "moekoe-multi-playlist/worker.js", "size": 24129, "sha256": "43bd86b0e6695607000c3553510d2eccf504649851b68819d16e85db53517eaa" }
+  ],
+  "errors": []
+}
+```
+
+`ok: true`、`errors: []`、退出码 0。
+
+### 8.5 六个条目：旧包（7m 树）对新包（7m + 7n）
+
+把两个 ZIP 都解开逐条算 SHA-256：
+
+| 条目 | 旧包字节 | 新包字节 | 变了吗 | 旧 SHA-256（前 12） | 新 SHA-256（前 12） |
+| --- | --- | --- | --- | --- | --- |
+| `manifest.json` | 783 | 783 | 没变 | `FB53BDD25529` | `FB53BDD25529` |
+| `panel.css` | 12037 | 12037 | 没变 | `1E9AE4066156` | `1E9AE4066156` |
+| `worker.js` | 24129 | 24129 | 没变 | `43BD86B0E669` | `43BD86B0E669` |
+| `lists-bundle.js` | 72476 | 72476 | 没变 | `0F1B30B91633` | `0F1B30B91633` |
+| `isolated.js` | 41864 | **43138** | **变了（本票修复）** | `8840CF4C512B` | `EAA782F3F4A7` |
+| `capability-main.js` | 28733 | **28733** | 没变（**守住 7m，没掉回 25888**） | `5BA75A015743` | `5BA75A015743` |
+
+包整体 63351 → 63795 B，增量全部来自 `isolated.js`。
+
+### 8.6 未进包的模板（别数错）
+
+`mv3-writable/capability-bridge.txt`、`list-store.mjs`、`adapter.mjs`、`isolated-lists.mjs`、`worker-bridge.txt` 等是源/模板，**不在 `PACKAGE_ENTRIES` 里**；本票一字未改它们（`git diff --name-only a4c509d..234974f` 只有 `isolated.js`、`test/isolated-panel.test.mjs` 与本文档），所以不计入包的六条目对照。合并进来的 `389d907` 里 `capability-bridge.txt` 是 #22 的改动，它同样不进包。
 
 ## 9. 未验证项
 
