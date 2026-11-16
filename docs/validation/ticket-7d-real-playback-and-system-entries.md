@@ -409,19 +409,24 @@ MediaImage src can only be of http/https/data/blob scheme: file:///…/dist/asse
 
 票面 E 项写的是裸 `Alt+Left` / `Alt+Right`；本机实际绑定是 `Alt+Ctrl+Left` / `Alt+Ctrl+Right`（源码模板为 `Alt+CommandOrControl+Left/Right`）。裸 `Alt+←/→` 在本机不成立。此后一律按实测的 `Alt+Ctrl+←/→` 取证。
 
-### 7.4 托盘菜单「下一首」真机点击：未通过
+### 7.4 托盘菜单「下一首」真机点击：通过【真】
 
-- 现状：`minimizeToTray="on"`，客户端窗口长期收在托盘；本机任务栏托盘区只暴露 `显示隐藏的图标`（`automationId=SystemTrayIcon`，中心 `(1559,1170)`）与 `安装最新的功能更新`（`NotifyItemIcon`，中心 `(1599,1170)`）等系统图标，**MoeKoe 图标在“隐藏的图标”溢出浮出层里，UIA 不按名字暴露**（`find query="MoeKoe"` 只命中任务栏按钮；`element_info` 在托盘任意点只返回 `Shell_TrayWnd`，托盘图标不可命中测试）。溢出浮出层窗口类为 `TopLevelWindowForOverflowXamlIsland`（`hwnd 132996`），其图标网格无法按名枚举。
-- 尝试与代价：盲点坐标先后误触 `安装最新的功能更新`（打开 Windows 更新设置）与 `音量`（打开快速设置浮出面板），均已用 `close_window` / `SendKeys ESC` 关闭；证明"盲点坐标不可靠"，已停止该做法。
-- **缺什么**：一次"用户真的在托盘菜单点了『下一首』→ 宿主真的换歌且出声"的成对观测。我可以用源码证明该菜单项确实 `send('play-next-track')`，也证明了该 IPC 落点真实（§7.2），但无法在不移动真实鼠标、且托盘图标不被 UIA 定位的前提下，拿到"点到那一刻"的证据。
-- 结论：**未通过（受观测手段限制）**。不以 `webContents.send('play-next-track')` 的调用记录冒充用户点击。
+- 定位：托盘图标 `name=" MoeKoe Music"`、`automationId="NotifyItemIcon"`、`className="SystemTray.NormalButton"`、`controlType=Button`，矩形 `{x:1434,y:1068,w:50,h:50}`（中心 `(1459,1093)`），patterns `Invoke/ScrollItem`。它藏在「显示隐藏的图标」溢出层里，需先展开溢出层才能点到。
+- 操作（真实鼠标，全部按 UIA 给出的中心点点击，不盲点）：
+  1. `click (1559,1170)` —— `显示隐藏的图标`（`automationId=SystemTrayIcon`），展开溢出层，截图确认图标网格出现（`C:\Users\USER\AppData\Local\Temp\windows-computer-use-36882d9b29a94478a0db53d379080514.png`）。
+  2. `rclick (1459,1093)` —— 在 MoeKoe 托盘图标上右键，弹出**真实托盘菜单**（`C:\Users\USER\AppData\Local\Temp\windows-computer-use-8914f5d0e7054b179443f37dee1d6211.png`）。菜单项照录：显示/隐藏 `Ctrl+Shift+S`、上一首 `Alt+Ctrl+向左箭头`、暂停 `Alt+Ctrl+空格键`、**下一首 `Alt+Ctrl+向右箭头`**、项目主页、反馈 bug、检查更新、重启应用、退出程序 `Ctrl+Q`。
+  3. `click (1548,844)` —— 点菜单里的「下一首」。
+- 点前打点：宿主 `current_song` = 《谁伴我闯荡》`8C93B8355FCE21E3343680A17E61AB03`，`playHash 09A97261C60699493AB6E5E79EB06615`，音频 `{paused:true, currentTime:250.423875, duration:255}`，队列 491。
+- 点后打点：宿主 `current_song` = 《一丝不挂》`9C5E7874115AD59E50A63AD604E39634`，`playHash FDB5F3AD0A3CC3593BAA898FFAE947EE`，progress `54.740756`，音频 `{paused:false, currentTime:55.340685, duration:242.28, readyState:4, src:"http://fs.youthandroid2.kugou.com/202611161018/036b2d540d1fd7f254397b3eaa073d3b/v3/fdb5f3ad0a3cc3593baa898ffae947ee/..."}`（src 的 hash 段 = playHash 小写，与身份一致）。队列仍 491、首尾未变（`伤心太平洋` / `彩虹天堂`）。
+- 结论：**通过【真】** —— 一次真实鼠标点击托盘菜单「下一首」后，宿主真的换了歌（hash/playHash 都变）且音频真的在播（`paused:false`、`currentTime` 递增）。**本次是真实鼠标点击**，不以 `webContents.send('play-next-track')` 的调用记录冒充用户点击。
 
-### 7.5 任务栏缩略图按钮真机点击：未通过
+### 7.5 任务栏缩略图按钮真机点击：未通过（观测手段限制）
 
-- 任务栏按钮 `MoeKoe Music - 1 个运行窗口`（`Appid: cn.MoeKoe.Music`，`{x:1376,y:1140,w:55,h:60}`，中心 `(1404,1170)`）可点、可把窗口提到前台（已实测拉开窗口并恢复播放）。
-- 但把指针悬停到该按钮后，`list_windows` 中始终**没有**出现 `TaskListThumbnailWnd`（缩略图预览窗口），也就没有预览里的 `上一首/播放暂停/下一首` 三个按钮可取。原因是本会话存在全屏计算机使用叠加层窗口与前台抢占（每次工具调用后前台被 DSH/Codex 叠加层夺回），合成悬停无法维持 DWM 缩略图预览的驻留。
-- 源码侧已确认 `setThumbarButtons` 三个按钮存在且 `process.platform==='win32'` 时注册（§7.1）。
-- 结论：**未通过（受观测手段限制）**，缺"真点了缩略图『下一首』"的成对观测。
+- 任务栏按钮 `MoeKoe Music - 1 个运行窗口`（`Appid: cn.MoeKoe.Music`，`{x:1376,y:1140,w:55,h:60}`，中心 `(1404,1170)`）可点、可把客户端窗口提到前台并恢复播放（已实测）。
+- 卡点（逐条照录）：把指针悬停到该按钮后，`list_windows includeInvisible maxWindows 80` 里**始终没有** `TaskListThumbnailWnd`；同一时刻出现的只有大量 `tooltips_class32`（pid 22984）、离屏的 `XamlExplorerHostIslandWindow`（「任务切换」）、1×1 的 `ThumbnailDeviceHelperWnd`、以及 hwnd 132996 的离屏溢出窗口 `TopLevelWindowForOverflowXamlIsland`。两次悬停截图（`C:\Users\USER\AppData\Local\Temp\windows-computer-use-ec6d4abb03e44fafb491787f10f8f8a6.png`、`...\68ecadea8bbf4b9eb0f18e15bab610f9.png`、`...\6dbe666c1fc74ee5ac35c4fd4a772826.png`）均无预览。
+- 原因是**观测环境限制**：本会话有全屏计算机使用叠加层，且每次工具调用后前台会被 DSH/Codex 叠加层夺回，合成悬停无法维持 DWM 缩略图预览的驻留；拿不到预览里的 `上一首/播放暂停/下一首` 三个按钮，也就无法做"点缩略图『下一首』"的成对观测。
+- 源码侧已确认 `setThumbarButtons` 三个按钮存在，且在 `process.platform === 'win32'` 时于 `createWindow` 内注册（§7.1）。
+- 结论：**观测环境限制，不能据此判定产品缺陷；本项未通过，不冒充通过。** 缺的是一次"真点了缩略图『下一首』→ 宿主换歌且出声"的成对观测。
 
 ### 7.6 实体媒体键：不适用
 
