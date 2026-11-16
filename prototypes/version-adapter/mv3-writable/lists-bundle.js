@@ -1144,7 +1144,14 @@ function createLists({ capability, worker }) {
         // 只有真的落地才清掉待办：超限或还缺来源选择时，选取器要能留在原地让用户改。
         if (outcome.status === 'adopted' || outcome.status === 'empty') pendingAdopt = null;
         return { ...view(snapshot), outcome };
-      } catch (error) { return failed(error); }
+      } catch (error) {
+        const result = failed(error);
+        // 队列在「弹出选取器」与「用户点确认」之间变了：adapter 按 key 复查后拒绝
+        // （「队列已变化：拒绝同步」）。那条保护逻辑一个字都不改，这里只把它归成可判定的
+        // 类别，好让面板讲成人话、并按现状重读列表与队列（#17）。
+        if (String(error?.message ?? error).includes('队列已变化')) result.kind = 'stale';
+        return result;
+      }
     },
     // 取消：记下「这次替换已经问过了」，同一次替换不再反复弹（要求 5）。取消不写任何列表。
     // 和别的方法一样交回一份完整视图：面板把每次结果都当成新的 view 用，缺字段会让它画不出来。

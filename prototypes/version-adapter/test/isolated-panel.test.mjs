@@ -21,6 +21,8 @@ function node(tag) {
     append(...kids) { made.children.push(...kids); },
     replaceChildren(...kids) { made.children = kids; },
     addEventListener(name, fn) { made['on' + name] = fn; },
+    // #17：选取器要自己抢焦点才有键盘。假 DOM 也照实记下 focus()，否则「挂载时 focus()」测不出来。
+    focus() { made.focused = true; if (made.ownerDocument) made.ownerDocument.activeElement = made; },
     setAttribute(name, value) { made.attributes[name] = String(value); },
     getAttribute(name) { return name in made.attributes ? made.attributes[name] : null; },
     removeAttribute(name) { delete made.attributes[name]; },
@@ -93,10 +95,20 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     removeEventListener: name => { delete panelListeners[name]; },
     postMessage: (message, origin) => requests.push({ message, origin })
   };
+  // 真页面的 document 会派发 keydown（宿主 PlayerControl 就是在 document 上、冒泡阶段注册的），
+  // 假 document 也必须有自己的监听表和 activeElement，否则「Esc 挂在 document 上」这条要么
+  // 无论有没有实现都测不出来，要么只能靠真机（#17）。
   const document = {
+    activeElement: null,
+    listeners: [],
     querySelector: () => null,
-    createElement: tag => (tag === 'aside' ? box : node(tag)),
-    body: { append() {} }
+    createElement: tag => { const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
+    body: { append() {} },
+    addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
+    removeEventListener(name, fn, capture) {
+      const at = document.listeners.findIndex(item => item.name === name && item.fn === fn && item.capture === (capture === true));
+      if (at >= 0) document.listeners.splice(at, 1);
+    }
   };
   // 真实页面里宿主重画列表会触发 MutationObserver；这里把它记下来，测试可主动触发一次观察。
   let observed = null;
@@ -153,6 +165,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // 假 document 的监听表与 activeElement：document 级键盘行为（#17）只在这里看得见。
+    dom: document,
     // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
     songs,
     // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
@@ -880,6 +894,54 @@ test('cancelling writes nothing, never repeats itself, and a genuinely new repla
   assert.equal(adoptState(ui.box).count, 3);
 });
 
+// #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
+// 原因是键盘监听只挂在选取器自身上，而焦点从没进过选取器 —— 用户点完宿主的「播放全部」，
+// 焦点还留在宿主那一侧。元素级监听仍要保留（选取器自己的按键不许冒给宿主），但它单独存在时形同虚设。
+test('Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 宿主 PlayerControl 在 document 上、冒泡阶段注册 keydown：照原样摆一个，看它会不会收到 Esc。
+  const hostKeys = [];
+  const hostBubble = event => hostKeys.push(String(event.code || event.key || ''));
+  const press = code => {
+    const seen = { stopped: false, prevented: false };
+    const event = { code, key: code, stopPropagation() { seen.stopped = true; }, preventDefault() { seen.prevented = true; } };
+    // 捕获阶段先跑（document 捕获 → 目标 → 冒泡），这正是真浏览器里两种监听的先后。
+    for (const entry of ui.dom.listeners.filter(item => item.name === 'keydown' && item.capture)) entry.fn(event);
+    if (!seen.stopped) hostBubble(event);
+    return seen;
+  };
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  const box = adoptBox(ui.box);
+  assert.equal(adoptState(ui.box).active, true, '先要弹出选取器');
+  assert.equal(box.tabIndex, -1, '选取器要能被聚焦（div 默认拿不到键盘）');
+  assert.equal(box.focused, true, '弹出来的时候要自己 focus()，否则焦点还在宿主那边');
+  assert.equal(ui.dom.activeElement, box, '焦点必须真的落在选取器上');
+  const bound = ui.dom.listeners.filter(entry => entry.name === 'keydown');
+  assert.equal(bound.length, 1, '弹窗开着时 document 上只该有我们这一个 keydown 监听');
+  assert.equal(bound[0].capture, true, '要挂在捕获阶段：宿主的监听在冒泡阶段，冒泡会输给它');
+  // 别的键不许被吞：宿主的播放快捷键还得照常可用。
+  const other = press('KeyX');
+  assert.equal(other.stopped, false, '不是 Esc 的键不许拦');
+  assert.deepEqual(hostKeys, ['KeyX'], '别的键要原样交给宿主');
+  // 焦点在别处时按的 Esc —— 就是 #16 现场按的那个键。
+  const esc = press('Escape');
+  await ui.flush();
+  assert.equal(esc.stopped, true, 'Esc 要 stopPropagation，否则宿主的 PlayerControl 也会拿到');
+  assert.equal(esc.prevented, true, 'Esc 要 preventDefault');
+  assert.deepEqual(hostKeys, ['KeyX'], 'Esc 不许再传到宿主那里');
+  assert.equal(adoptState(ui.box).active, false, 'Esc 必须等同点「取消」');
+  assert.equal(JSON.stringify(ui.doc()), before, 'Esc 取消不许写任何列表、任何记录');
+  assert.equal(named(ui.box, '已取消同步').length > 0, true, '取消要在面板上留一句「已取消同步」');
+  // 关闭时摘掉监听：此后 Esc 回到宿主手里，不再被插件吞掉。
+  assert.deepEqual(ui.dom.listeners.filter(entry => entry.name === 'keydown'), [], '弹窗关掉后要把 document 监听摘掉');
+  const after = press('Escape');
+  assert.equal(after.stopped, false, '关掉之后 Esc 归宿主');
+  assert.deepEqual(hostKeys, ['KeyX', 'Escape'], '关掉之后宿主要能收到 Esc');
+  assert.equal(adoptState(ui.box).active, false);
+});
+
 test('a queue that only gained one song never opens the picker and never writes', async () => {
   const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
   const before = JSON.stringify(ui.doc());
@@ -955,4 +1017,63 @@ test('a replacement confirmed after the account switched is refused and the pick
   assert.equal(JSON.stringify(ui.doc().accounts['900000001']), oldBefore, '切账号后的确认不许写进旧账号');
   assert.deepEqual(ui.doc().accounts['900000002'].lists.map(list => list.items.length), [0, 0, 0, 0, 0], '更不许写进新账号');
   assert.equal(named(ui.box, '账号已切换').length > 0, true, '失败原因要显示出来');
+});
+
+// #17 的现场之二（#16 B 节）：用户在选取器里点确认时，宿主队列又换了一次（面板还没观察到），
+// 会话层按 key 复查后拒绝。拒绝本身是对的（保护逻辑一个字都不许改），错的是**说给人听的话**：
+// 当时面板把整个结果对象当文案糊在 output 里、hint 一个字没有，弹窗也停在旧数字上。
+test('a refused adoption is explained in Chinese, refreshes the five counts and the N, and keeps the picker open', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  assert.equal(adoptState(ui.box).count, 3);
+  assert.deepEqual(adoptState(ui.box).counts, [2, 1, 3, 1, 2]);
+  assert.deepEqual(
+    adoptRows(ui.box).map(row => row.textContent),
+    ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (1)', '列表 5 (2)'],
+    '弹窗里先画的是打开那一刻的数字'
+  );
+  // 弹窗开着的时候，面板上先排着的一次「移除」落地了：正在浏览的列表 4 从 1 首变 0 首。
+  // 弹窗里那五个数字是打开那一刻画的，此刻已经过期（真机同形：保存慢一拍，或另一个入口写过）。
+  await named(ui.box, '移除', 'button')[0].click(); await ui.flush();
+  assert.equal(ui.doc().accounts['900000001'].lists[3].items.length, 0, '这次移除确实落地了');
+  assert.deepEqual(adoptState(ui.box).counts, [2, 1, 3, 1, 2], '弹窗里还挂着过期的旧数字');
+  // 还没确认，宿主把队列又整份换了一次，而且这次变化面板**还没观察到**：确认必然被按 key 拒绝。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' });
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const refused = view(ui.box);
+  assert.equal(refused.ok, false, '这次确认必须被拒');
+  assert.equal(refused.kind, 'stale', '拒绝要带可判定的类别，面板才知道怎么解释');
+  assert.equal(refused.error, '队列已变化：拒绝同步', '原始原因照旧留在结果里供调试');
+  // 用户看到的必须是中文短句：不许是 JSON，也不许把内部措辞「拒绝同步」直接甩出来。
+  const hintText = String(ui.box.children[1].textContent);
+  const outputText = String(ui.box.children[7].textContent);
+  assert.equal(hintText.includes('宿主队列已变化，已取消本次同步；请重新选择列表'), true, '__hint 要写清一句话');
+  for (const text of [hintText, outputText]) {
+    assert.equal(text.includes('{'), false, '用户文案里不许出现 JSON');
+    assert.equal(text.includes('拒绝同步'), false, '用户文案里不许出现内部措辞');
+  }
+  // 弹窗留在原地，并且五个数字与「用这 N 首」的 N 都换成现状。
+  const offered = adoptState(ui.box);
+  assert.equal(offered.active, true, '拒绝之后弹窗要留着，让用户重新选');
+  assert.equal(offered.count, 2, 'N 要重读成当前队列的 2 首');
+  assert.deepEqual(offered.counts, [2, 1, 3, 0, 2], '五个列表的数字要按现状重读（列表 4 已经是 0 首）');
+  assert.deepEqual(
+    adoptRows(ui.box).map(row => row.textContent),
+    ['列表 1 (2)', '列表 2 (1)', '列表 3 (3)', '列表 4 (0)', '列表 5 (2)'],
+    '弹窗里那五个数字要重画'
+  );
+  assert.equal(String(adoptBox(ui.box).children[1].textContent).includes('用这 2 首'), true, '「用这 N 首」的 N 也要跟着换');
+  assert.equal(offered.pick, null, '重新选：旧的列表选择不许留着');
+  assert.equal(JSON.stringify(ui.doc().accounts['900000001'].lists.map(list => list.items.length)), JSON.stringify([2, 1, 3, 0, 2]), '被拒的确认一个字段都不许写');
+  // 拒绝不是死路：按重读后的现状选一次，就能落地。
+  await adoptRows(ui.box)[0].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[0].items.map(item => item.id), ['M', 'N'], '重选之后按当前队列整份覆盖');
+  assert.equal(named(ui.box, '已同步到「列表 1」').length > 0, true);
+  assert.equal(adoptState(ui.box).active, false, '成功之后弹窗收起');
+  assert.notEqual(JSON.stringify(ui.doc()), before);
 });
