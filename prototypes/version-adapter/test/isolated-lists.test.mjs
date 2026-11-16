@@ -760,3 +760,44 @@ test('a cross-source hash inside the new queue needs a source choice before anyt
   );
   await lists.close();
 });
+
+// 回归：观测宿主队列必须只读。面板靠 MutationObserver 反复观测（宿主自己重画也会触发），
+// 若观测链路顺手把「宿主此刻播的歌」写进记录，记录就会随宿主实时漂移：
+// 同一个页面刷新前后记录的会是不同的歌，用户什么都没做却看到记录变了。
+test('observing the host queue never writes a record, however often it happens', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'), online('D'));
+  account.records[0] = online('A');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 2 };
+  const store = await workerStore({ seed: root });
+  const host = hostStub({ queue: hostSongs('A', 'B', 'D'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+
+  const opened = await lists.open();
+  assert.equal(opened.ok, true, '先要能打开');
+  assert.deepEqual(opened.lists.map(list => list.record), ['A', null, null, null, null], '打开时记录就是 A');
+
+  // 打开之后的一次空档：宿主自己换了两次曲（A → D → B），中间面板观测了许多次。
+  const before = structuredClone(store.doc());
+  const writesBefore = store.writes.length;
+  host.setCurrent({ hash: 'D', name: 'D' });
+  const first = await lists.queueOffer();
+  host.setCurrent({ hash: 'B', name: 'B' });
+  const second = await lists.queueOffer();
+  await lists.queueOffer();
+
+  assert.equal(first.offer, null, '只是换曲，不是整份替换，不该弹选取器');
+  assert.equal(second.offer, null, '第二次观测同样不弹');
+  assert.deepEqual(
+    store.doc().accounts['900000001'].records.map(record => (record ? record.id : null)),
+    ['A', null, null, null, null],
+    '观测不是写操作：宿主换了曲，记录一格都不许动'
+  );
+  assert.equal(store.writes.length, writesBefore, '观测不该产生任何存储写入');
+  assert.deepEqual(store.doc(), before, '观测前后五个列表、记录、游标逐字节相同');
+  assert.equal(host.plays.length, 0, '观测也不许碰播放');
+  assert.equal(host.pauses.length, 0, '观测也不许暂停宿主');
+  await lists.close();
+});
