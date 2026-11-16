@@ -108,11 +108,11 @@
 
 ### 2.6 面板：独立浮层、五个实际名称、明确取消路径、键盘不外冒
 
-`prototypes/version-adapter/mv3-writable/isolated.js`（577 行）新增第 11 个子节点 `adoptBox`（`div.moekoe-panel__adopt`），既有子节点顺序与 `data-*` 语义一字未改，新状态全部走新字段 `data-moekoe-adopt-row` / `data-moekoe-adopt-source` / `dataset.adopt`：
+`prototypes/version-adapter/mv3-writable/isolated.js`（577 行）新增第 11 个子节点 `adoptBox`（`div.moekoe-panel__adopt`），既有子节点顺序与 `data-*` 语义一字未改，新状态全部走新字段 `data-moekoe-adopt-row` / `dataset.adopt`（`data-moekoe-adopt-source` 不是常驻元素：**只有跨来源同 hash 冲突时**才渲染出那两个来源按钮；其余情况下来源说明写成 `hint` 里的一句话）：
 
 - 五个列表行按**实际名称 + 各自歌曲数**渲染（`列表 3 (2)` 这种形式），不做任何默认名兜底；
-- 取消路径两条：`取消` 按钮与 `Esc`；取消后 `hint` 写 `已取消同步`；
-- `adoptKeydown` 对选取器里的所有 keydown 一律 `stopPropagation()` + `preventDefault()`：宿主的 `PlayerControl` 在 `document` 上按**冒泡阶段**注册 keydown（空格=播放/暂停、左右=上一首/下一首），焦点在选取器里按空格绝不能变成播放；
+- 取消路径两条：`取消` 按钮与 `Esc`。`Esc` 是 **`document` 级监听、捕获阶段**（#17 修复）：弹窗弹出时带 `tabindex="-1"` 并被 `focus()`，所以**弹窗获得焦点时有效**；用户把焦点放在别处（真机 #16 的现场就是焦点在 `body`）时同样有效，因为监听挂在 `document` 上而不是弹窗元素上。取消后 `hint` 写 `已取消同步`，弹窗关闭时把这条监听摘掉（关掉之后同一个 `Esc` 会重新冒到宿主）；
+- `adoptKeydown` 对选取器里的其余 keydown 一律 `stopPropagation()` + `preventDefault()`：宿主的 `PlayerControl` 在 `document` 上按**冒泡阶段**注册 keydown（空格=播放/暂停、左右=上一首/下一首），焦点在选取器里按空格绝不能变成播放。`Esc` 由上面那条 `document` 捕获阶段监听先吃掉，宿主的冒泡监听收不到；其余按键照旧在元素上拦；
 - 超 500 首时文案 `队列 N 首超过上限 500，无法同步` 且确认按钮 `disabled`；
 - 跨来源同 hash 时列出可选的来源按钮，没选来源就禁用确认。
 
@@ -366,6 +366,7 @@ node --test --test-name-pattern='the stored lists survive the worker being left 
 
 - 判定五态、`adoptPlan` 四出口、`adoptRecord` 的身份回退、超 500 整份拒绝、跨来源冲突需要选择、取消幂等、切账号后拒绝：**【规则】**（`list-store` / `adapter` / `isolated-lists` / `isolated-panel` 四份 Node 测试）。
 - 选取器是 `position: fixed` 浮层、挂在同一个 `aside` 内、`z-index` 压过面板、`body.scrollHeight` 差 0、列五个实际名称与各自数量、`Esc` 取消后写「已取消同步」、选取器里的 keydown 不冒到 `document`（反证：`document.body` 上的同样事件必须收到 `['KeyX']`）、未选列表时确认按钮禁用：**【隔离】**（`lists-file-host` 场景，真实 Chromium + 复制运行时 + 真实 `app.asar` 的 `dist`）。换队列用的是固定 1.7.2 `dist` 里 `PlayerControl.exposed.addPlaylistToQueue` 的真实方法，不是合成钩子。
+  - #17 之后这条更严了：`Esc` 是在 `document.body` 上派发、冒泡到 `document` 验的（真机按键路径），并发制替身在 `document` 冒泡阶段断言「一条都收不到」；关掉之后再派一次，替身必须重新收到 `['Escape']`（证明监听已摘）。**本票里 `Esc` 的部分按修复后的真实行为重新表述，真机仍未复验**。
 - 观测路径只读（观测两次、宿主在中间换了两次曲，记录/存储写入/播放调用全部不变）、`writable-lifecycle` 的 45 秒空档后刷新视图与刷新前一致：**【隔离】** + **【规则】**（前者是 `isolated-lists.test.mjs` 的 Node 用例，后者是 `test:all` 里真实 Chromium 的 `writable-lifecycle` 场景）。
 - 宿主「全部播放」确实把队列整份换掉、`ACTIONS` 里没有替换入口、`note()` 要求歌曲已在列表里：**【源码】**（`app.asar` 内 `PlayerControl` / `MusicQueue` 与仓库源码）。
 
@@ -379,7 +380,7 @@ node --test --test-name-pattern='the stored lists survive the worker being left 
 2. `asked` 是**进程内 `Map`**（按账号）。页面重载或 Worker 重启后同一个 `queueKey` 会再弹一次；这是有意的取舍（不知道用户是否已经处理过），代价是同一份队列在重载后可能被问第二次。
 3. `classifyQueue` 把「同一批歌换了顺序」判为 `reorder`、不弹。如果宿主在一次操作里**既重排又换了歌单内容**，有可能被判成 `reorder` 而漏弹；判据就是「排序后的 key 集合是否相同」，这条写在这里以便日后核对。
 4. 面板照旧**全量渲染** DOM（491 首就 491 行），歌曲区靠容器滚动，未做虚拟滚动。这是 #13 已记录的限制，本票没有改变它。
-5. 选取器与宿主原生「全部播放」按钮之间没有优先级仲裁：用户在选取器开着时再点一次「全部播放」，`queueKey` 复查会拒绝旧确认（`队列已变化：拒绝同步`），但两次替换的真实竞态顺序**未在真实客户端验证**。
+5. 选取器与宿主原生「全部播放」按钮之间没有优先级仲裁：用户在选取器开着时再点一次「全部播放」，`queueKey` 复查会拒绝旧确认（`队列已变化：拒绝同步`），但两次替换的真实竞态顺序**未在真实客户端验证**。#17 只改了这句话的呈现——会话层把该错误归成 `kind:'stale'`，面板写中文短句「宿主队列已变化，已取消本次同步；请重新选择列表」并重读五个列表数字，**拒绝逻辑本身一字未改**。
 6. `observeQueue` 的基线由面板的观测推进（`isolated.js` 里 `MutationObserver` 回调与启动后首次各调一次 `queueTick()`，以及用户在面板上的任一操作）。观测路径**只读**：它只登记队列现状（`noteQueue()`），不写记录、不推 `epochs`、不落盘（见 §3.5）。因此宿主换队列若既不改 DOM 也没有后续面板操作，选取器会等到下一次观测才出现；真实客户端里宿主重画自己的列表，实际路径上是立刻触发。
 
 本票隔离证据只证明结构与规则；真实客户端的选取器行为尚未验证，将由后续真机任务补证。

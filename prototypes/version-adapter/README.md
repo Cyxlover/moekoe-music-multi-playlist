@@ -80,6 +80,7 @@ npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-mul
 - 正在播放的那一条只显示「正在播放」，没有移除按钮（当前曲受保护）。
 - 「清空」是两步：先点「清空」，按钮变成「确认清空」，再点才真的清。确认清空**当前**列表后停止播放并清掉内容与记录；其他列表的整理不影响正在播放的音乐。
 - 宿主自己播到下一首（含「播放全部」）只更新**当前列表**的记录，浏览中的列表不动。
+- 宿主把整个队列**整份换掉**（例如原生「播放全部」）时，面板弹出一个浮层让你选：用这 N 首覆盖哪一个列表。没确认之前一个列表都不写；不想同步就点「取消」或按 `Esc`。`Esc` 走 `document` 级监听（捕获阶段），**弹窗获得焦点时有效**；焦点不在弹窗上（比如在页面 `body` 上）时同样有效。确认时若宿主队列又变了，会拒绝这次同步，用中文说清「宿主队列已变化，已取消本次同步；请重新选择列表」并重读五个列表的数字，弹窗保持打开。
 
 **播放模式**
 
@@ -150,6 +151,7 @@ const el = document.querySelector('[data-moekoe-writable]');
 - **面板在真实客户端里的位置、可见性与配色（未验证）**：#10 记录了不可见、无样式的现场，本版按浮层重做了结构与样式表。复制运行时 + 真实 1.7.2 `dist` 的 file 夹具里已经量到几何事实（见 §8 的 `lists-file-host` 一栏），但「真实客户端第一屏就能看到、不遮挡底栏、收起展开手感」仍然只能由真实客户端证明。
 - **宿主是否真的注入 `content_scripts[].css`（未在真实客户端验证）**：宿主 `app.asar` 的 `electron/extensions/extensionManager.js` 第 49–50 行只调用 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`，自己不解析 `content_scripts`（`electron/extensions/utils.js` 的 `parsePermissions` 只读 `permissions`/`moekoe_permissions`），注入交给 Electron/Chromium 的扩展加载器。**隔离侧已实测到注入生效**：在同一套 `loadExtension()` 装起来的夹具页里，`getComputedStyle(aside).position` 是 `fixed`、`display` 是 `grid`、`border-radius` 12px、`z-index` 2147483000，这些声明只写在 `panel.css` 里；页面对 `[data-moekoe-writable]` 一条规则都没有。真实客户端仍是待验证。
 - 真机上若 `panel.css` 没有生效，现象会是「面板出现在右下角但没有边框/背景」（结构在、样式缺）。排查顺序：插件目录里是否真的有 `panel.css`（少一个文件管理器也会照装不误）→ 装完是否刷新过页面 → Console 里读 `getComputedStyle(document.querySelector('[data-moekoe-writable]')).position`，是 `fixed` 说明样式进了。**不要拿 `document.styleSheets` 当判据**：内容脚本注入的样式表在页面 CSSOM 里既不出现也不可枚举（探针实测 `styleSheets` 命中数为 0，而 `getComputedStyle` 读得到全部声明）。
+- **弹窗（整份替换选取器）里按 `Esc` 取消（真机未复验）**：#16 现场是「按键确实到了页面、弹窗却没关」，原因是当时只在弹窗元素上挂了 `keydown`，而 div 拿不到焦点、键根本到不了那个元素。#17 改成 `document` 级捕获阶段监听 + 弹出时 `tabindex="-1"` 并 `focus()`，隔离侧（复制运行时 + 真实 `app.asar` 的 file 夹具）已量到 `tabIndex === -1`、弹出后焦点在弹窗内、`Esc` 被吃掉且不冒到宿主、关闭后监听摘除、焦点在 `body` 时同样能关；**真实客户端仍未复验**。
 
 ## 8. 测试
 
