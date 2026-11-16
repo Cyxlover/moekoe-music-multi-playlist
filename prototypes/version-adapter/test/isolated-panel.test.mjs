@@ -21,6 +21,8 @@ function node(tag) {
     append(...kids) { made.children.push(...kids); },
     replaceChildren(...kids) { made.children = kids; },
     addEventListener(name, fn) { made['on' + name] = fn; },
+    // #17：选取器要自己抢焦点才有键盘。假 DOM 也照实记下 focus()，否则「挂载时 focus()」测不出来。
+    focus() { made.focused = true; if (made.ownerDocument) made.ownerDocument.activeElement = made; },
     setAttribute(name, value) { made.attributes[name] = String(value); },
     getAttribute(name) { return name in made.attributes ? made.attributes[name] : null; },
     removeAttribute(name) { delete made.attributes[name]; },
@@ -93,10 +95,20 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     removeEventListener: name => { delete panelListeners[name]; },
     postMessage: (message, origin) => requests.push({ message, origin })
   };
+  // 真页面的 document 会派发 keydown（宿主 PlayerControl 就是在 document 上、冒泡阶段注册的），
+  // 假 document 也必须有自己的监听表和 activeElement，否则「Esc 挂在 document 上」这条要么
+  // 无论有没有实现都测不出来，要么只能靠真机（#17）。
   const document = {
+    activeElement: null,
+    listeners: [],
     querySelector: () => null,
-    createElement: tag => (tag === 'aside' ? box : node(tag)),
-    body: { append() {} }
+    createElement: tag => { const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
+    body: { append() {} },
+    addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
+    removeEventListener(name, fn, capture) {
+      const at = document.listeners.findIndex(item => item.name === name && item.fn === fn && item.capture === (capture === true));
+      if (at >= 0) document.listeners.splice(at, 1);
+    }
   };
   // 真实页面里宿主重画列表会触发 MutationObserver；这里把它记下来，测试可主动触发一次观察。
   let observed = null;
@@ -153,6 +165,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // 假 document 的监听表与 activeElement：document 级键盘行为（#17）只在这里看得见。
+    dom: document,
     // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
     songs,
     // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
@@ -878,6 +892,54 @@ test('cancelling writes nothing, never repeats itself, and a genuinely new repla
   await ui.tick();
   assert.equal(adoptState(ui.box).active, true, '新的一次整体替换要重新问');
   assert.equal(adoptState(ui.box).count, 3);
+});
+
+// #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
+// 原因是键盘监听只挂在选取器自身上，而焦点从没进过选取器 —— 用户点完宿主的「播放全部」，
+// 焦点还留在宿主那一侧。元素级监听仍要保留（选取器自己的按键不许冒给宿主），但它单独存在时形同虚设。
+test('Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const before = JSON.stringify(ui.doc());
+  // 宿主 PlayerControl 在 document 上、冒泡阶段注册 keydown：照原样摆一个，看它会不会收到 Esc。
+  const hostKeys = [];
+  const hostBubble = event => hostKeys.push(String(event.code || event.key || ''));
+  const press = code => {
+    const seen = { stopped: false, prevented: false };
+    const event = { code, key: code, stopPropagation() { seen.stopped = true; }, preventDefault() { seen.prevented = true; } };
+    // 捕获阶段先跑（document 捕获 → 目标 → 冒泡），这正是真浏览器里两种监听的先后。
+    for (const entry of ui.dom.listeners.filter(item => item.name === 'keydown' && item.capture)) entry.fn(event);
+    if (!seen.stopped) hostBubble(event);
+    return seen;
+  };
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
+  await ui.tick();
+  const box = adoptBox(ui.box);
+  assert.equal(adoptState(ui.box).active, true, '先要弹出选取器');
+  assert.equal(box.getAttribute('tabindex'), '-1', '选取器要能被聚焦（div 默认拿不到键盘）');
+  assert.equal(box.focused, true, '弹出来的时候要自己 focus()，否则焦点还在宿主那边');
+  assert.equal(ui.dom.activeElement, box, '焦点必须真的落在选取器上');
+  const bound = ui.dom.listeners.filter(entry => entry.name === 'keydown');
+  assert.equal(bound.length, 1, '弹窗开着时 document 上只该有我们这一个 keydown 监听');
+  assert.equal(bound[0].capture, true, '要挂在捕获阶段：宿主的监听在冒泡阶段，冒泡会输给它');
+  // 别的键不许被吞：宿主的播放快捷键还得照常可用。
+  const other = press('KeyX');
+  assert.equal(other.stopped, false, '不是 Esc 的键不许拦');
+  assert.deepEqual(hostKeys, ['KeyX'], '别的键要原样交给宿主');
+  // 焦点在别处时按的 Esc —— 就是 #16 现场按的那个键。
+  const esc = press('Escape');
+  await ui.flush();
+  assert.equal(esc.stopped, true, 'Esc 要 stopPropagation，否则宿主的 PlayerControl 也会拿到');
+  assert.equal(esc.prevented, true, 'Esc 要 preventDefault');
+  assert.deepEqual(hostKeys, ['KeyX'], 'Esc 不许再传到宿主那里');
+  assert.equal(adoptState(ui.box).active, false, 'Esc 必须等同点「取消」');
+  assert.equal(JSON.stringify(ui.doc()), before, 'Esc 取消不许写任何列表、任何记录');
+  assert.equal(named(ui.box, '已取消同步').length > 0, true, '取消要在面板上留一句「已取消同步」');
+  // 关闭时摘掉监听：此后 Esc 回到宿主手里，不再被插件吞掉。
+  assert.deepEqual(ui.dom.listeners.filter(entry => entry.name === 'keydown'), [], '弹窗关掉后要把 document 监听摘掉');
+  const after = press('Escape');
+  assert.equal(after.stopped, false, '关掉之后 Esc 归宿主');
+  assert.deepEqual(hostKeys, ['KeyX', 'Escape'], '关掉之后宿主要能收到 Esc');
+  assert.equal(adoptState(ui.box).active, false);
 });
 
 test('a queue that only gained one song never opens the picker and never writes', async () => {
