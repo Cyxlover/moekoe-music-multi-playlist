@@ -265,7 +265,60 @@ B.4 那个「弹窗 60 / 队列 307」的歌单，专门再触发一次，看**�
 
 ## C. #15 缺陷 1：断网失败不许报成功
 
-（进行中）
+### C.0 方法与边界（先说清这一节能证明什么）【真】
+
+- 断网手段：CDP `Network.emulateNetworkConditions({offline:true})`（第 10 项），并在页面内自证：`fetch('https://www.kugou.com/', {mode:'no-cors'})` → `blocked:Failed to fetch`。
+- **边界**：该手段只作用于**渲染进程**的网络栈。宿主的 `kugouapi` 走**主进程**网络，渲染进程断网拦不到它。所以本轮得到的是「**宿主 API 可达、媒体流不可达**」的半断网，不是整机断网。整机断网要拦主进程，只能改系统代理（共享资源），本轮**未做**。
+- #15 的隔离用例覆盖的是「宿主 API 失败/不接受」那一支；本节的半断网覆盖的是「宿主 API 接受、但 `<audio>` 打不开流」那一支。两者不是同一个分支，见 C.4。
+
+### C.1 用户误触后的重采基线（单独一行，不与之前数字混用）【真】
+
+用户本人误触客户端（已由主协调会话确认，非缺陷、不入缺陷清单）。重采：
+
+- 宿主队列 `queue-base-c2.txt`：**309** 行 / 20071 B / sha `D3187AE065ECACECE94D5B9D9416B73A7AA600B0E68E7E94A17A63E5164DE250`，currentHash `B5E47ED82F2B9E7C53FEAA52420C9436`（给我一点温柔）currentIndex 8，首条 `心太软 任贤齐`，末条 `大约在冬季 齐秦`。
+- 插件存储 `state-base-c2.json`：104462 B / sha `4B6255AF2AFDF5F17674477291B65C07B4926C97892EBB79117C3C51F0A94462`；counts `[491,0,44,0,0]`；`records[0]` = `B5E47ED8…` 给我一点温柔；`current` 0；`browsing` 0；`scrollHeight` 912。
+- 面板 `data-ready`：`{"accountId":"[REDACTED_ACCOUNT_ID]","instance":"d8241ae0-1d8f-482a-884c-b769121c6929",…,"lists":[{"index":0,"name":"列表 1","count":491,"record":"B5E47ED8…"},{2:"列表 3" count 44},…]}`，歌曲区 491 行。
+
+**与之前数字的差异（如实记）**：队列 307 → 309，多出的两条是 `别让我伤悲`（`209B1B16446DB3CF3758974C4EE83DE2`，id 308）与 `给我一点温柔`（`B5E47ED8…`，id 309），两条的 author 都是 `fixture`。这不是用户误触造成的，而是**插件点播的痕迹**：`prototypes/version-adapter/mv3-writable/capability-main.js:271` 与 `:281` 走宿主入口 `host.player.addSongToQueue(hash, name, '', 'fixture')`，点播一首歌就会把它插进宿主队列。⇒ 本轮每点播一次，宿主队列 +1；E 节还原按此处理。
+
+### C.2 断网点击在线歌（第 10、11 项）【真】
+
+- 目标：列表 1 第 5 条 `• 心要让你听见`（`8FB2573ACA4189E642C5804DBB2E2D81`），点击前宿主 `<audio>` 已暂停。
+- 断网自证通过（见 C.0）。
+- 100ms × 70 次采样（7.0s）结果：
+  - 面板 `data-view` 的 `currentSong` **全程仍是** `给我一点温柔 / B5E47ED8…`；`error` 全程 `null`；`hint` 只有空串；`playing` `null → false`。
+  - 宿主 `current_song`（localStorage）**全程仍是** `B5E47ED8…`；宿主队列 309 → 310（插入了一条）。
+  - `<audio>`：`P,0,0,0`（在试播、readyState 0）→ `P,0,0,4`（错误码 4，媒体源不可用），`currentTime` 始终 `0` ⇒ **从未真正播放**。
+- 存储（`get-state.mjs`，worker 侧读 `chrome.storage.local`）：`state-c-offline-before.json` 104462 B sha `4B6255AF…` → `state-c-offline-after.json` 104462 B sha `CDF5A34FD1FFD8C1C0981587E0D1FD5C26EF4AF76A7168E496F7184D0226CE23`；全量逐路径 diff **只有 3 条**：
+  - `.doc.records[0].hash` `B5E47ED8…` → `8FB2573A…`
+  - `.doc.records[0].id` 同上
+  - `.doc.records[0].name` `给我一点温柔` → `心要让你听见`
+  
+  `counts` `[491,0,44,0,0]`、五个列表的 `items`、`current` 0、`browsing` 0、`scrollHeight` 912 **一字不差**（doc 67782 B，sha `F27CD74FBDE283AF5ABAE23B135D4B5901DA60C2A21A41CFC4F2E9322B70A178` → `E52EE135703DCC5A4BE8DE59D236EFDA729044082F006C14D54669C89A02D7F1`）。
+- 证据：`c-offline-leg.json` 19230 B sha `430B9F0D9BE50E0BAB9CA92F28A1E6B8369142983EF4B9E08BC9F0C04A48142A` + 同名 `.png`；`ctxRetries` 0、`navigations` 0（这一轮页面没有被重载，采样完整）。
+
+**结论（第 11 项）：未通过。** 断网点击既没有报失败、也没有任何可读原因（面板一片安静，`error` 为 null、`hint` 为空），却把 `records[0]` 写成了那首歌——**假成功**，正是 #15 要消灭的形态。
+
+**可重复性**：同一现象本轮出现两次（17:50 点 `我的心太乱` `552E2FE7…`、18:06 点 `心要让你听见` `8FB2573A…`），两次都是「`<audio>` 错误码 4、`currentTime` 0、无提示、记录被写」。可重复。
+
+**第 10 项：通过**（CDP 置离线可用，`blocked:Failed to fetch` 自证；`Network.emulateNetworkConditions` 为会话级，脚本退出即恢复）。
+
+### C.3 恢复联网后点同一首（第 12 项）【真】
+
+- 联网（`offline:false`）后点同一条 `• 心要让你听见`：`data-view.currentSong` 在 **1000ms** 翻到 `8FB2573A…/心要让你听见`；`<audio>` `P,0,4,0` → `P,0.2,4,0` → `P,2.2,4,0`（readyState 4、`currentTime` 递增）⇒ **真开播**。
+- 存储：`state-c-online-before.json` 与 `state-c-online-after.json` **整文件同一 sha `CDF5A34F…`**——一个字节都没变，因为 `records[0]` 在 C.2 断网那一轮就已经写成 `8FB2573A…` 了。
+- 证据：`c-online-leg.json` 3097 B sha `6B3EEB7CA62F273CEFC1B5F5E99CA70AE69535B10654495D820506855D04C79F` + 同名 `.png`。
+
+**结论（第 12 项）：半通过。** 「恢复联网同一首能真开播」成立；「**此时**才写记录」不成立——记录比真播放早了 7 秒以上落盘。
+
+### C.4 为什么 #15 的隔离用例没拦住（边界移交）【源码】
+
+- `prototypes/version-adapter/mv3-writable/isolated.js:190 confirmStarted(item)` 的判据是 `capability('snapshot')` 里的 `snapshot.current` 与目标 `hash + source` 相同（`:183 sameSong`）。
+- 半断网下宿主 API 成功、`snapshot.current` 一度变成目标曲 ⇒ `confirmStarted` 返回 true ⇒ `perform` 走 `:214 return { kind: 'play', hash: item.hash }`，`:213` 的失败分支（`宿主没有真正开始播放：超时未确认`）根本没进 ⇒ 面板 `commitPlayEffect` → `adapter.mjs:464 doc.records[intent.index] = { ...intent.item }` 落记录。
+- 隔离用例 `isolated-panel.test.mjs` 的 `playAcceptedOnly` 夹具里 `snapshot.current` **不变**，所以那条用例仍然绿：它证明的是「宿主收下但快照不动 → 报失败」，覆盖不到「宿主收下且快照动了，但媒体流打不开」。
+- ⇒ 判据只能证明「宿主认为自己在播」，证明不了「用户听见了」。这是 #15 剩余的真实边界，本轮**只登记，不改代码**。
+
+**C 节进度：第 10 项【真】通过；第 11 项【真】未通过（假成功、无提示、记录被写，两次可重复）；第 12 项【真】半通过（真开播成立、记录时机不成立）；整机断网未做（需改系统代理，未动共享资源）。**
 
 ## D. #15 缺陷 2：本地 hash 过桥
 
