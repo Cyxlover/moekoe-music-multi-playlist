@@ -45,6 +45,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const held = [];
   // 面板对 Worker 说的每一句话都记下来：用来区分「永久失败只问一次」和「一直在轮询」。
   const messages = [];
+  // #25（7q）：保存失败与播放失败要能被「同一场测试里先造失败、再造成功」地观察，
+  // 所以这两项必须可改；初始值仍然是参数，声明处与原来一样只读。
+  let refuseSaveNow = refuseSave;
+  let playFailure = failPlay;
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
   // 宿主报告的 playing 与播放位置（audio.currentTime，秒）。能力层只从宿主持久化的位置读这一处
@@ -63,7 +67,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       // holdSave 把写入应答扣在手里：模拟「保存很慢」，用来观察延迟保存与账号代次的先后（验收 5）。
       sendMessage: message => new Promise(resolve => {
         messages.push(message);
-        const finish = result => resolve(refuseSave && message.action === 'save' && result?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : result);
+        const finish = result => resolve(refuseSaveNow && message.action === 'save' && result?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : result);
         if (holdSave && message.action === 'save') { held.push({ message, finish }); return; }
         listeners[0](message, { id }, finish);
       })
@@ -147,8 +151,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
       // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
       // 而调用方已经在调用返回的那一刻把它当成播放成功并写记录。
-      ? (failPlay
-        ? { ok: false, ...failPlay }
+      ? (playFailure
+        ? { ok: false, ...playFailure }
         : playAcceptedOnly
           ? (plays.push({ ...message.payload }), { ok: true, playing: true })
           // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
@@ -178,6 +182,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // #25（7q）：同一场测试里先造失败、再造成功，才能证明「失败提示活过了成功命令」。
+    setRefuseSave: on => { refuseSaveNow = on === true; },
+    setFailPlay: error => { playFailure = error ?? null; },
     // 假 document 的监听表与 activeElement：document 级键盘行为（#17）只在这里看得见。
     dom: document,
     // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
@@ -1281,9 +1288,9 @@ test('a refused adoption is explained in Chinese, refreshes the five counts and 
   assert.notEqual(JSON.stringify(ui.doc()), before);
 });
 
-// ---- 本票（#24 / 7o）：选取器的失败说明与取消回执不许常驻面板底部 ----
-// 现场（2026-11-17 真机截图，右下角那行）：一次「整体替换」被正确拒绝之后，那句
-// 「宿主队列已变化，已取消本次同步；请重新选择列表」就永久占住了底部提示行 ——
+// ---- #24（7o）：选取器的失败说明与取消回执不许常驻状态行 ----
+// 现场（2026-11-17 真机截图）：一次「整体替换」被正确拒绝之后，那句
+// 「宿主队列已变化，已取消本次同步；请重新选择列表」就一直挂在面板上 ——
 // 之后点列表、点歌、刷新、重命名，它都在（用户原话「右下角那行一直没清」）。
 // 根因不是文案，是生命周期：paint() 的提示链里 adoptProblem / adoptNotice 只有
 // 「打开新选取器」与「重新选行」两条清空路径，而且两条都在弹窗那一侧；adoptNotice
@@ -1291,7 +1298,12 @@ test('a refused adoption is explained in Chinese, refreshes the five counts and 
 // 修法是给它们一个确定性生命周期（不用定时器，只认命令完成这个事件）：
 // ①下一条成功命令（result.ok === true）完成后清掉；②打开新选取器时两个都清；
 // ③「播放失败：…」「保存失败：…」是持久事实，一律不许被顺手清掉。
-const bottomHint = box => String(box.children[1].textContent);
+//
+// #25（7q）：名字要对得上行号 —— children[1] 是标题下第二行的**状态行**（hint），
+// 真正的底部那行是 children[7] 的 **output**（最近一次命令的直接结果）。
+// 旧的 `bottomHint` 读的是 children[1]，名字却叫 bottom，本票把它清算成 `hintOf`。
+const hintOf = box => String(box.children[1].textContent);
+const outputOf = box => String(box.children[7].textContent);
 
 // 列表 4 故意一首都不放：点它的「从上次歌曲播放」只会得到 effect.kind === 'hint'。
 const adoptSeedWithEmptyFourth = () => {
@@ -1309,7 +1321,7 @@ const adoptSeedWithEmptyFourth = () => {
   return root;
 };
 
-test('a refused adoption stops occupying the bottom hint line after the next successful command', async () => {
+test('a refused adoption stops occupying the state line after the next successful command', async () => {
   const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
   ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
   await ui.tick();
@@ -1319,25 +1331,25 @@ test('a refused adoption stops occupying the bottom hint line after the next suc
   await adoptRows(ui.box)[2].click(); await ui.flush();
   await adoptConfirmButton(ui.box).click(); await ui.flush();
   assert.equal(view(ui.box).kind, 'stale', '先要真的被拒');
-  assert.equal(bottomHint(ui.box).includes('宿主队列已变化，已取消本次同步；请重新选择列表'), true, '被拒的当下要把话说清楚');
+  assert.equal(hintOf(ui.box).includes('宿主队列已变化，已取消本次同步；请重新选择列表'), true, '被拒的当下要把话说清楚');
   // 用户放弃这次同步，转去点面板上的列表名 —— 这是一次货真价实的成功命令。
   await named(listRows(ui.box)[0], '列表 1', 'button')[0].click(); await ui.flush();
   assert.equal(view(ui.box).browsing, 0, '点列表名把浏览切到列表 1：这一次是成功命令');
-  assert.equal(bottomHint(ui.box).includes('宿主队列已变化'), false, '被拒说明只属于那一次选取器动作，下一条成功命令之后不该还占着底部');
-  assert.equal(bottomHint(ui.box), '', '这一轮没有别的话要说，底部提示行就该空着');
+  assert.equal(hintOf(ui.box).includes('宿主队列已变化'), false, '被拒说明只属于那一次选取器动作，下一条成功命令之后不该还占着底部');
+  assert.equal(hintOf(ui.box), '', '这一轮没有别的话要说，底部提示行就该空着');
 });
 
-test('the cancel receipt leaves the bottom hint line after the next successful command', async () => {
+test('the cancel receipt leaves the state line after the next successful command', async () => {
   const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
   ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' });
   await ui.tick();
   assert.equal(adoptState(ui.box).active, true);
   adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
   await ui.flush();
-  assert.equal(bottomHint(ui.box), '已取消同步', '取消当场就要留下回执，不许延后到下一次命令');
+  assert.equal(hintOf(ui.box), '已取消同步', '取消当场就要留下回执，不许延后到下一次命令');
   await named(listRows(ui.box)[1], '列表 2', 'button')[0].click(); await ui.flush();
-  assert.equal(bottomHint(ui.box).includes('已取消同步'), false, '回执只属于那一次选取器动作');
-  assert.equal(bottomHint(ui.box), '');
+  assert.equal(hintOf(ui.box).includes('已取消同步'), false, '回执只属于那一次选取器动作');
+  assert.equal(hintOf(ui.box), '');
 });
 
 // 空列表点「从上次歌曲播放」拿到的是 effect.kind === 'hint'（列表为空），会话层照样返回
@@ -1349,22 +1361,26 @@ test('an empty-list hint is still a successful command, so it clears the previou
   await ui.tick();
   adoptBox(ui.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
   await ui.flush();
-  assert.equal(bottomHint(ui.box), '已取消同步');
+  assert.equal(hintOf(ui.box), '已取消同步');
   // 直接点列表 4 的「从上次歌曲播放」：中间不许先点列表名，否则那一次浏览自己就把回执清了。
   await named(listRows(ui.box)[3], '从上次歌曲播放', 'button')[0].click(); await ui.flush();
   const painted = view(ui.box);
   // 成功路径写的是 {accountId,current,browsing,lists,effect,…} 这一形；失败路径写的是原始结果对象。
   assert.equal(Array.isArray(painted.lists), true, '空列表提示走的也是成功路径');
   assert.deepEqual(painted.effect, { kind: 'hint', hint: '列表为空' }, '这一次的效果是 hint，不是失败');
-  assert.equal(bottomHint(ui.box).includes('已取消同步'), false, '成功命令（哪怕是 hint）都要清掉上一轮的回执');
-  assert.equal(bottomHint(ui.box), '');
+  assert.equal(hintOf(ui.box).includes('已取消同步'), false, '成功命令（哪怕是 hint）都要清掉上一轮的回执');
+  assert.equal(hintOf(ui.box), '');
 });
 
-// 反向守卫：本票的清空只针对「选取器刚给出的那两位」，绝不能顺手把失败事实也清掉。
-// 「播放失败：…」与「保存失败：…」是持久提示，要一直留到下一次同类结果（规格 18：不许伪报开播成功，
-// 也不许把失败悄悄吞掉）。这条用例在修好之后本来就该绿 —— 它的红只能来自越界改动：
-// 在同一个清空点顺手也清 view.effect/view.save。证据文档 §5.3 记了那次刻意突变与它打红的样子。
-test('a play failure keeps the bottom hint line through the following successful command', async () => {
+// ---- 本票（#25 / 7q）：两行文字的职责 ----
+// 状态行（hint, children[1]）说状态：播放失败 / 保存失败 / 选取器刚给出的结果 / 首次导入。
+// 结果行（output, children[7]）说**最近一次命令的直接结果**：成功必须清空，失败必须说人话。
+//
+// 旧用例（下面这条）是假阳性：它第二次点的是**另一首歌**，夹具照样让播放失败，
+// 于是 view.effect.kind 仍然是 'failed'、提示自然还在 —— 它从来没有覆盖
+// 「一条真正成功的、非播放的命令之后，失败事实还在不在」。这条改成点「刷新」：
+// 那一次命令不产生任何播放效果（effect 不是 failed），清空逻辑一定跑过一遍。
+const playFailureSeed = () => {
   const root = emptyRoot();
   const account = accountFor(root, '900000001');
   account.lists[0].items.push(online('A', 'A'), online('B', 'B'));
@@ -1372,18 +1388,121 @@ test('a play failure keeps the bottom hint line through the following successful
   account.browsing = 0;
   root.imported = { done: true, accountId: '900000001' };
   root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+const PLAY_FAILED = '在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）';
+
+test('a play failure survives a successful command that is not a play', async () => {
   const ui = await panel({
-    seed: root,
+    seed: playFailureSeed(),
     host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } },
-    failPlay: { error: '在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）' }
+    failPlay: { error: PLAY_FAILED }
   });
   await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
-  const failedText = '播放失败：在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）';
-  assert.equal(bottomHint(ui.box), failedText, '失败要当场说出来，而且要说人话');
+  const failedText = '播放失败：' + PLAY_FAILED;
+  assert.equal(hintOf(ui.box), failedText, '失败要当场说出来，而且要说人话');
   assert.equal(view(ui.box).effect.kind, 'failed');
-  // 下一条命令照样走 success 路径（result.ok === true），但效果仍然是失败：
-  // 清空逻辑一定跑过一次，失败提示必须一个字都没少。
-  await named(songRows(ui.box)[1], '• B', 'button')[0].click(); await ui.flush();
-  assert.equal(bottomHint(ui.box), failedText, '下一条成功命令不许把「播放失败：…」清掉');
-  assert.equal(view(ui.box).effect.kind, 'failed', '失败事实仍在那一次命令的结果里');
+  // 刷新：一次货真价实的成功命令，而且它**不产生播放效果** —— 所以它一定走的是
+  // 「成功路径 + 清空/重画」那一支，不再像旧用例那样被第二条失败的播放蒙混过去。
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  assert.equal(Array.isArray(view(ui.box).lists), true, '刷新必须真的成功');
+  assert.notEqual(view(ui.box).effect && view(ui.box).effect.kind, 'failed', '这一次不是播放，更不可能是播放失败');
+  assert.equal(view(ui.box).effect, null, '刷新没有播放效果，结果里就是空的');
+  assert.equal(hintOf(ui.box), failedText, '普通成功命令不许把「播放失败：…」清掉');
+});
+
+test('a play failure goes away once a later play really starts', async () => {
+  const ui = await panel({
+    seed: playFailureSeed(),
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } },
+    failPlay: { error: PLAY_FAILED }
+  });
+  await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
+  assert.equal(hintOf(ui.box).startsWith('播放失败：'), true, '先要真的失败一次');
+  // 宿主恢复了：再播一次，这次真的开播（确认窗口由 flush() 走完）。
+  ui.setFailPlay(null);
+  await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
+  assert.equal(view(ui.box).effect.kind, 'play', '这一次宿主真的开播了');
+  assert.equal(hintOf(ui.box).includes('播放失败'), false, '下一次播放成功之后，上一条「播放失败：…」必须消失');
+});
+
+test('a save failure survives a successful command and goes away after a real save', async () => {
+  const ui = await panel({
+    seed: playFailureSeed(),
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } },
+    refuseSave: true
+  });
+  ui.box.children[4].value = '改过的名字';
+  await named(ui.box, '重命名当前浏览的列表', 'button')[0].click(); await ui.flush();
+  assert.equal(hintOf(ui.box), '保存失败：配额已满：拒绝写入', '保存失败要当场说出来');
+  // 刷新：一次真正的成功命令，但它**不是**保存类操作，失败事实必须留着。
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  assert.equal(Array.isArray(view(ui.box).lists), true, '刷新必须真的成功');
+  assert.equal(hintOf(ui.box), '保存失败：配额已满：拒绝写入', '成功刷新不许把「保存失败：…」清掉');
+  // 存储恢复正常，再做一次真的落地成功的保存：这一次才轮到它消失。
+  ui.setRefuseSave(false);
+  ui.box.children[4].value = '再改一次';
+  await named(ui.box, '重命名当前浏览的列表', 'button')[0].click(); await ui.flush();
+  assert.equal(view(ui.box).save, null, '这一次保存真的成功了');
+  assert.equal(hintOf(ui.box).includes('保存失败'), false, '成功保存之后，「保存失败：…」必须消失');
+});
+
+test('the picker keeps its own notice inside the same round', async () => {
+  const cancelled = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  cancelled.songs.splice(0, cancelled.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await cancelled.tick();
+  assert.equal(adoptState(cancelled.box).active, true);
+  adoptBox(cancelled.box).onkeydown({ code: 'Escape', stopPropagation() {}, preventDefault() {} });
+  await cancelled.flush();
+  assert.equal(hintOf(cancelled.box), '已取消同步', '选取器刚给出的回执必须在自己那一轮里就在（#24 keepAdopt）');
+  assert.equal(outputOf(cancelled.box), '', '回执是状态，不是命令结果，不该写到结果行上');
+
+  const adopted = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  // 先让宿主整份换一次队列，选取器才会弹；随后不改队列直接确认 —— key 对得上，这次一定会落地。
+  adopted.songs.splice(0, adopted.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await adopted.tick();
+  assert.equal(adoptState(adopted.box).active, true);
+  await adoptRows(adopted.box)[0].click(); await adopted.flush();
+  await adoptConfirmButton(adopted.box).click(); await adopted.flush();
+  assert.equal(hintOf(adopted.box).includes('已同步到'), true, '同步成功的回执也要在自己那一轮里就在（#24 keepAdopt）');
+  assert.equal(outputOf(adopted.box), '', '同步成功是状态，不是可读的失败原因，结果行要空着');
+});
+
+// ---- 本票（#25 / 7q）：结果行（output）的失败/成功两条路径 ----
+// 现场（真机，见 ticket-7p-real-round3.md D 节）：一次「整体替换」被正确拒绝之后，
+// 那句中文说明被写进了 output，而**成功路径从来不写 output** —— 于是它永久占住了结果行，
+// 点列表名、刷新、重命名都清不掉。修法是：成功路径显式清空，失败路径照旧写人话。
+test('a refusal line in the output row is cleared by the next successful command', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  assert.equal(adoptState(ui.box).active, true);
+  // 弹窗开着的时候宿主又整份换了一次队列（面板还没观察到）：这次确认必然被按 key 拒绝。
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' });
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  assert.equal(view(ui.box).kind, 'stale', '先要真的被拒');
+  assert.equal(outputOf(ui.box).includes('宿主队列已变化'), true, '被拒的当下结果行要显示可读原因');
+  // 点列表名：一次货真价实的成功命令（只浏览，不播放，也没有失败的机会）。
+  await named(listRows(ui.box)[0], '列表 1', 'button')[0].click(); await ui.flush();
+  assert.equal(view(ui.box).browsing, 0, '点列表名把浏览切到列表 1：这一次是成功命令');
+  assert.equal(outputOf(ui.box), '', '成功命令之后结果行必须清空，不许留着上一次的拒绝说明');
+  assert.equal(hintOf(ui.box).includes('宿主队列已变化'), false, '同一句话不许从结果行搬到状态行上常驻');
+});
+
+test('the output row explains a refusal in readable Chinese', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, { hash: 'X', name: 'X' }, { hash: 'Y', name: 'Y' }, { hash: 'Z', name: 'Z' });
+  await ui.tick();
+  ui.songs.splice(0, ui.songs.length, { hash: 'M', name: 'M' }, { hash: 'N', name: 'N' });
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const refused = view(ui.box);
+  assert.equal(refused.ok, false, '这一次必须是失败命令');
+  assert.equal(refused.kind, 'stale');
+  const text = outputOf(ui.box);
+  assert.equal(text.includes('宿主队列已变化'), true, '结果行要看见「宿主队列已变化」这句人话');
+  for (const bad of ['{', '}', '拒绝同步']) {
+    assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
+  }
 });
