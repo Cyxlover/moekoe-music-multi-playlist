@@ -3,6 +3,7 @@
 // summaries; the list session (and its schema import) stay out of MAIN on purpose — they are
 // session/Worker policy, and a classic wrapper has no module resolver.
 import { readFile, writeFile } from 'node:fs/promises';
+import { LIMITS } from '../list-store.mjs';
 
 const source = await readFile(new URL('../adapter.mjs', import.meta.url), 'utf8');
 const lines = source.split('// In-memory prototype state only.')[0].replace(/\r\n/g, '\n').split('\n');
@@ -11,4 +12,10 @@ const host = lines.filter((line, index) => !line.startsWith('import ') && !(line
 const describe = source.slice(source.indexOf('export function describeSong'));
 const adapter = `${host}${describe}`.replaceAll('export ', '');
 const bridge = await readFile(new URL('capability-bridge.txt', import.meta.url), 'utf8');
-await writeFile(new URL('capability-main.js', import.meta.url), `(() => {\n'use strict';\n${adapter}\n${bridge}\n})();\n`);
+// 载荷上限只在 list-store.mjs 里定义一次：模板留占位符，这里在构建期把数字注进去。
+// 目的不是省字数，是不让「桥 64 / 会话 128」这类不一致有第二次机会（#15 缺陷 2）。
+const limits = `Object.freeze({ name: ${LIMITS.name}, hash: ${LIMITS.hash}, id: ${LIMITS.id} })`;
+if (!bridge.includes('__MOEKOE_LIMITS__')) throw new Error('capability-bridge.txt 缺少 __MOEKOE_LIMITS__ 占位符');
+const injected = bridge.replaceAll('__MOEKOE_LIMITS__', limits);
+if (!/const LIMITS = Object\.freeze\(\{ name: \d+, hash: \d+, id: \d+ \}\);/.test(injected)) throw new Error('LIMITS 注入失败：模板形状变了');
+await writeFile(new URL('capability-main.js', import.meta.url), `(() => {\n'use strict';\n${adapter}\n${injected}\n})();\n`);
