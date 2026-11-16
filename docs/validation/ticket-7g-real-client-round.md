@@ -94,7 +94,102 @@
 
 ## B. #14 队列覆盖选择器
 
-（进行中）
+本轮 B 节全部在**真实账号 `[REDACTED_ACCOUNT_ID]`、真实客户端、真实歌单页**上做，没有写存储、没有用夹具。
+
+### B.1 触发前快照【真】
+
+| 项 | 值 |
+| --- | --- |
+| 宿主队列 | `C:\Users\USER\.codex\scratch\moekoe-7g-backup\queue-before-b.txt`：**491 行 / 31842 B**，SHA-256 `A4F3600F85F977767CD3B284698953F3FD93249911E208B8FE654CB4342AAE21`，`currentHash CF652DD52EF0AC8B4449CB39FF04A7DD`（伤心太平洋），末行 `27B4DE1C10B514711F4913ED2E5F85DB`（彩虹天堂） |
+| 触发前复检 | 再 dump 一次得 `queue-before-b2.txt`，**字节与 SHA-256 与上面完全相同** ⇒ 点「播放」之前的队列状态已锁定 |
+| 插件存储 | `…\moekoe-7g-backup\state-before-b.json`：95666 B，SHA-256 `3D9E0E9CFC5BB439EE44F9D6356E7B5372680F11EF7143A37D22C9ED943FB845`（其中 `doc` 子树 61898 B，SHA-256 `F9ADE5F00B2933129351FD3F84655D7CE2BDF32E98EC40EE8BA126AE11F0C312`） |
+| 五列表名与数 | `列表 1..5`，counts `[491,0,0,0,0]` |
+| `records` / `current` / `browsing` | `[CF652DD52EF0AC8B4449CB39FF04A7DD,null,null,null,null]` / `0` / `0` |
+| `body.scrollHeight` | 912（`innerHeight` 也 912） |
+
+一条如实记录的观测：面板挂载时插件会把**宿主当前曲**写进列表 1 的记录域。开机瞬间 `data-ready` 里列表 1 的 `record` 是 `E5CC5B3EFAF927A85B97EDADD3266239`，进行到 B 节时已变为 `CF652DD52EF0AC8B4449CB39FF04A7DD`（= 宿主当前曲、也是队列第 1 首）。本轮没有做「是不是挂载写入」的对照实验，原因归属标 **【推断】**；数据本身是 **【真】**。它对第 7 项的「逐字节不变」没有影响：下面的比较以 B.1 这份快照为基准。
+
+### B.2 触发队列整体替换【真】
+
+宿主首页歌单卡 `.playlist-item` 需要先 `scrollIntoView` 再受信点击（`element.click()` 不导航，实测 hash 仍停在 `#/`；首次受信点击落在视口外 y=1249 也没导航）。进入歌单页：
+
+- 路由 `#/PlaylistDetail?global_collection_id=collection_3_129536354_142_0`，标题「8090怀旧经典老歌大全300首｜忘不掉的回忆」，页内「歌曲列表 ( 310 )」。
+- 「整体替换」控件是 **`button.primary-btn`，文本是「播放」**，中心 `(451, 290)`、85×39 —— 票面/规格里写的「全部播放」在真实客户端 UI 上**不存在**（本轮按实际控件文案操作，用的是受信 `Input.dispatchMouseEvent`）。
+
+### B.3 选择器出现与几何（第 6、9 项）【真】
+
+点击「播放」后 ≤4 s 内，面板第 11 个子节点 `div.moekoe-panel__adopt` 出现：
+
+| 项 | 实测 |
+| --- | --- |
+| 存在 / 隐藏 | `document.querySelector('div.moekoe-panel__adopt')` 命中，`hidden=false`，`display=flex` |
+| 几何 | `position: fixed`、`z-index: 2147483001`、`rect = {x:1156, y:563, w:360, h:253}`，右边界 1516 < 视口宽，**未压住底部播放控制条** |
+| 容器 dataset | `{"moekoeAdopt":""}` |
+| body.scrollHeight | 出现前 **912** → 出现后 **912**（**差 0**，期望值达成） |
+| 列表行 | `[data-moekoe-adopt-row]` 共 5 行，`data-moekoe-adopt-row` = `0..4`，文本 `列表 1 (491)` / `列表 2 (0)` / `列表 3 (0)` / `列表 4 (0)` / `列表 5 (0)` —— **五个真实列表名与实际曲数**，与 B.1 快照一致 |
+| 按钮 | `.moekoe-panel__adopt-row` ×5、`.moekoe-panel__adopt-confirm`（文本「同步到这个列表」）、`.moekoe-panel__adopt-cancel`（文本「取消」） |
+| 面板子节点顺序 | `__title __hint __lists __songs __input __rename __refresh __output __collapse __handle __adopt`（与 `README.md` §4 一致） |
+| 弹窗全文 | 「宿主队列已整体替换 选一个列表，用这 60 首整份覆盖它；其余列表不会变」+ 五行 + 「同步到这个列表」「取消」 |
+| 截图 | `C:\Users\USER\.codex\scratch\moekoe-7g-shots\b1-adopt-popup.png` |
+
+### B.4 弹窗数字与最终队列不一致（本轮最有价值的观测）【真】
+
+弹窗写的是「用这 **60** 首整份覆盖它」，但同一时刻之后 dump 宿主队列得到 **307 行**：
+
+| 项 | 值 |
+| --- | --- |
+| 替换后队列 | `…\moekoe-7g-backup\queue-after-playall.txt`：**307 行 / 19938 B**，SHA-256 `F6DA1B720651F64C9D3E387A06C506721BF19178AAB871BF6F9B6548B38B97F8` |
+| 首/末行 | `01663B6DE1C6CBEBB40FB7FACB9B8E23`（心太软）/ `31CBC0CC0F5D742219025A045C910139`（大约在冬季） |
+| `currentHash` / `currentIndex` | `04615ACEA3D78B29E140A9C25CF95EDC`（忘情水）/ **59**（0 基 ⇒ 第 60 首） |
+
+即：宿主是**分块**装载队列的（歌单页 310 首，宿主队列先落到 60 首＝弹窗看到的数字，再追加到 307 首），弹窗数字取的是**建方案那一刻**的队列长度。60 与 `currentIndex 59` 对得上。这是「保护会生效但数字会过期」的 UX 缺口，确认路径里继续验（见 B.5）。
+
+### B.5 取消路径（第 7 项）【真】
+
+**Esc：真实客户端里实际不生效。**
+
+- 先装探针 `document.addEventListener('keydown', …)`（捕获阶段），再发 Esc：`window.__escSeen === 1` ⇒ **Esc 的 keydown 确实到达了 document**。
+- 但弹窗状态仍是 `hidden=false`、`display=flex`、360×253 ⇒ **弹窗没关**。
+- 源码侧解释【源码】：`prototypes/version-adapter/isolated-lists.mjs` 内**没有** `Escape`/`keydown` 监听（`grep -n "Escape|keydown|tabIndex|\.focus\("` 无命中）；`prototypes/version-adapter/test/isolated-panel.test.mjs:781` 是直接把 `onkeydown` 打在弹窗元素本身（`adoptBox(ui.box).onkeydown({ code: 'Escape', … })`）。面板也没给弹窗设 `tabindex`，真实客户端里焦点不会自己落到弹窗上，所以元素级 Esc 收不到。
+- 结论：**Esc 仅在弹窗获得焦点时才有效；真实客户端里 Esc 实际不可用。** 这是「文档与实现不符」，本轮只登记、不改代码；第 7 项由取消按钮满足。
+
+**取消按钮：生效。**
+
+| 步骤 | 观测 |
+| --- | --- |
+| `.moekoe-panel__adopt-cancel` 中心 | `(1481, 790)`，受信点击 |
+| 点击后 | `hidden=true`、`display=none`、`rect` 0×0 ⇒ 完全隐藏 |
+| hint 文本 | 「**已取消同步**」 |
+| `body.scrollHeight` | 912 → 912（差 0） |
+
+### B.6 取消后什么都不写（第 7 项）【真】
+
+`state-after-b-cancel.json`：95666 B，SHA-256 `9FA3340E15841FAE1F2054F563612D4F942DFDF3683C149BD5441868BA0DCE89`。
+
+与 `state-before-b.json`（`3D9E0E9C…`）整文件哈希**不同**，所以做了逐路径深比较（`compare-state.mjs`）：**全快照只有 1 处差异** ——
+
+```
+.ready.instance  73e1dab5-edee-49a6-bcd4-0d344d5be718  →  744e1a5b-f6cb-43ef-a5a2-3a4aaeddb81b
+```
+
+这是面板 `data-ready` 里的**每次挂载随机 instance**（B 节期间为唤醒 Service Worker 触发过一次页面重载，面板重新挂载），属于运行时标识，不是插件存储。存储子树的字节比较：
+
+| 层 | before | after | 结论 |
+| --- | --- | --- | --- |
+| `doc` 子树 | 61898 B / `F9ADE5F0…` | 61898 B / `F9ADE5F0…` | **逐字节相同** |
+| 五列表 counts | `[491,0,0,0,0]` | `[491,0,0,0,0]` | 相同 |
+| `records` | `[CF652DD5…,null,null,null,null]` | 同上 | 相同 |
+| `current` / `browsing` | `0` / `0` | `0` / `0` | 相同 |
+
+⇒ 取消路径**没有任何写入**（第 7 项通过，例外只有运行时 instance）。
+
+### B.7 三处「文档/规格与实现不符」（本轮登记，不改代码）
+
+1. **Esc 取消失效**（B.5）：#14 证据文档写「取消路径 = 取消按钮 + Esc」，真机上只有取消按钮可用；Esc 需要弹窗持有焦点，而面板未给弹窗 `tabindex`。
+2. **`[data-moekoe-adopt-source]` 在真机弹窗里不存在**：容器只有 `data-moekoe-adopt`，行只有 `data-moekoe-adopt-row`，没有 `data-moekoe-adopt-source`（源码里也只在文档 §6 出现该字段名）。`docs/validation/ticket-7e2-queue-adoption.md` §6 的描述与实现不符，交 code-review 轮修文档。
+3. **弹窗曲数是建方案那一刻的快照**（B.4）：分块装载时用户会看到一个已经过期的数字（60 vs 307）。保护侧是否拦住「拿过期数字确认」见 B.8。
+
+**B 节进度：第 6、9 项【真】通过；第 7 项【真】通过（取消按钮满足，Esc 记为不符）；第 8 项确认路径待做。**
 
 ## C. #15 缺陷 1：断网失败不许报成功
 
