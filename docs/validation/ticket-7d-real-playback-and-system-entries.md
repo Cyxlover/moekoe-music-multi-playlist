@@ -598,4 +598,21 @@ ASAR 中 `MediaNextTrack` / `MediaPreviousTrack` / `MediaPlayPause` / `MediaStop
 - 播放模式：测试中曾切到单曲循环 `"2"`，结束后已还原为原来的 `"0"`。
 - 备份与回滚：`C:\Users\USER\.codex\scratch\moekoe-7d-backup\`（46 文件 / 883224 B，含 `MANIFEST-sha256.txt` 与 `RESTORE.md` 可照抄恢复命令）；最短回滚 = 删除 `extensions\moekoe-multi-playlist` 一个目录即可，**不要**删 `Local Extension Settings\doiejbiaefndbbonfdbfgiefgalocnhk\`。
 
+## 14. 测试记录
+
+跑前已确认 `MoeKoe Music` / `electron` 进程数均为 0；`MOEKOE_TEST_ELECTRON` 指向复制运行时 `C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe`；按 #13 的规矩先把本仓库 `prototypes/version-adapter/test/mv3-electron.cjs` 逐字节复制到 `<副本>\resources\app\index.cjs`（两侧 SHA-256 都是 `72788F304BF534D09654C9159CAC757A50748A389FD77D55AB79D288DBDA69CB`，否则 preflight 会抛 `Refresh the isolated test entry before running`）。
+
+在 `prototypes/version-adapter` 下执行 `npm run test:all`：
+
+```text
+ℹ tests 259
+ℹ pass 246
+ℹ fail 0
+ℹ skipped 13
+ℹ duration_ms 171775.1933
+exit code 0
+```
+
+与 #13 基线（259 / 246 / 0 / 13）完全一致；13 项 skip 全部是 `mv3-session.test.mjs` 的 `retiredPending`（插件待播功能已取消，场景保留为历史记录），与本票无关。本票只改文档，未动产品代码。
+
 ---
