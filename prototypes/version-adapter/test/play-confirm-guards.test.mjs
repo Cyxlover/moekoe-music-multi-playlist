@@ -245,3 +245,14 @@ test('a position that only creeps forward under the 600ms span is not started pl
   assert.equal(context.ui.confirmSamples() >= 4, true, '必须在跨过 600ms 之后才允许判成功');
   assertNothingWritten(context);
 });
+
+// 用例 3：位置回退必须重取基准，不许拿回退前的高位置当基准。
+test('a position that falls back must re-base the span instead of borrowing the old baseline', async () => {
+  // 5.0 → 回退 2.0（保持一拍）→ 中途跳到旧基准之上的 5.4（一拍）→ 又回到 2.0 并停住。
+  // 以回退后的 2.0 为新基准，那次 5.4 只在新基准之上待了一拍，跨度 400ms < 600ms，不构成推进；
+  // 若拿回退前的 5.0 当基准，5.4 会比旧基准高、并且距第一次采样已满 600ms，就会被误判成开播。
+  const context = await clickB([5, 2, 2, 5.4, 2]);
+  assert.equal(context.ui.plays.length, 1, '这一首要真的被交给宿主一次');
+  assert.equal(context.ui.confirmSamples() >= 4, true, '回退后要重新攒满 600ms 的跨度');
+  assertNothingWritten(context);
+});
