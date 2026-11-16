@@ -51,9 +51,9 @@
 - 面板 `isolated.js:404-405`：`const voidedKeys = new Set(); const isVoided = key => typeof key === 'string' && key !== '' && voidedKeys.has(key);`
 - `closeAdopt` 在清 `adoptOffer` **之前**记 key：`isolated.js:535` → `if (typeof offer.key === 'string' && offer.key !== '') voidedKeys.add(offer.key);`
 - `openAdopt` 第一行就不收作废的 offer：`isolated.js:520` → `if (!offer || isVoided(offer.key)) { adoptOffer = null; paintAdopt(); return; }`
-- `queueTick` 的短路只对**还活着**的待办生效：`isolated.js:597` → `if (adoptOffer && !isVoided(adoptOffer.key)) return;` —— 陈旧的 `adoptOffer` 哪怕还挂着，也绝不把观测永久短路。
+- `queueTick` 的短路只对**还活着**的待办生效：`isolated.js:602` → `if (adoptOffer && !isVoided(adoptOffer.key)) return;` —— 陈旧的 `adoptOffer` 哪怕还挂着，也绝不把观测永久短路。
 - 会话层 `isolated-lists.mjs:17-18`：`const cancelledKeys = new Set(); const isCancelled = ...`；`offerView()`（`:112`）首行 `if (!pendingAdopt || isCancelled(pendingAdopt.key)) return null;`；`noteQueue()`（`:168-169`）开头清掉作废待办、登记条件加 `&& !isCancelled(seen.key)`；`dismissQueue` **入口**（`:362`）就 `cancelledKeys.add(key)`，不等 `sync()` 回来。
-- `queueTick` 忙时不再丢事件（`isolated.js:592-611`）：`let queueTickPending = false;`，`if (queueTickBusy) { queueTickPending = true; return; }`，`finally` 里 `queueTickBusy = false;` 之后 `if (queueTickPending && !closed) { queueTickPending = false; void queueTick(); }`。这一处是作废记账的**配套**，理由见 5.4：拒收旧 offer 之后，必须有东西去问新那一份。
+- `queueTick` 忙时不再丢事件（`isolated.js:596-620`）：`let queueTickPending = false;`，`if (queueTickBusy) { queueTickPending = true; return; }`，`finally` 里 `queueTickBusy = false;` 之后 `if (queueTickPending && !closed) { queueTickPending = false; void queueTick(); }`。这一处是作废记账的**配套**，理由见 5.4：拒收旧 offer 之后，必须有东西去问新那一份。
 
 **为什么键必须是 `queueKey`，不能是时间窗或布尔标记：**
 
