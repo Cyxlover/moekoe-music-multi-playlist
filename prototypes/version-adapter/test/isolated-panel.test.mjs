@@ -1359,3 +1359,31 @@ test('an empty-list hint is still a successful command, so it clears the previou
   assert.equal(bottomHint(ui.box).includes('已取消同步'), false, '成功命令（哪怕是 hint）都要清掉上一轮的回执');
   assert.equal(bottomHint(ui.box), '');
 });
+
+// 反向守卫：本票的清空只针对「选取器刚给出的那两位」，绝不能顺手把失败事实也清掉。
+// 「播放失败：…」与「保存失败：…」是持久提示，要一直留到下一次同类结果（规格 18：不许伪报开播成功，
+// 也不许把失败悄悄吞掉）。这条用例在修好之后本来就该绿 —— 它的红只能来自越界改动：
+// 在同一个清空点顺手也清 view.effect/view.save。证据文档 §5.3 记了那次刻意突变与它打红的样子。
+test('a play failure keeps the bottom hint line through the following successful command', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A', 'A'), online('B', 'B'));
+  account.current = 0;
+  account.browsing = 0;
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({
+    seed: root,
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } },
+    failPlay: { error: '在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）' }
+  });
+  await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
+  const failedText = '播放失败：在线接口不可用：宿主请求失败（net::ERR_INTERNET_DISCONNECTED）';
+  assert.equal(bottomHint(ui.box), failedText, '失败要当场说出来，而且要说人话');
+  assert.equal(view(ui.box).effect.kind, 'failed');
+  // 下一条命令照样走 success 路径（result.ok === true），但效果仍然是失败：
+  // 清空逻辑一定跑过一次，失败提示必须一个字都没少。
+  await named(songRows(ui.box)[1], '• B', 'button')[0].click(); await ui.flush();
+  assert.equal(bottomHint(ui.box), failedText, '下一条成功命令不许把「播放失败：…」清掉');
+  assert.equal(view(ui.box).effect.kind, 'failed', '失败事实仍在那一次命令的结果里');
+});
