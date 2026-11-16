@@ -586,3 +586,173 @@ test('a restart restores names, songs, order, records, the current list and the 
   await listsTwo.close();
   await listsThree.close();
 });
+
+// ── 宿主队列整体替换（票 14）────────────────────────────────────────────────
+// 用户已决定：宿主把队列整份换掉时弹选取器让用户挑一个列表，选定的那个被新队列整份覆盖；
+// 不选就什么都不写。所以这一组用例都要盯两件事：判得准（只认条目的身份与顺序），写得少（只动那一个）。
+const adoptable = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A'), online('B'));
+  account.lists[1].items.push(online('C'));
+  account.lists[2].items.push(online('D'), online('E'), online('F'));
+  account.lists[3].items.push(online('G'));
+  account.lists[4].items.push(online('H'), online('I'));
+  account.records[2] = online('E');
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 2 };
+  return root;
+};
+
+const counts = doc => doc.accounts['900000001'].lists.map(list => list.items.length);
+
+test('a native play-all offers the picker and writes nothing before the user confirms', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const before = structuredClone(store.doc());
+  host.setQueue(hostSongs('X', 'Y', 'Z'));
+  const offered = await lists.queueOffer();
+  assert.equal(offered.ok, true);
+  assert.equal(typeof offered.offer.key, 'string', '整体替换要给选取器一个队列指纹，供取消后不再重弹');
+  assert.equal(offered.offer.count, 3, '选取器要说明会被覆盖成几首');
+  assert.deepEqual(offered.lists.map(list => list.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5'], '选取器要列出五个列表的实际名称');
+  assert.deepEqual(store.doc(), before, '只弹出、没确认：五个列表的条目与记录逐字节不变');
+  assert.deepEqual(host.plays, [], '弹出选取器不是播放操作');
+  await lists.close();
+});
+
+test('only the list the user picked is overwritten, and both cursors stay exactly where they were', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  await lists.browse(4);
+  const offered = await lists.queueOffer();
+  host.setQueue(hostSongs('X', 'Y'));
+  const next = await lists.queueOffer();
+  assert.equal(offered.ok, true);
+  assert.equal(typeof next.offer.key, 'string');
+  const adopted = await lists.adoptQueue(2, next.offer.lease, next.offer.key);
+  assert.equal(adopted.ok, true);
+  assert.deepEqual(adopted.outcome, { status: 'adopted', count: 2, record: null });
+  const doc = store.doc().accounts['900000001'];
+  assert.deepEqual(doc.lists[2].items.map(item => item.id), ['X', 'Y'], '被选中的列表被新队列整份覆盖');
+  assert.deepEqual(counts(store.doc()), [2, 1, 2, 1, 2], '其余四个列表一个元素都不许动');
+  assert.deepEqual(doc.lists[0].items.map(item => item.id), ['A', 'B']);
+  assert.equal(adopted.current, 0, '同步是数据操作：选中的列表不因为这次选择变成当前列表');
+  assert.equal(adopted.browsing, 4, '浏览列表也不许改');
+  assert.deepEqual(host.plays, [], '同步不是播放');
+  assert.deepEqual(host.pauses, [], '同步也不打断正在放的东西');
+  assert.equal(adopted.offer, null, '处理完就不再挂着选取器');
+  await lists.close();
+});
+
+test('cancelling a replacement writes nothing and the same replacement is never asked twice', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const before = structuredClone(store.doc());
+  host.setQueue(hostSongs('X', 'Y'));
+  const first = await lists.queueOffer();
+  const again = await lists.queueOffer();
+  assert.equal(again.offer.key, first.offer.key, '用户还没回答时，同一次替换的选取器一直挂着，不会自己消失');
+  const cancelled = await lists.dismissQueue(first.offer.key);
+  assert.deepEqual(cancelled, { ok: true, dismissed: true });
+  assert.deepEqual(store.doc(), before, '取消了就什么都不写：五个列表与记录逐字节不变');
+  const after = await lists.queueOffer();
+  assert.equal(after.offer, null, '用户取消过的这一次替换不许反复弹');
+  await lists.close();
+});
+
+test('a queue that only gained one song never opens the picker', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const before = structuredClone(store.doc());
+  host.setQueue(hostSongs('A', 'B', 'C'));
+  const seen = await lists.queueOffer();
+  assert.equal(seen.offer, null, '单曲插入不是整体替换：不弹、不问');
+  assert.deepEqual(store.doc(), before, '单曲插入一个字节都不写');
+  await lists.close();
+});
+
+test('a play the plugin itself started never looks like a replacement', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B', 'C') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  const offerBefore = await lists.queueOffer();
+  assert.equal(offerBefore.offer, null, '刚打开时没有替换可问');
+  const picked = await lists.choose(0, online('B'));
+  assert.equal(picked.ok, true, '列表 1 里确实有这首');
+  // 与 isolated.js 一样：真正开播是内容脚本拿 effect 去调能力层，本层只发令牌。
+  await host.capability('play', picked.effect.item);
+  await lists.commitPlayEffect(picked.effect.token);
+  const after = await lists.queueOffer();
+  assert.equal(after.offer, null, '插件自己发起的播放不许被误判成宿主换队列');
+  assert.equal(host.plays.length, 1, '这一次播放确实发生了，不是「什么都没发生所以没弹」');
+  await lists.close();
+});
+
+test('a replacement seen before an account switch is dropped and its confirmation is refused', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  host.setQueue(hostSongs('X', 'Y'));
+  const offered = await lists.queueOffer();
+  assert.equal(typeof offered.offer.key, 'string');
+  const before = structuredClone(store.doc());
+  host.switchTo('900000002');
+  const refused = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /过期操作/, '换账号之后旧账号的确认必须被拒');
+  const doc = store.doc();
+  assert.deepEqual(doc.accounts['900000001'], before.accounts['900000001'], '旧账号的列表一个字节都不许动');
+  assert.deepEqual(counts(doc), [2, 1, 3, 1, 2], '新账号也没被写进旧队列');
+  await lists.close();
+});
+
+test('a queue over the limit is offered with its count and can never be adopted whole', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  host.setQueue(Array.from({ length: 501 }, (_, index) => ({ hash: `m${index}`, name: `m${index}` })));
+  const offered = await lists.queueOffer();
+  assert.deepEqual(offered.offer.tooMany, { count: 501, limit: 500 }, '选取器要照原话说明超过上限、无法同步');
+  const refused = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
+  assert.equal(refused.ok, true);
+  assert.deepEqual(refused.outcome, { status: 'too-many', count: 501, limit: 500 });
+  assert.deepEqual(counts(store.doc()), [2, 1, 3, 1, 2], '整份拒绝，绝不截断成 500 首');
+  assert.equal(typeof refused.offer.key, 'string', '超限时选取器留在原地，让用户换个列表或取消');
+  await lists.close();
+});
+
+test('a cross-source hash inside the new queue needs a source choice before anything is written', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+  host.setQueue([
+    { hash: 'dup', name: '在线那首' },
+    { hash: 'dup', fileid: 7, isCloud: true, name: '云盘那首' }
+  ]);
+  const offered = await lists.queueOffer();
+  assert.deepEqual(offered.offer.conflict, { hash: 'dup', sources: ['online', 'cloud'] }, '同 hash 跨来源不许静默合并');
+  const unclear = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
+  assert.equal(unclear.outcome.status, 'conflict');
+  assert.deepEqual(counts(store.doc()), [2, 1, 3, 1, 2], '没选来源之前一个字节都不写');
+  const chosen = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key, { sources: { dup: 'cloud' } });
+  assert.equal(chosen.outcome.status, 'adopted');
+  assert.deepEqual(
+    store.doc().accounts['900000001'].lists[0].items,
+    [{ source: 'cloud', id: 'dup', hash: 'dup', name: '云盘那首' }],
+    '用户选定来源之后才落地，且只采用那一个来源'
+  );
+  await lists.close();
+});
