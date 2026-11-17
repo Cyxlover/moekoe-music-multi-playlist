@@ -106,6 +106,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   };
   // 排过哪些延时：#27 的预热间隔（350ms）只能靠这份流水证明它真的排过。
   const timerLog = [];
+  const timerScheduled = [];
   const requests = [];
   let coverPosted = 0;
   // 请求 id 必须唯一：夹具会用 holdSnapshots 把应答扣在手里，而「requests.length + 1」在扣住期间
@@ -146,7 +147,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
-    setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
+    // 排过的延时都要留痕：预算（600ms）与预热间隔（350ms）都是「排了多久」，
+    // 而不是「真的等到了」——应答一到就把定时器清掉，等到了反而看不见。
+    setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); timerScheduled.push(ms); return timerId; },
     clearTimeout: id => { timers.delete(id); },
     __moekoeLists: {
       // breakLists：让列表模块自己抛，模拟 start() 整个 reject（不是 open() 回 ok:false）。
@@ -245,6 +248,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     clearCoverCalls: () => { coverCalls.length = 0; },
     coverPosts: () => coverPosted,
     timerLog,
+    timerScheduled,
     setCoverAnswer: fn => { coverAnswerNow = fn ?? null; },
     // #25（7q）：同一场测试里先造失败、再造成功，才能证明「失败提示活过了成功命令」。
     setRefuseSave: on => { refuseSaveNow = on === true; },
@@ -1744,6 +1748,9 @@ test('a fetched cover is stored in its own key and handed to the host', async ()
   assert.equal(typeof stored?.Z?.at, 'number', '缓存要记时间戳（TTL 与淘汰都靠它）');
   assert.equal(stored.Z.url, COVER_URL);
   assert.equal(stored.Z.singer, '任贤齐', '歌手名取自响应，缺失时不影响封面');
+  // 播放路径的预算必须是 600ms：真机实测慢的时候 3.2s，等不起；
+  // 常见响应 38–150ms，600ms 足够。这个数字不靠注释记，靠定时器日志钉住。
+  assert.equal(ui.timerScheduled.includes(600), true, '取图要给 600ms 预算');
   // 列表条目一个字段都不许多：封面只进 covers 键（票面的「不做」清单）。
   assert.deepEqual(Object.keys(ui.doc().accounts['900000001'].lists[1].items[0]).sort(), ['hash', 'id', 'name', 'source']);
 });
