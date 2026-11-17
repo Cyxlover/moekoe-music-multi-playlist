@@ -2359,14 +2359,19 @@ test('adding the song that is playing right now says so, a same-named other song
     seed: playingAddSeed(),
     host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } }
   });
-  assert.deepEqual(view(ui.box).currentSong, online('A'), '开局正在播放的就是 A');
+  // 先确认面板认得这一首正在播（高亮是 #23 已经钉住的既有行为）。
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 1, '开局正在播放的就是 A');
   const before = structuredClone(ui.doc()).accounts['900000001'];
   // 宿主在正在播放的那一首上右键，插件项挂上菜单；用户点了「列表 2」。
   ui.setContext({ hash: 'A', name: 'A' });
   ui.mountMenu();
   ui.poke(); await ui.flush();
   assert.equal(ui.menuShows().length, 1, '菜单要先真的挂上，才有得点');
-  await ui.pickMenu(1); await ui.flush();
+  // 命令要等能力层应答，而应答由 flush 驱动 —— 先并发地拿住这个 promise，再 flush，
+  // 最后才 await 它（直接 await 会在能力层那一跳上互相等死）。
+  const added = ui.pickMenu(1);
+  await ui.flush();
+  await added;
   assert.equal(outputOf(ui.box).includes('正在播放'), true, '加的是当前正在播放的那一首，结果行就要说出来');
   assert.equal(outputOf(ui.box).includes('列表 2'), true, '顺带说清加进了哪个列表');
   // 只影响提示文字：添加照旧发生，当前列表 / 浏览列表 / 播放记录 / 播放一个都不许动。
@@ -2388,7 +2393,9 @@ test('a same-named song that is not playing gets no 正在播放 notice', async 
   ui.setContext({ hash: 'A2', name: 'A' });
   ui.mountMenu();
   ui.poke(); await ui.flush();
-  await ui.pickMenu(2); await ui.flush();
+  const added = ui.pickMenu(2);
+  await ui.flush();
+  await added;
   assert.deepEqual(ui.doc().accounts['900000001'].lists[2].items.map(item => item.hash), ['A2'], '这一首照旧加进去了');
   assert.equal(outputOf(ui.box).includes('正在播放'), false, '同名但身份不同，不是正在播放的那一首');
 });
