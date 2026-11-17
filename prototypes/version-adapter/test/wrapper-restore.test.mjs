@@ -77,6 +77,49 @@ test('cleanup can run again without throwing', async () => {
   assert.equal(host.exposed.openContextMenu, host.original, '重复清理之后仍然是宿主原函数');
 });
 
+test('cleanup also drops the message listener it installed', async () => {
+  const calls = [];
+  const host = menu('A', calls);
+  const harness = bootBridge({ contextMenus: [host] });
+
+  await harness.ask('context', null);
+  assert.equal((harness.listeners.message || []).length, 1, '桥挂了一个消息监听');
+
+  hide(harness);
+
+  assert.equal((harness.listeners.message || []).length, 0, '清理之后不再有消息监听');
+});
+
+test('a function the host swapped in gets wrapped afresh instead of losing capture', async () => {
+  const calls = [];
+  const host = menu('A', calls);
+  const harness = bootBridge({ contextMenus: [host] });
+
+  await harness.ask('context', null);
+
+  // 组件自己换了个新函数（重新 expose）。旧记录里的「原函数」已经不是宿主现在用的那个，
+  // 继续把调用转给它就是错的；应当围着当前函数重新装。
+  const hostReplacement = (event, song) => {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    calls.push({ menu: '宿主新函数', hash: song && (song.hash || song.FileHash) });
+  };
+  host.exposed.openContextMenu = hostReplacement;
+
+  // 下一次菜单打开前，桥的 context 动作会按当前组件树重装（真实流程就是 menuTick → context）。
+  await harness.ask('context', null);
+  assert.notEqual(host.exposed.openContextMenu, hostReplacement, '按宿主当前函数重新装上了包装');
+
+  const seen = context({}, { FileHash: 'HASH_SWAPPED', OriSongName: '新函数 - 歌手' });
+  host.exposed.openContextMenu(seen.event, seen.song);
+
+  const answer = await harness.ask('context', null);
+  assert.equal(answer.context.hash, 'HASH_SWAPPED', '捕获仍然有效');
+  assert.deepEqual(calls, [{ menu: '宿主新函数', hash: 'HASH_SWAPPED' }], '调用转给了宿主当前函数，不是旧函数');
+
+  hide(harness);
+  assert.equal(host.exposed.openContextMenu, hostReplacement, '还原成宿主当前函数，不是已不用的旧函数');
+});
+
 test('a route change rebinds the wrapper to the page that is actually on screen and releases the old one', async () => {
   const calls = [];
   const oldPage = menu('旧页面', calls);
