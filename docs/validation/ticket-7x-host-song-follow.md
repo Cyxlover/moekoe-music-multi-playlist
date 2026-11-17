@@ -355,14 +355,30 @@ equal = True
 
 `$env:MOEKOE_TEST_ELECTRON = 'C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe'`。
 
-结果：
+跑之前先查了一遍「独占」条件（`test:all` 里的 Electron 宿主套件与另一个代理共享 `moekoe-copied-runtime`，两条一起跑会互相踩出假失败）：
+
+| 检查 | 结果 |
+| --- | --- |
+| 有没有第二个 `npm run test:all` / `node --test` 在跑 | 无 |
+| `moekoe-copied-runtime` 下有没有残留的测试实例 | 无（在跑的 5 个 `MoeKoe Music.exe` 都是用户真实客户端 `E:\酷狗音乐概念版\MoeKoe Music\MoeKoe Music.exe`，带 `--remote-debugging-port=9333`，与复制运行时不是同一个可执行文件，也没碰它们） |
+| `%TEMP%\moekoe-mv3-fixture-*` 残留 | 0 个 |
+
+结果（本轮唯一一次干净运行，未重跑）：
 
 ```
-（待本轮干净运行后填入）
+ℹ tests 371
+ℹ suites 0
+ℹ pass 358
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 13
+ℹ todo 0
+ℹ duration_ms 191860.2332
 ```
 
 - 基线（集成树 `6f2a45b`）：366 tests / 353 pass / 0 fail / 13 skip。
-- 本票新增 5 条用例，预期 371 / 358 / 0 / 13。
+- 本票：371 / 358 / 0 / 13 —— 比基线多 5 条，全部是 §5 的新用例；`skip` 13 与基线相同，没有新增被跳过的用例；`fail 0`。
+- 另有一次在本票早期跑出的 371 / 358 / 0 / 13 与之相同，但那一次有另一条 `test:all` 同时在跑，按「不拿并发结果当证据」的规矩**只认上面这一次**，并在此如实注明那次的存在。
 
 ## 10. 已知限制
 
