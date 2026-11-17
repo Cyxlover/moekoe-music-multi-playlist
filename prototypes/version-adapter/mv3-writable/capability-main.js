@@ -555,8 +555,9 @@ async function perform(action, payload) {
     }
     if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
     // 菜单上下文：只回报最近一次宿主右键里的歌曲身份，不回报任何宿主对象。
-    // 页面重建后再挂载的 ContextMenu 在这里补装（安装是幂等的）。
-    if (action === 'context') { installMenuCapture(host); return { ok: true, context: lastContext }; }
+    // 页面重建后再挂载的 ContextMenu 在这里补装（安装是幂等的）；skippedRestores 是
+    // 「宿主自己换掉了方法、我们只记录不动」的次数，给真机取证用。
+    if (action === 'context') { installMenuCapture(host); return { ok: true, context: lastContext, skippedRestores: restoreSkips }; }
     if (action === 'append') {
       const target = song(payload);
       if (!target) return unsupported(payload);
@@ -618,9 +619,42 @@ async function perform(action, payload) {
 // PlaylistDetail / Search 四个入口都调它，第二参就是该行的源对象）。这里只包装这一个方法：
 // 记下宿主自己交进来的歌曲上下文，然后照常调用原方法——原菜单的每一项都照旧。
 // 不挂同名 IPC 监听（宿主 PlayerControl 卸载时会 removeAllListeners），不碰组件内部状态，不改原型。
+// 我们装过的每一个宿主对象都记着「原函数」与「我们的包装」，清理由此按引用还原。
+// capturedOwners 只为了让 WeakMap 能被遍历（WeakMap 本身不可枚举），
+// 还原时立刻从两处都删掉，所以不会长期攥着已卸载的组件。
 const captured = new WeakMap();
+const capturedOwners = new Set();
 let menuHost = null;
 let lastContext = null;
+let contextOwner = null;
+// 宿主自己把方法换成了别的函数时，清理不覆盖它，只在这里记一笔（本票要求「只记录不动」）。
+let restoreSkips = 0;
+
+function forgetCapture(owner) {
+  captured.delete(owner);
+  capturedOwners.delete(owner);
+}
+
+// 还原一个宿主对象。返回是否真的写回了原函数。
+// 宿主已经把该属性换成别的函数时不动它——那是宿主的东西，我们只撤回自己的包装。
+function releaseMenuCapture(owner) {
+  const record = captured.get(owner);
+  if (!record) return false;
+  forgetCapture(owner);
+  if (contextOwner === owner) { lastContext = null; contextOwner = null; }
+  let current;
+  try { current = owner.exposed && owner.exposed.openContextMenu; } catch { return false; }
+  if (current !== record.wrapper) { restoreSkips += 1; return false; }
+  owner.exposed.openContextMenu = record.original;
+  return true;
+}
+
+// 幂等：重复调用、对已经还原过的对象调用都是空操作，不会抛错。
+function releaseAllCaptures() {
+  for (const owner of [...capturedOwners]) {
+    try { releaseMenuCapture(owner); } catch { forgetCapture(owner); }
+  }
+}
 
 function installMenuCapture(host) {
   let owner;
@@ -628,11 +662,20 @@ function installMenuCapture(host) {
     owner = host.components().find(component => component.type && component.type.__name === 'ContextMenu' && component.exposed && typeof component.exposed.openContextMenu === 'function');
   } catch { return false; }
   if (!owner) return false;
+  // 路由换页：宿主每个页面各挂一个 ContextMenu 实例（Home / DiscoverNewSongContent /
+  // PlaylistDetail / Search 各自 q(kA,{ref_key:'contextMenuRef'})），离开的页面已经把实例卸载了。
+  // 这里不需要监听 popstate/hashchange，而是每次按当前组件树重新确认「谁在用」——
+  // 宿主换实例、换页、甚至换成 replaceState 都同样成立。
+  for (const other of [...capturedOwners]) {
+    if (other === owner) continue;
+    try { releaseMenuCapture(other); } catch { forgetCapture(other); }
+  }
   const record = captured.get(owner);
   if (record) {
-    // 宿主自己把方法换回去了（组件重建/热更新）：重新装上，否则菜单会悄悄失去捕获能力。
-    if (owner.exposed.openContextMenu !== record.wrapper) owner.exposed.openContextMenu = record.wrapper;
-    return true;
+    if (owner.exposed.openContextMenu === record.wrapper) return true;
+    // 属性已不是我们的包装：旧记录里的原函数也不再是宿主现在用的那个，
+    // 丢掉旧记录，按当前函数重新装一个（否则包装会把调用转给已经不用的旧函数）。
+    forgetCapture(owner);
   }
   const original = owner.exposed.openContextMenu;
   const wrapper = function (event, song) {
@@ -641,12 +684,14 @@ function installMenuCapture(host) {
       const name = song && (song.OriSongName || song.name);
       if (typeof hash === 'string' && hash.length > 0 && hash.length <= LIMITS.hash) {
         lastContext = { hash, name: typeof name === 'string' ? name.slice(0, LIMITS.name) : '' };
+        contextOwner = owner;
       }
     } catch { /* 载荷读不到就不记：宁可没有上下文，也不猜身份 */ }
     return Reflect.apply(original, this, arguments);
   };
   // 只做观察与转交：不改变参数、不改变返回、不吞异常，原方法的语义与错误原样透传。
   captured.set(owner, { original, wrapper });
+  capturedOwners.add(owner);
   owner.exposed.openContextMenu = wrapper;
   return true;
 }
@@ -685,6 +730,23 @@ const receive = async event => {
 };
 
 window.addEventListener('message', receive);
-window.addEventListener('pagehide', () => { window.removeEventListener('message', receive); if (menuTimer) clearInterval(menuTimer); delete window.__moekoeCapabilityBridge; }, { once: true });
+// 清理：撤销本插件拥有的一切（消息监听、轮询表、宿主对象上的包装）。
+// 故事 76 要求重载和退出时「移除插件自己的菜单、监听及包装」；清理必须幂等——
+// 重复 pagehide、卸载之后再卸载都不许抛错。
+let cleaned = false;
+function cleanup() {
+  try { window.removeEventListener('message', receive); } catch { /* 已经移除就没事 */ }
+  if (menuTimer) { clearInterval(menuTimer); menuTimer = null; }
+  // 幂等：releaseAllCaptures 里每个对象都按引用判断，重复调用是空操作。
+  if (!cleaned) {
+    releaseAllCaptures();
+    cleaned = true;
+  }
+  try { menuHost = null; } catch { /* 忽略 */ }
+  lastContext = null;
+  contextOwner = null;
+  delete window.__moekoeCapabilityBridge;
+}
+window.addEventListener('pagehide', cleanup, { once: true });
 
 })();
