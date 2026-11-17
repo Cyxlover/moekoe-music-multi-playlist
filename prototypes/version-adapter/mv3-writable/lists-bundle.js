@@ -1494,6 +1494,41 @@ function syncAttributes(document, item, root, candidates) {
   return item;
 }
 
+// ---- 子菜单的纵向落点（票 #34）----
+// 宿主样式表只给子菜单做了横向翻转：`.context-menu.submenu-left .submenu{left:auto;right:100%}`，
+// 纵向一个兜底都没有（`.submenu` 是 `position:absolute; top:0; left:100%`）。宿主自己的子菜单挂在
+// 第一项「添加到歌单」上，很少靠到底边；我们的挂在最后一项，右键靠近底边的歌时必然整块漏到视口外，
+// 用户点不到。宿主没有子菜单定位 API，所以这件事只能在我们注入的节点上做：内联样式天然优先于类选择器，
+// 不用 !important，也不改宿主 CSS 与 DOM 结构。横向仍然交给宿主的 .submenu-left，这里只碰纵向。
+const EDGE = 8; // 离视口上下沿留的余量
+
+function clearFit(submenu) {
+  submenu.style.top = '';
+  submenu.style.maxHeight = '';
+}
+
+// view 由调用方给（真浏览器里就是 document.defaultView = 这个页面的 window），不在这里猜全局。
+function fitInViewport(submenu, view) {
+  // 每次从零开始量：上一次的偏移会跟着节点留着，不清掉就会越开越往上。
+  clearFit(submenu);
+  const innerHeight = Number(view?.innerHeight);
+  if (!Number.isFinite(innerHeight) || innerHeight <= 0) return;
+  const rect = submenu.getBoundingClientRect?.();
+  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) return;
+
+  const floor = innerHeight - EDGE; // 底边允许到的最下面
+  let shift = 0;
+  if (rect.bottom > floor) shift = Math.floor(floor - rect.bottom); // 负数：整体上移超出的那部分
+  if (shift === 0) return; // 空间够：一条内联样式都不写
+  // 上移到装得下底边之后，顶边可能已经跑出上沿（矮窗口 / 子菜单很高）：夹回 8px，
+  // 剩下的高度交给 max-height，滚动仍由宿主的 overflow:auto 负责。
+  const lifted = rect.top + shift;
+  if (lifted < EDGE) shift += Math.ceil(EDGE - lifted);
+  const top = rect.top + shift;
+  submenu.style.top = shift + 'px';
+  if (rect.bottom + shift > floor) submenu.style.maxHeight = Math.max(0, floor - top) + 'px';
+}
+
 function createOnlineMenu({ document, onPick, onDecide }) {
   let current = null; // { root, item, submenu, hint, lists, state }
 
@@ -1570,6 +1605,7 @@ function createOnlineMenu({ document, onPick, onDecide }) {
   function toggleSubmenu(show) {
     if (!current) return;
     current.submenu.style.display = show ? 'block' : 'none';
+    if (show) fitInViewport(current.submenu, document?.defaultView ?? globalThis); else clearFit(current.submenu);
   }
 
   // 菜单方向键不能落到播放器快捷键上：PlayerControl 在 document 上挂了冒泡阶段的 keydown
