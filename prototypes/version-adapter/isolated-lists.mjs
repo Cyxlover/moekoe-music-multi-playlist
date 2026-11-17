@@ -3,6 +3,7 @@
 // 所以这一层可以在 Node 里用假宿主 + 真 Worker 直接测（test/isolated-lists.test.mjs）。
 // 职责划分见规格 19：MAIN=宿主能力，本层=会话策略与呈现，Worker=校验与持久化。
 import { accountLists, hostSong } from './adapter.mjs';
+import { coverLookup, coverStore } from './cover-store.mjs';
 
 export function createLists({ capability, worker }) {
   let accountId = null;
@@ -38,6 +39,118 @@ export function createLists({ capability, worker }) {
     try { await capability('pause'); } catch { /* 宿主拒绝暂停不影响账号切换 */ }
   }
 
+  // ---- 封面缓存（票 #27 / 7s） ----
+  // 宿主播放条只认 `currentSong.img`（没有按 hash 反查的兜底），而点歌走
+  // `addSongToQueue(hash, name, img, author)`：不把封面交进去，用户看到的就是默认占位图。
+  // 取图通道是 `/privilege/lite?hash=…`（MAIN 能力层的 cover 动作），判定规则在 cover-store.mjs。
+  //
+  // 三件事分开：① 播放路径查缓存、未命中才取，**预算 600ms**（真机正常 38–150ms，慢时能到 3.2s）；
+  // ② 取不到绝不阻塞播放、也绝不写负缓存；③ 面板渲染列表时后台预热，串行 350ms 一条、一次最多 50 条，
+  // 切账号/切列表/卸载立即停。预热**只写缓存**，不碰宿主队列、不碰播放（票面的「不做」清单）。
+  const COVER_BUDGET_MS = 600;
+  const PREWARM_GAP_MS = 350;
+  const PREWARM_MAX = 50;
+  let covers = {};
+  // 预热轮的签名（账号 + 浏览列表 + 条目 hash 序列）：同一份内容只预热一次，
+  // 面板每画一次都调用 prewarm() 也不会重启。
+  let warmKey = null;
+  let warmRun = 0;
+  let warmTimer = null;
+  let closed = false;
+  const sleep = ms => new Promise(resolve => { warmTimer = setTimeout(resolve, ms); });
+
+  async function loadCovers() {
+    covers = {};
+    if (accountId === null) return;
+    try {
+      const answer = await worker({ action: 'covers', accountId });
+      // 读不懂的缓存只当空的用：封面是可重取的公开数据，不像列表那样必须原样保护（规格 11 针对的是后者）。
+      if (answer?.ok === true && answer.covers && typeof answer.covers === 'object') covers = answer.covers;
+    } catch { covers = {}; }
+  }
+
+  // 命中就是命中，负缓存（url 为 null）也算命中——它的意义正是「别再问一次」。
+  function cachedCover(hash) {
+    if (typeof hash !== 'string' || hash === '') return null;
+    try {
+      const found = coverLookup(covers, hash, Date.now());
+      return found.hit ? found : null;
+    } catch { return null; }
+  }
+
+  async function remember(hash, url, singer) {
+    const now = Date.now();
+    const written = coverStore(covers, hash, url, now, singer);
+    if (!written) return;
+    covers = written.covers;
+    if (accountId === null) return;
+    try {
+      await worker({ action: 'cover-put', accountId, hash, url, at: now, singer });
+    } catch { /* 存不下不影响播放：下一次播放再取一遍 */ }
+  }
+
+  // 取一次。返回值只有两种：可用的 URL，或者 null（没有封面 / 不知道有没有）。
+  // 只有「明确说没有」（kind === 'missing'）才写负缓存；超时、抛错、ok:false 一律不写——
+  // 那些情形分不清是服务器抽风还是真没有，写下去会让这首歌 7 天内都不再被问一次。
+  async function fetchCover(hash, name) {
+    const owner = accountId;
+    let answer = null;
+    // 预算只给 600ms：取封面是「顺手看一眼」，不许把播放拖慢（票 #27 验收 4）。
+    // 抛错（含 cover timeout）一律当成「不知道有没有」——既不写负缓存，也不往播放路径上冒。
+    try { answer = await capability('cover', { hash, name }, COVER_BUDGET_MS); } catch { return null; }
+    // 中途换了账号：这次结果属于上一个账号的上下文，直接作废。
+    if (accountId !== owner) return null;
+    if (!answer || answer.ok !== true) return null;
+    if (answer.kind === 'cover' && typeof answer.url === 'string') {
+      await remember(hash, answer.url, answer.author);
+      return answer.url;
+    }
+    if (answer.kind === 'missing') { await remember(hash, null); return null; }
+    return null;
+  }
+
+  // 播放路径：先查缓存，未命中才取。任何失败都只是「没有封面」，绝不影响这次播放。
+  async function coverFor(hash, name) {
+    const cached = cachedCover(hash);
+    if (cached) return typeof cached.url === 'string' ? cached.url : null;
+    return fetchCover(hash, name);
+  }
+
+  function warmSignature() {
+    const state = session.view();
+    const items = session.items(state.browsing);
+    return accountId + '|' + state.browsing + '|' + items.map(item => item.hash).join(',');
+  }
+
+  // 后台预热：只写缓存。签名不变就不重启；签名变了（切列表、增删歌）旧轮立即作废。
+  function prewarm() {
+    if (closed || accountId === null) return;
+    let signature = null;
+    let items = [];
+    try {
+      signature = warmSignature();
+      items = session.items(session.view().browsing).map(item => ({ hash: item.hash, name: item.name }));
+    } catch { return; }
+    if (signature === warmKey) return;
+    warmKey = signature;
+    const run = ++warmRun;
+    const owner = accountId;
+    const stillCurrent = () => !closed && accountId === owner && run === warmRun && warmKey === signature;
+    void (async () => {
+      let taken = 0;
+      for (const item of items) {
+        if (!stillCurrent() || taken >= PREWARM_MAX) return;
+        // 已经有结论（正缓存或负缓存）的就不问了。
+        if (cachedCover(item.hash)) continue;
+        taken += 1;
+        await fetchCover(item.hash, item.name);
+        if (!stillCurrent()) return;
+        // 串行 + 间隔：既不压服务器，也让播放路径的请求有机会排在前面。
+        await sleep(PREWARM_GAP_MS);
+      }
+    })().catch(() => {});
+  }
+
   // 退出登录：不建访客列表集（规格 7），并让旧账号的播放停下来（验收 1）。
   // 只要已经不在登录态，重复的「未登录」快照不会再暂停一次，也不会再写存储。
   async function signOut() {
@@ -46,6 +159,10 @@ export function createLists({ capability, worker }) {
     accountId = null;
     generation += 1;
     queue = [];
+    // 封面缓存跟着账号上下文一起作废：换账号后预热轮不该继续跑。
+    warmKey = null;
+    warmRun += 1;
+    covers = {};
     for (const fn of accountListeners) fn({ id: null, generation });
   }
 
@@ -193,6 +310,8 @@ export function createLists({ capability, worker }) {
         const snapshot = await sync();
         await opened();
         await session.settled();
+        // 封面镜像跟着账号一起读：读不出来只当空缓存，不影响列表本身（验收 1、11）。
+        await loadCovers();
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
@@ -367,6 +486,15 @@ export function createLists({ capability, worker }) {
         return { ...view(snapshot), dismissed };
       } catch (error) { return failed(error); }
     },
-    async close() { await session.close(); }
+    async close() {
+      closed = true;
+      warmRun += 1;
+      if (warmTimer) clearTimeout(warmTimer);
+      await session.close();
+    },
+    // 播放前取封面：命中缓存就不发请求；任何失败都只是 null，调用方照常播放（票 #27 验收 3、4）。
+    cover: (hash, name) => coverFor(hash, name),
+    // 面板每画一次列表就调一次：签名没变就是空转，切列表/换账号/卸载都会让旧轮立即停。
+    prewarm
   };
 }

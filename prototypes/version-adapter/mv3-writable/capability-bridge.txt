@@ -47,12 +47,20 @@ const song = value => {
 };
 // 点歌/恢复带的是持久化的来源描述（source,id,hash,name）：来源决定用哪个宿主入口，
 // 不能靠歌名或显示文本去猜（规格 11）。字段集合必须精确相等，多一个就整条拒绝。
+// #27（7s）：在线点播可以多带一个 `img` —— 那是隔离层刚刚取到的 480 封面。它只影响
+// `addSongToQueue` 的第 3 参，不改变条目身份、也不写进列表数据。
 const SOURCES = new Set(['online', 'local', 'cloud']);
+const IMG_LIMIT = 512;
 const entry = value => {
   if (!value || typeof value !== 'object') return null;
-  if (Object.keys(value).sort().join(',') !== 'hash,id,name,source') return null;
+  const keys = Object.keys(value).sort().join(',');
+  const withImg = keys === 'hash,id,img,name,source';
+  if (!withImg && keys !== 'hash,id,name,source') return null;
   if (!SOURCES.has(value.source) || !text(value.id, LIMITS.id) || !text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
-  return { source: value.source, id: value.id, hash: value.hash, name: value.name };
+  if (withImg && !text(value.img, IMG_LIMIT)) return null;
+  const shaped = { source: value.source, id: value.id, hash: value.hash, name: value.name };
+  if (withImg) shaped.img = value.img;
+  return shaped;
 };
 // `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
 // currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
@@ -171,7 +179,8 @@ async function perform(action, payload) {
     if (!chosen) return unsupported(payload);
     if (chosen.source === 'online') {
       const meta = metadata(host, chosen.hash);
-      await host.player.addSongToQueue(chosen.hash, chosen.name, meta.img, meta.author);
+      // #27：隔离层取到的封面优先；没有就用宿主自己队列里那一条的（#22 的既有降级链）。
+      await host.player.addSongToQueue(chosen.hash, chosen.name, chosen.img ?? meta.img, meta.author);
       return { ok: true, ...summary(host) };
     }
     if (chosen.source === 'local') {
