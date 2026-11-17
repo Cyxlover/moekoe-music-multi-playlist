@@ -450,6 +450,20 @@ test('the added item is still hit-testable at its own centre after the clamp', (
   assert.ok(hit === added || added.contains(hit), 'elementFromPoint 取不到插件项，hover 与 mouseenter 都不会发生');
 });
 
+test('a menu that already fits keeps no inline offset at all', () => {
+  // 反向用例：菜单本来就整块在视口里（300..497，插件项 457..496，视口 912）时一条内联样式都不许写，
+  // 也不许滚 —— 否则「无条件上移」这种写法也能让上面几条通过。
+  const calls = [];
+  const { dom, menu, host } = bottomMenu(createDom(), { top: 300, onItem: kid => { kid.scrollIntoView = options => calls.push(options); } });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  assert.equal(host.root.style.top, '', '装得下就不该写内联 top');
+  assert.equal(host.root.style.maxHeight, '', '装得下就不该收高度');
+  assert.deepEqual(calls, [], '装得下就不该滚');
+  const rect = addedItem(host.ul).getBoundingClientRect();
+  assert.ok(rect.top >= EDGE_PX && rect.bottom <= dom.view.innerHeight - EDGE_PX);
+});
+
 test('a menu taller than the viewport is pinned to the top edge and capped instead of pushed off', () => {
   // 矮窗口：900 → 300，320 高的菜单怎么上移都装不下（现场同类问题的极端版）
   const { menu, host } = bottomMenu(createDom(), { top: 200, height: 320, offset: 280, itemHeight: 40, innerHeight: 300 });
