@@ -3,8 +3,8 @@
 // used as an instruction. A write only happens for a click on this extension's own node.
 //
 // 会话与持久化在 lists-bundle.js（build-isolated.mjs 从 adapter.mjs / list-store.mjs /
-// isolated-lists.mjs / menu-lists.mjs 生成）：MAIN 世界只有能力层（snapshot/context/play/pause），
-// Worker 才有存储权。
+// cover-store.mjs / isolated-lists.mjs / menu-lists.mjs 生成）：MAIN 世界只有能力层
+// （snapshot/context/play/pause），Worker 才有存储权。
 (() => {
   'use strict';
   // 两处放行：本地夹具的 127.0.0.1，和真实客户端 mainnet 的 file:// 主窗口。
