@@ -18,7 +18,10 @@ export const bridgeTemplate = await fs.readFile(path.join(writable, 'capability-
 
 const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(byte, 16)));
 
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null } = {}) {
+// `contextMenus` 是页面各自挂的 ContextMenu 组件暴露对象（宿主每个页面挂一个实例，见
+// docs/validation/ticket-4-online-menu-and-lists.md 的组件实例化点）。测试可以用
+// `setMenus()` 换掉整组实例，模拟 SPA 路由切换后旧实例卸载、新实例挂上。
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, contextMenus = [] } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
@@ -54,19 +57,35 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     }
   };
   const playerComponent = { type: { __name: 'PlayerControl' }, exposed: player, subTree: null };
+  // 页面的 vnode 子树：PlayerControl 与「当前页面挂着的 ContextMenu 实例」并列。
+  // 路由切换时宿主卸载旧实例、挂上新实例——测试用 setMenus() 原地换掉这一串。
+  const scene = { children: [] };
+  const setMenus = list => {
+    scene.children.length = 0;
+    scene.children.push({ component: playerComponent });
+    for (const menu of list) scene.children.push({ component: menu });
+  };
+  setMenus(contextMenus);
   const auth = { UserInfo: { userid: '900000001' }, $subscribe: () => () => {} };
   const stores = new Map([['MoeData', auth], ['MusicQueue', { getQueue: () => queue }]]);
   const app = { config: { globalProperties: { $pinia: { _s: stores } } } };
   const appRoot = {
     isConnected: true,
     __vue_app__: app,
-    _vnode: { component: { appContext: { app }, subTree: { component: playerComponent } } }
+    _vnode: { component: { appContext: { app }, subTree: scene } }
   };
 
   const origin = 'http://127.0.0.1';
+  // removeEventListener 必须有真实语义：本票要断言「pagehide 清理之后包装已经不在了」，
+  // 空实现会让「清理后仍然收消息」这类缺陷看不出来。
   const window = {
     addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
-    removeEventListener: () => {},
+    removeEventListener: (name, fn) => {
+      const list = listeners[name];
+      if (!list) return;
+      const at = list.indexOf(fn);
+      if (at >= 0) list.splice(at, 1);
+    },
     postMessage: message => outbox.push(message)
   };
   // 真机上 kugouapi 由 preload 暴露在页面主世界；夹具里只有需要它的测试才装，
@@ -108,5 +127,7 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     };
     poll();
   });
-  return { ask, plays, pauses, calls, player, requests };
+  // window / listeners / document / appRoot / setMenus 是给「包装与还原」这类测试用的：
+  // 它们要在宿主对象上直接观察 openContextMenu 是否还是我们的包装，也要能触发 pagehide。
+  return { ask, plays, pauses, calls, player, requests, window, listeners, document, appRoot, scene, setMenus, outbox };
 }
