@@ -287,17 +287,20 @@ export function adoptPlan(list, entries, options = {}) {
   const chosen = plain(options.sources) ? options.sources : {};
   const items = [];
   const seen = new Set();
+  // #36：形状不合格的条目会被丢掉。丢掉本身不改校验（票面禁止为了让数字好看而放宽），
+  // 但**必须计数**，让面板能说「其中 N 首数据不全，已跳过」，而不是安静地少报数量。
+  let skipped = 0;
   for (const raw of Array.isArray(entries) ? entries : []) {
     const item = entryShape(raw);
-    if (!item) continue;
+    if (!item) { skipped += 1; continue; }
     const key = identify(item);
     if (seen.has(key)) continue;
     seen.add(key);
     items.push(item);
   }
-  if (items.length === 0) return { kind: 'empty' };
+  if (items.length === 0) return { kind: 'empty', skipped };
   // 超限整份拒绝，绝不截断：截断会让用户以为歌存进去了，实际丢了（规格 11）。
-  if (items.length > LIMITS.items) return { kind: 'too-many', count: items.length, limit: LIMITS.items };
+  if (items.length > LIMITS.items) return { kind: 'too-many', count: items.length, limit: LIMITS.items, skipped };
   // 同 hash 跨来源必须由用户指定采用哪一种，不静默合并、不静默丢弃。
   const groups = new Map();
   for (const item of items) {
@@ -309,7 +312,7 @@ export function adoptPlan(list, entries, options = {}) {
   for (const [hash, sources] of groups) {
     if (sources.length < 2) continue;
     const choice = Object.prototype.hasOwnProperty.call(chosen, hash) ? chosen[hash] : null;
-    if (typeof choice !== 'string' || !sources.includes(choice)) return { kind: 'conflict', hash, sources };
+    if (typeof choice !== 'string' || !sources.includes(choice)) return { kind: 'conflict', hash, sources, skipped };
     picked.set(hash, choice);
   }
   const adopted = [];
@@ -321,7 +324,7 @@ export function adoptPlan(list, entries, options = {}) {
     placed.add(item.hash);
     adopted.push({ ...item });
   }
-  return { kind: 'adopt', items: adopted, record: adoptRecord(oldItems, record, adopted), count: adopted.length };
+  return { kind: 'adopt', items: adopted, record: adoptRecord(oldItems, record, adopted), count: adopted.length, skipped };
 }
 
 // 追加语义（规格 13）：同来源已存在只提示，不移动、不改记录；同 hash 跨来源必须由用户明确选择。

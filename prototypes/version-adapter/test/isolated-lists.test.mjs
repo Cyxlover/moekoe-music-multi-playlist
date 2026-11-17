@@ -638,7 +638,7 @@ test('only the list the user picked is overwritten, and both cursors stay exactl
   assert.equal(typeof next.offer.key, 'string');
   const adopted = await lists.adoptQueue(2, next.offer.lease, next.offer.key);
   assert.equal(adopted.ok, true);
-  assert.deepEqual(adopted.outcome, { status: 'adopted', count: 2, record: null });
+  assert.deepEqual(adopted.outcome, { status: 'adopted', count: 2, record: null, skipped: 0 });
   const doc = store.doc().accounts['900000001'];
   assert.deepEqual(doc.lists[2].items.map(item => item.id), ['X', 'Y'], '被选中的列表被新队列整份覆盖');
   assert.deepEqual(counts(store.doc()), [2, 1, 2, 1, 2], '其余四个列表一个元素都不许动');
@@ -812,7 +812,7 @@ test('a queue over the limit is offered with its count and can never be adopted 
   assert.deepEqual(offered.offer.tooMany, { count: 501, limit: 500 }, '选取器要照原话说明超过上限、无法同步');
   const refused = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
   assert.equal(refused.ok, true);
-  assert.deepEqual(refused.outcome, { status: 'too-many', count: 501, limit: 500 });
+  assert.deepEqual(refused.outcome, { status: 'too-many', count: 501, limit: 500, skipped: 0 });
   assert.deepEqual(counts(store.doc()), [2, 1, 3, 1, 2], '整份拒绝，绝不截断成 500 首');
   assert.equal(typeof refused.offer.key, 'string', '超限时选取器留在原地，让用户换个列表或取消');
   await lists.close();
@@ -880,5 +880,83 @@ test('observing the host queue never writes a record, however often it happens',
   assert.deepEqual(store.doc(), before, '观测前后五个列表、记录、游标逐字节相同');
   assert.equal(host.plays.length, 0, '观测也不许碰播放');
   assert.equal(host.pauses.length, 0, '观测也不许暂停宿主');
+  await lists.close();
+});
+
+
+// #36 的真机现场（E4 采样 372 拍）：点「播放全部」后宿主分两批换队列 332 → 60 → 94，
+// store 与 localStorage 同步变化。插件在「已换成 59、还没长满」那一刻做的快照是**前缀快照**
+// （59 条恰好是当时队列的前 59 条，顺序逐条相等），于是浮层把 59 当成了最终数量。
+// 设计定为「先弹、数字跟着活」：第一次看到这份队列就弹出来，之后每轮观测把新数字就地刷新，
+// 用户的这一次选择始终对着**当前**队列，不需要点第二次。
+test('a picker left open over a growing queue keeps its numbers live, up to the full count', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const before = structuredClone(store.doc());
+  const writesBefore = store.writes.length;
+  await lists.open();
+
+  host.setQueue(hostSongs(...Array.from({ length: 59 }, (_, index) => `s${index}`)));
+  const first = await lists.queueOffer();
+  assert.equal(first.offer.count, 59, '先弹：第一次看到这份队列就请用户选择');
+  const firstKey = first.offer.key;
+
+  host.setQueue(hostSongs(...Array.from({ length: 60 }, (_, index) => `s${index}`)));
+  const second = await lists.queueOffer();
+  assert.equal(second.offer.count, 60, '队列还在长，浮层上的数字要跟着走');
+  assert.notEqual(second.offer.key, firstKey, '新队列就是新的一份，key 必须换掉');
+
+  host.setQueue(hostSongs(...Array.from({ length: 94 }, (_, index) => `s${index}`)));
+  const third = await lists.queueOffer();
+  assert.equal(third.offer.count, 94, '长满了就显示 94');
+  assert.equal(third.offer.tooMany, null);
+  assert.deepEqual(store.doc(), before, '浮层一路在刷新，但一个字节都不许写');
+  assert.equal(store.writes.length, writesBefore, '确认之前零写入');
+
+  const adopted = await lists.adoptQueue(2, third.offer.lease, third.offer.key);
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.outcome.status, 'adopted');
+  assert.equal(adopted.outcome.count, 94);
+  assert.equal(store.doc().accounts['900000001'].lists[2].items.length, 94, '写进去的是完整队列');
+  assert.deepEqual(
+    store.doc().accounts['900000001'].lists.filter((_, index) => index !== 2).map(list => list.items.length),
+    [2, 1, 1, 2],
+    '只动被选中的那一个列表'
+  );
+  await lists.close();
+});
+
+// 同一现场的另一半：浮层上写着 59，宿主已经把队列换成 94，而面板**还没观测到**这一变。
+// 用户照着屏幕直接点「同步」——必须拒绝，目标列表与存储一个字节都不许动，
+// 旧 key 也绝不能在任何时候复活成一次合法写入。
+test('confirming with the key of a queue that already changed writes nothing at all', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = createLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+
+  host.setQueue(hostSongs(...Array.from({ length: 59 }, (_, index) => `s${index}`)));
+  const offered = await lists.queueOffer();
+  assert.equal(offered.offer.count, 59, '先要有一份真的浮层开着');
+  const staleKey = offered.offer.key;
+  const before = structuredClone(store.doc());
+  const writesBefore = store.writes.length;
+
+  host.setQueue(hostSongs(...Array.from({ length: 94 }, (_, index) => `s${index}`)));
+  const refused = await lists.adoptQueue(2, offered.offer.lease, staleKey);
+  assert.equal(refused.ok, false, '旧 key 不许写进去');
+  assert.equal(refused.kind, 'stale', '拒绝要带可判定的类别，面板才知道怎么解释');
+  assert.equal(refused.error, '队列已变化：拒绝同步');
+  assert.deepEqual(store.doc(), before, '被拒之后目标列表零改动');
+  assert.equal(store.writes.length, writesBefore, '被拒之后零写入');
+
+  const reopened = await lists.queueOffer();
+  assert.equal(reopened.offer.count, 94, '重开之后要显示完整队列');
+  assert.notEqual(reopened.offer.key, staleKey, '重开的必须是新那份 key');
+  const again = await lists.adoptQueue(2, offered.offer.lease, staleKey);
+  assert.equal(again.ok, false, '旧 key 任何时候都不许复活');
+  assert.deepEqual(store.doc(), before, '旧 key 再试一次也还是零改动');
+  assert.equal(store.writes.length, writesBefore, '旧 key 再试一次也还是零写入');
   await lists.close();
 });

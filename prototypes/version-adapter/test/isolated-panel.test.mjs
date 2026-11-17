@@ -2219,3 +2219,91 @@ test('an empty hash and a query-only hash still mount the panel', async () => {
     assert.equal(ui.created() > 0, true);
   }
 });
+
+// ---- #36（7x4）：弹窗记的 key 与当前队列不一致时，确认必须被拒 ----
+// 真机现场（E4 采样）：宿主把队列换了两次，59 首那一份的弹窗一直挂在屏上；
+// 用户照着那句「用这 59 首整份覆盖它」点下去，覆盖用的就是一份早已不存在的队列。
+// 弹窗打开时记下的 key 必须与**点确认那一刻**的队列逐条复查，不一致就不许写。
+const filled = (count, prefix = 'q') => Array.from({ length: count }, (unused, at) => ({ hash: prefix + at, name: prefix + at }));
+
+test('confirming with the key of a queue that has already grown is refused and writes nothing', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  const docBefore = JSON.stringify(ui.doc());
+  // 59 首那一份把弹窗打开，用户看到的就是这个数字。
+  ui.songs.splice(0, ui.songs.length, ...filled(59));
+  await ui.tick();
+  assert.equal(adoptState(ui.box).count, 59, '打不开就没法验证「用旧 key 确认」');
+  const staleKey = adoptState(ui.box).key;
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  // 队列随后长成 94 首，而面板这一拍还没观测到（用户手快，直接点同步）。
+  ui.songs.splice(0, ui.songs.length, ...filled(94));
+  const savesBefore = ui.messages.filter(message => message.action === 'save').length;
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const refused = view(ui.box);
+  assert.equal(refused.ok, false, '用旧 key 确认必须被拒，不许把 94 首写进列表');
+  assert.equal(refused.kind, 'stale', '拒绝要带可判定的类别');
+  assert.equal(refused.error, '队列已变化：拒绝同步', '原始原因留在结果里供调试');
+  assert.equal(hintOf(ui.box).includes('队列已变化'), true, '面板要说清为什么没同步');
+  assert.deepEqual(
+    ui.doc().accounts['900000001'].lists[2].items.map(item => item.id),
+    ['D', 'E', 'F'],
+    '被拒的确认一个字段都不许写，目标列表原样留在那里'
+  );
+  assert.equal(JSON.stringify(ui.doc()), docBefore, '整份存储逐字节不变');
+  assert.equal(
+    ui.messages.filter(message => message.action === 'save').length,
+    savesBefore,
+    '被拒的确认不许向存储发任何一次写入'
+  );
+  assert.notEqual(adoptState(ui.box).key, staleKey, '拒绝之后弹窗重读成当前队列');
+});
+
+test('confirming after the queue gained exactly one song adopts that grown queue, not the one on screen', async () => {
+  // 真机上的中间态是「多一首」：59 → 60 属于单曲插入，`classifyQueue` 判成 insert 而不是 replace，
+  // 所以它不会走「新替换」那条分支。弹窗上的 key 必须跟着这一份走，否则用户看到的是 60，
+  // 点确认却按 59 那份被拒 —— 那是把正确的队列判成过期。
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, ...filled(59));
+  await ui.tick();
+  assert.equal(adoptState(ui.box).count, 59, '59 首那一份先开弹窗');
+  ui.songs.splice(0, ui.songs.length, ...filled(60));
+  await ui.tick();
+  assert.equal(adoptState(ui.box).count, 60, '队列多了一首，弹窗里的 N 要是 60');
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const doc = ui.doc().accounts['900000001'];
+  assert.equal(doc.lists[2].items.length, 60, '看到 60 就该同步进去 60 首，不许按旧的 59 首被拒');
+  assert.deepEqual(
+    doc.lists[2].items.map(item => item.hash),
+    filled(60).map(song => song.hash),
+    '逐条与当前队列同序相等'
+  );
+  assert.equal(named(ui.box, '已同步到「列表 3」').length > 0, true, '这一次确认必须成功并写回面板');
+  assert.equal(adoptState(ui.box).active, false, '成功之后弹窗收起');
+});
+
+test('confirming after the queue grew in steps adopts the final full queue in order', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  ui.songs.splice(0, ui.songs.length, ...filled(59));
+  await ui.tick();
+  assert.equal(adoptState(ui.box).count, 59, '59 首那一份先开弹窗');
+  ui.songs.splice(0, ui.songs.length, ...filled(60));
+  await ui.tick();
+  assert.equal(adoptState(ui.box).count, 60, '队列又长了一首，弹窗里的 N 要跟着走');
+  ui.songs.splice(0, ui.songs.length, ...filled(94));
+  await ui.tick();
+  assert.equal(adoptState(ui.box).count, 94, '队列长满 94 首，弹窗里的 N 要是 94');
+  await adoptRows(ui.box)[2].click(); await ui.flush();
+  await adoptConfirmButton(ui.box).click(); await ui.flush();
+  const doc = ui.doc().accounts['900000001'];
+  assert.equal(doc.lists[2].items.length, 94, '确认之后写的是当前的 94 首，不是弹窗打开时那 59 首');
+  assert.deepEqual(
+    doc.lists[2].items.map(item => item.hash),
+    filled(94).map(song => song.hash),
+    '逐条与当前队列顺序相等，不许错位、不许截断'
+  );
+  assert.deepEqual(doc.lists.map(list => list.items.length), [2, 1, 94, 1, 2], '其余四个列表一个元素都不许动');
+  assert.equal(doc.records[2], null, '原记录曲不在新队列里，记录必须清空');
+  assert.equal(doc.current, 1, '同步不许改当前列表');
+  assert.equal(doc.browsing, 3, '同步不许改浏览列表');
+});
