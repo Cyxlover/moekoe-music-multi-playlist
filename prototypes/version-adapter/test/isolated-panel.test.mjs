@@ -109,6 +109,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const timerScheduled = [];
   const requests = [];
   let coverPosted = 0;
+  // #32（7v）：DOM 观测去抖只能靠「发出去几条 snapshot」来证明——requests 会被 answer() 收走，
+  // 而一旦选取器已经打开，在飞的观测本来就会被合流，光看应答数分不出「去抖」和「合流」。
+  let snapshotPosted = 0;
   // 请求 id 必须唯一：夹具会用 holdSnapshots 把应答扣在手里，而「requests.length + 1」在扣住期间
   // 会被算成同一个数，两条在途请求就撞成一个 id —— 先到的那条再也等不到应答（测试自己挂死）。
   let idSeq = 0;
@@ -120,6 +123,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     postMessage: (message, origin) => {
       // 被桥吞掉的请求到不了 build()，要数「到底发出去几张」只能在这里记。
       if (message.action === 'cover') coverPosted += 1;
+      if (message.action === 'snapshot') snapshotPosted += 1;
       requests.push({ message, origin });
     }
   };
@@ -247,6 +251,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 而被丢掉的请求根本到不了 build()，要数「发出去几张」只能数在途请求那一侧。
     clearCoverCalls: () => { coverCalls.length = 0; },
     coverPosts: () => coverPosted,
+    // #32（7v）：观察器去抖的观测量——发出去的 snapshot 条数。
+    snapshotPosts: () => snapshotPosted,
+    clearSnapshotPosts: () => { snapshotPosted = 0; },
     timerLog,
     timerScheduled,
     setCoverAnswer: fn => { coverAnswerNow = fn ?? null; },
@@ -1194,6 +1201,25 @@ test('a queue change that lands while an observation is in flight is not swallow
   assert.equal(adoptState(ui.box).active, true, '在飞观测期间换的新队列被吞掉了：选取器再也没弹');
   assert.equal(adoptState(ui.box).count, 3, '要问的是新队列那 3 首，不是换之前的两首');
   assert.notEqual(adoptState(ui.box).key, cancelledKey, '弹的必须是新那份，不是取消掉的那份');
+});
+
+// #32（7v）决定（用户 2026-11-17）：DOM 观测加 300ms 去抖。
+// 宿主自己重画一次列表会带来成串的 DOM 变化；每一条都立刻走一趟能力往返，等于让宿主替我们
+// 白忙一阵（真机现场就是审计表第 4 行）。去抖只改**触发端**：窗口内的多条变化只换来一次观测；
+// 在飞/待办那一层的合流（#21）原样保留，不靠它代替去抖。
+test('a burst of DOM changes inside 300ms produces exactly one observation', async () => {
+  const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }] } });
+  ui.clearSnapshotPosts();
+  ui.poke(); ui.poke(); ui.poke();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.snapshotPosts(), 0, '去抖窗口之内一条观测都不许发出去');
+  assert.equal(ui.timerScheduled.includes(300), true, '去抖窗口就是 300ms');
+  await ui.flush();
+  assert.equal(ui.snapshotPosts(), 1, '三条挤在一起的变化只问一次');
+  // 窗口过后新来的变化照常观测：去抖不能把观测彻底关掉。
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.snapshotPosts(), 2, '下一批变化要重新观测，去抖不是停摆');
 });
 
 // #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
