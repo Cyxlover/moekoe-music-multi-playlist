@@ -220,12 +220,12 @@ const result = await module(params);   // 返回 { status, body, cookie, headers
 | --- | --- | --- | --- | --- |
 | `images.js` | `/images` | `hash`（可逗号多值）、`album_id`、`album_audio_id`、`count` | `GET https://expendablekmr.kugou.com/container/v2/image?data=[{album_id,hash,album_audio_id}]&album_image_type=-3&author_image_type=3,4,5&count=5&isCdn=1` | **是**，仅歌词背景封面（`@535637`） |
 | `song_url.js` | `/song/url` | `hash`、`quality`、`ppage_id` | 无（只 URL/时长/响度） | 是（`@414767`、`@415180`） |
-| `privilege_lite.js` | `/privilege/lite` | `hash` | 无封面（宿主只用 `relate_goods[].hash/quality` 与 `album_audio_id`） | 是（`@414442`、`@417679`、`@593652`） |
+| `privilege_lite.js` | `/privilege/lite` | `hash`（放 query string 或 `payload.params`，**顶层不行**，见 F.2 坑 1） | `data[0].info.image`（`{size}` 模板）、`singername`、`albumname`、`album_audio_id`；另有 `relate_goods[].hash/quality` | **是**，两处用法不同：URL 参数启动播放时取 `info.image` 当封面（`@547317`）；音质候选与 `album_audio_id` 取自同一响应（`@414442`，**登录态才请求**，未登录走 `/song/url` + `free_part:1`，`@415160`） |
 | `playlist_track_all.js` | `/playlist/track/all` | `id`、`page`、`pagesize` | `trans_param.union_cover`（**需歌单 id**） | 是（`@416961`、`@696864`） |
 | `audio.js` | `/audio` | `hash`（POST `/v1/audio/audio`，`data:[{hash,audio_id:0}]`） | 未使用/未验证 | **否**（宿主一次都没调；`/audio` 只命中 `/rank/audio`、`/artist/audios`、`/audio/match`） |
 | — | `/song/detail` | — | — | **模块不存在**（全库 `/song/detail`、`songDetail` 命中 0），调用会 404 |
 
-⇒ **D 结论【源码】**：宿主**没有**「点播时另发一次歌曲详情请求」这回事；能把 `hash` 直接换成封面的现成模块是 **`/images`**（`images.js`，宿主的歌词背景就是用它）。`/song/detail` 在 1.7.2 里根本不存在。
+⇒ **D 结论【源码 + 真机】**：宿主**没有**「点播时另发一次歌曲详情请求」这回事；能把 `hash` 直接换成封面的现成模块是 **`/privilege/lite`**（`privilege_lite.js`，入参只要 `hash`，出参 `data[0].info.image` 带 `{size}` 模板，真机等距抽 6 条 6/6 命中——见 F 节）。**本文件早先写的 `/images` 是死路**：宿主只拿它做歌词背景（`@535637`），实测对任意 hash 返回空 `data`，不可用。`/song/detail` 在 1.7.2 里根本不存在。
 
 ---
 
@@ -261,6 +261,51 @@ const result = await module(params);   // 返回 { status, body, cookie, headers
 
 ---
 
+## F. 修正：`/privilege/lite` 的 `info.image`（本文件早先漏检）
+
+本节推翻 D.3 关于 `/privilege/lite`「无封面」的判断、以及 D 结论里「`/images` 可用」的说法。A–E 的既有文字保持原样（错的那句在 D 里已带修正指向）。
+
+### F.1 为什么漏了（检索方法的盲区，不是读得不够仔细）
+
+我按「封面」这个词族检索：`cover`、`coverUrl`、`union_cover`、`sizable_cover`、`albumPhoto`、`img`。`/privilege/lite` 的返回里那个字段叫 **`info.image`**——`image` 不在词表里，所以命不中。更关键的是**过早收敛**：我在 `@414442` 看到宿主用 `Rw(e)` 只取 `relate_goods[].hash/quality` 与 `album_audio_id`，就判定「这条通道与封面无关」，没有再去展开完整出参结构。
+
+**方法教训**：判断某个接口有没有某个字段，不能靠在已知调用点的用法上反推——调用点只消费它需要的那几个字段，没消费的字段依然可能在响应里。要按「接口」逐个列出全部出参键，或直接在真机上打一次看 `Object.keys`。
+
+### F.2 实测数据【真】（父代理在真实客户端执行）
+
+调用形式：`window.kugouapi.request('/privilege/lite?hash=' + hash, {})`。
+
+- `FC2FBAE2…`（FileHash，即宿主队列里「你到底爱谁」那条）：`status 200` / `body.status 1` / `dataLen 1` / **166 ms**；`data[0].info.image = http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg`，`{size}` 换 480 实测可加载且为 480×480；同一响应里还有 `singername 刘嘉亮`、`albumname 你到底爱谁 (台湾版)`、`album_audio_id 128020464`、`album_id "0"`。
+- `53F8DEBD…`（HQFileHash）：**53 ms**，响应 `hash` **原样回显**（不归并到 FileHash），`info.image` 是同一张。
+- **覆盖面**：491 条等距抽 6，**6/6 都有 `info.image`**，耗时 38–150 ms。
+- **坑 1（形式）**：**参数必须放 query string 或 `payload.params`，顶层不行。** `createRequest.js:47-49` 合并参数时只取 `{ ...getParamsFromSearch(path), ...payload?.params, cookie }`，所以 `request('/privilege/lite', {hash})` 里的顶层 `hash` 会被静默丢弃（`module` 拿不到 hash → **502 / `error_code -1`，5 ms** 就返回）；写成 `request('/privilege/lite?hash=' + hash, {})` 或 `request('/privilege/lite', {params:{hash}})` 都能成功。
+- **坑 2（判据）**：假 hash `AAAAAAAABBBBBBBBCCCCCCCCDDDDDDDD` 也返回 `200` / `body.status 1` / `dataLen 1`（3245 ms）⇒ **不能用 HTTP 状态或 `body.status` 判「查到了」**，只能看 `info.image` 是否非空（或看时延）。
+
+### F.3 源码侧的宿主调用点（偏移 = `dist/assets/index-8oha73DT.js` 字符偏移，本轮复核）
+
+- 定义 `@417650`：`privilegeSong:async e=>await Hx(\`/privilege/lite\`,{hash:e})`，挂在 `MusicQueue` store 的 actions 上（紧接 `addLocalPlaylistToQueue` 之后）。
+- **唯一把 `info.image` 当封面用**的调用 `@547317`（「URL 参数启动播放」分支）：
+  ```js
+  ut.privilegeSong(t.hash).then(e=>{if(e.status==1){let t=e.data[0];ft(t.hash,t.albumname,Nb(t.info.image,480),t.singername)}})
+  ```
+  `Nb=(e,t)=>e?e.replace(\`{size}\`,t):\`./assets/images/ico.png\``（`@335595`）——**兜底图与 B 节其他入队路径是同一张**，说明这条路径在宿主眼里就是「第 3 个参数 = 封面」的普通入队，最终仍走 `addSongToQueue`。
+- 音质路径 `@414442`（`g` 即 `isAuthenticated` 为真才进）：`let e=await Hx(\`/privilege/lite\`,{hash:a}); … y=Rw(e); let t=Number(e?.data?.[0]?.album_audio_id)`；`Lw`/`Rw`（`@413190`）只挑 `data` 与 `relate_goods` 的 `hash/level/quality`，**没有消费 `info.image`** ⇒ 这条路径不产生封面。
+- 未登录分支 `@415160`：`else if(f.free_part=1,_=await Hx(\`/song/url\`,f),…)`。
+- 另一处同名封装 `@593652`：`p=async e=>await Hx(\`/privilege/lite\`,{hash:e})`。
+
+### F.4 对第 6 节候选的影响
+
+- **候选 1 的通道应换成 `/privilege/lite`**：入参只有 `hash`（不必先有 `album_audio_id`，比 `/images` 少一层依赖），出参 `info.image` 直接是 CDN 模板 URL。代价项（必须联网 / 要改 schema 才能落 cover / 无需新增权限 / 完全不动宿主状态）**全部不变**。
+- **候选 4 `/audio` 不必再试**。
+- 第 7 节第 1、2 项（`/images` 响应字段、是否需要登录 cookie）**已由上测回答**（`/images` 空 `data` ⇒ 死路；`/privilege/lite` 在已登录客户端 6/6 有图）。
+- **仍未答的一项**：匿名（无登录 cookie）时 `/privilege/lite` 是否返回 `info.image` —— 上面的样本全部来自已登录客户端。这直接决定用户未登录时要不要回落到「借歌单页局部 `cover`（候选 2）」或直接显示占位。
+
+### F.5 与 E 节的关系
+
+本条修正**不影响** E 节关于 7g 污染用户队列的定性：那是「写操作 + 持久化覆盖」的流程问题，与「从哪个接口取封面」是两件事。E.3 第 1 条提到的 7k 文档 `:70`、`:642` 改口径——**已移交 7k 轮处理**，本文件不再跟踪。
+
+---
+
 ## 5. 三个原始问题（Q1/Q2/Q3）的源码侧回答
 
 | 票面问题 | 源码侧回答 |
@@ -277,7 +322,9 @@ const result = await module(params);   // 返回 { status, body, cookie, headers
 
 约束回顾：只读宿主、不写宿主、不订阅、不包装（不改 `setQueue`/不包 `addSongToQueue`/不监听事件）。
 
-**结论：可行。** 因为封面在宿主内部**不作为可读缓存常驻**（C），只读内存拿不到；但页面世界有**未加权限门槛**的 `/images` 通道（D.2/D.3），能由 `hash` 直接换出封面 URL，且这正是宿主自己歌词背景在用的路径。
+**结论：可行。** 因为封面在宿主内部**不作为可读缓存常驻**（C），只读内存拿不到；但页面世界有**未加权限门槛**的 `/privilege/lite` 通道（D.2、F.3），能由 `hash` 直接换出封面 URL（`info.image`）。
+
+> **本节已按 §F 修正**：候选 1 原写的 `/images` 实测是死路（返回空 `data`），通道改为 `/privilege/lite`；候选 4 不必再试；第 7 节第 1、2 项已由 §F.2 回答。候选 2/3 与「不建议的路径」结论不变。
 
 ### 候选 1（推荐）：`kugouapi.request('/images', {hash})`，结果落插件自己的记录/缓存
 
