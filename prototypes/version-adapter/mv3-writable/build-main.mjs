@@ -22,4 +22,7 @@ const limits = `Object.freeze({ name: ${LIMITS.name}, hash: ${LIMITS.hash}, id: 
 if (!bridge.includes('__MOEKOE_LIMITS__')) throw new Error('capability-bridge.txt 缺少 __MOEKOE_LIMITS__ 占位符');
 const injected = bridge.replaceAll('__MOEKOE_LIMITS__', limits);
 if (!/const LIMITS = Object\.freeze\(\{ name: \d+, hash: \d+, id: \d+ \}\);/.test(injected)) throw new Error('LIMITS 注入失败：模板形状变了');
-await writeFile(new URL('capability-main.js', import.meta.url), `(() => {\n'use strict';\n${adapter}\n${coverRules}\n${injected}\n})();\n`);
+// 与 worker.js / lists-bundle.js 用同一句话（#42）：生成物第一行就写明它由谁生成、改了哪个源文件要重跑。
+const banner = '// 由 build-main.mjs 生成，请勿手改；改 ../adapter.mjs、../cover-store.mjs 或 capability-bridge.txt 后重新生成。';
+const output = `${banner}\n(() => {\n'use strict';\n${adapter}\n${coverRules}\n${injected}\n})();\n`;
+await writeFile(new URL('capability-main.js', import.meta.url), output);
