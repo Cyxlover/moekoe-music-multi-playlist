@@ -54,9 +54,9 @@
 
 ### 2.8 托盘标题 / 窗口标题
 
-- **宿主自己怎么做**：（待填）
-- **我们现在怎么做**：（待填）
-- **判定**：（待填）
+- **宿主自己怎么做**：两处都是宿主自己在切歌成功那一行顺手写的，格式统一是 `名称 - 歌手`。托盘走 IPC：在线 `window.electron.ipcRenderer.send(``set-tray-title``,o+`` - ``+c)`（`@413858`，`o`=name、`c`=author）、云盘同款 `(a+`` - ``+o)`（`@417882`）、本地 `(i.displayName||i.name)+`` - ``+(i.author||``未知艺术家``)`（`@523378`）。窗口标题在 PlayerControl 里：`if(e.name&&e.author?document.title=e.name+`` - ``+e.author:e.name&&(document.title=e.name),...)`（`@539732`，缺歌手时只写歌名；`@539778` 是相邻的重算分支）。
+- **我们现在怎么做**：**一行都没写**。全树 `grep` `set-tray-title`/`tray`/`document.title` 在插件代码里 0 命中；唯一的 `title` 是面板自己的 DOM 标题 `label.className = 'moekoe-panel__title'`（`isolated.js:37`）与采纳提示 `adoptTitle.textContent = '宿主队列已整体替换'`（`isolated.js:77`），都不碰宿主标题。
+- **判定**：**已是宿主路径**（无需改动）。标题是宿主的展示职责，我们只借它的 `addSongToQueue` 入队，标题由宿主在同一次调用里自己算——这正是「基于原软件」而不是复制一份命名规则。
 
 ### 2.9 播放失败判定
 
