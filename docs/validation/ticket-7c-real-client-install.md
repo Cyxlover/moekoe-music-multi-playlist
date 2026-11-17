@@ -353,7 +353,7 @@ BUTTON              "列表 3 (0)"        y:1000 ...
 
 - 加载与注入都成功（第 4、5 节），`data-ready` 数据完整 → **不是安装问题**。
 - `styleSheets` 中零命中 → **是样式注入/样式表本身的问题**，属于产品缺陷（`lists-bundle.js` / `isolated.js` 的样式装配），按红线 7 我**没有修**，只记录。
-- 本票不因此判「通过」，验收第 1 条的界面部分与验收第 3 条的「界面正确」均按第 11 节标为不通过/部分通过。
+- 本票不因此判「通过」：**「界面正确」属验收第 1 条**（不是第 3 条），该条的界面部分按第 11 节标为**部分通过**；验收第 3 条（禁用/卸载后恢复原生界面与队列）与本节的界面问题无关，其状态单独见第 11 节。
 
 ---
 
@@ -469,7 +469,7 @@ asideCount = 0 ，dataMoekoeAttrs = 0 ，pageGlobals = []
 
 ### 9.2 数据存在哪里（给用户的说明）
 
-`C:\Users\USER\AppData\Roaming\moekoemusic\Local Extension Settings\doiejbiaefndbbonfdbfgiefgalocnhk\`（`000003.log` 在卸载后仍在，248283 B）。`uninstallExtension` 只删扩展目录，不动这里，所以：
+`C:\Users\USER\AppData\Roaming\moekoemusic\Local Extension Settings\doiejbiaefndbbonfdbfgiefgalocnhk\`（`000003.log` 在卸载后仍在，**248283 B 是卸载后那一刻的快照值**；现场后续写入后该文件已增长到 248321 B）。`uninstallExtension` 只删扩展目录，不动这里，所以：
 
 - **卸载/重装不丢列表数据**；
 - **手动删掉 `Local Extension Settings\doiejbiaefndbbonfdbfgiefgalocnhk\` 就会丢全部五个列表**；
