@@ -449,6 +449,8 @@
         output.textContent = '操作失败：' + reason;
         // 真的是一次播放尝试：状态行也要跟着说「播放失败：…」，不然只有底下那行在说话。
         // 不是播放尝试（例如刷新时桥超时）就一个字都不动 playProblem —— 上一条失败仍然成立。
+        // 防御性守卫：今天进这里的只有播放超时，所以恒真、无用例可区分（#25 文档 §8.4 已记）。
+        // 保留是因为列表层若将来让非播放异常穿透，这里就不能替上一次失败改口。
         if (requested && requested.kind === 'play') playProblem = reason;
         if (view) paint();
         return failure;
