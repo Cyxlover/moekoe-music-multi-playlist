@@ -171,7 +171,14 @@ function describeSong(song) {
   if ((song.source === 'online' || song.source === 'local' || song.source === 'cloud') && song.id) {
     return { source: song.source, id: String(song.id), hash: song.hash || '', name: song.name || '' };
   }
-  const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
+  // 本地判定与宿主一致：宿主 bundle 里是
+  // `!!e?.isLocal || String(e?.hash || '').startsWith('local_')`（@385797），
+  // 只认 isLocal 会让「只带 local_ hash、丢了标记」的本地队列条目落到在线分支走错播放入口。
+  // 在线歌的 hash 是 32 位十六进制，不可能以 local_ 开头，所以这条兜底不会误伤在线歌；
+  // 云盘仍只看 isCloud，不跟着这条兜底走。
+  const source = song.isLocal || String(song.hash || '').startsWith('local_')
+    ? 'local'
+    : song.isCloud ? 'cloud' : 'online';
   const identity = source === 'local' ? song.hash || song.cacheKey
     : source === 'cloud' ? song.hash || song.fileid || song.kv_id
       : song.hash || song.FileHash;
