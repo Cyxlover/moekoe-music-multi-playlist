@@ -278,6 +278,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     dom: document,
     // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
     songs,
+    // #33（7x）：宿主自己的「下一首」快捷键不经过面板任何一个入口 —— 它只是把 player.currentSong
+    // 换成另一首。夹具直接替宿主改这一处内部状态（队列、列表、插件的命令一概不碰），
+    // 等价于真机上按了一下宿主的切歌键。传 null 表示宿主停在第 0 秒/清空当前曲。
+    setCurrent: song => { now = song ? { ...song } : null; playingNow = Boolean(now); stalled = false; spot = 0; },
     // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
     // 这里由测试显式点一次，避免依赖 jsdom 之外的定时器。
     async tick() { if (observed) observed([]); await flush(); },
@@ -415,6 +419,130 @@ test('the playing highlight of a cloud entry follows its id, not its hash', asyn
   assert.deepEqual(painted.currentSong, { source: 'cloud', id: 'kv_9', hash: 'H9', name: '云盘 X' }, '当前曲按 describeSong 的形状给全字段，id 不许换成 hash');
   assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 1, '按 id 认得出这一行');
   assert.equal(named(songRows(ui.box)[0], '正在播放', 'span').length, 1);
+});
+
+// ---- 本票（#33 / 7x）：宿主自己换歌，面板的「正在播放」要跟着走 ----
+// 真机现场：用户按宿主自带的「下一首」快捷键，右侧面板那一行不动，必须点「刷新」才对。
+// 根因：`queueTick()` 只问「队列是不是被整份换掉」（isolated.js:708），从不刷新 `view.currentSong`；
+// 而 `currentSong` 只在 sync()（打开/刷新/命令开始）与 #23 自己点歌时更新 —— 宿主自己换歌两条都不跑。
+// 能力层的 snapshot 本来就带 `current`（capability-main.js:469 → current(host)），
+// 所以跟随宿主**不需要**任何新的能力调用：把同一轮 queueOffer 已经拿到的那份快照用起来就行。
+const followSeed = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online('A', 'A'), online('B', 'B'), online('C', 'C'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+const followHost = current => ({ queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }, { hash: 'C', name: 'C' }], current });
+// 面板一进页面就停在列表 2（A 正在放），这样三首歌都在同一屏里，行号就是断言里的「第几首」。
+const followPanel = async options => {
+  const ui = await panel({ seed: followSeed(), host: followHost({ hash: 'A', name: 'A' }), ...options });
+  await named(ui.box, '列表 2', 'button')[0].click(); await ui.flush();
+  return ui;
+};
+const storageWrites = ui => ui.messages.filter(message => message.action === 'save' || message.action === 'cover-put').length;
+
+test('a song the host changes by itself moves the playing row, without a refresh and without writing anything', async () => {
+  const ui = await followPanel();
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 1, '进面板时宿主的当前曲 A 就在高亮');
+  const stored = JSON.stringify(ui.doc());
+  const writes = storageWrites(ui);
+  // 用户按的是**宿主的**快捷键：宿主只把 player.currentSong 换成 B，不经过面板任何一个入口。
+  ui.setCurrent({ hash: 'B', name: 'B' });
+  await ui.tick();
+  assert.equal(named(songRows(ui.box)[1], '（正在播放）').length, 1, '换歌之后新的一行要立刻标成正在播放');
+  assert.equal(named(songRows(ui.box)[1], '正在播放', 'span').length, 1, '右侧的播放标记也要跟过去');
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 0, '上一首的高亮要立刻撤掉');
+  assert.equal(named(songRows(ui.box)[0], '正在播放', 'span').length, 0);
+  assert.deepEqual(view(ui.box).currentSong, online('B'), '面板记的当前曲要跟着宿主走');
+  // 只动显示：存储、当前列表、浏览位置、列表内容一个字节都不许变。
+  assert.equal(JSON.stringify(ui.doc()), stored, '宿主换歌不是插件写存储：文档必须原样');
+  assert.equal(storageWrites(ui), writes, '一次 save / cover-put 都不许发');
+  assert.equal(ui.doc().accounts['900000001'].current, 0, '宿主换歌不是「我们在列表里换位置」');
+  assert.equal(ui.doc().accounts['900000001'].browsing, 1);
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[1].items.map(item => item.id), ['A', 'B', 'C'], '列表内容不动');
+  // 不乐观更新：宿主换歌不是一次播放尝试，既没有 play 也没有 pause，更不写播放记录。
+  assert.deepEqual(ui.plays, [], '宿主自己换歌不是插件的播放调用');
+  assert.deepEqual(ui.pauses, []);
+  // 记录槽本来就是 null（每列表一格）；宿主换歌之后它必须还是 null —— 只有我们自己点歌、
+  // 并且确认到真的出声之后才会写记录。
+  assert.equal(ui.doc().accounts['900000001'].records[1], null, '没有产生播放记录');
+});
+
+// 反向：`current` 没变就什么都不许画。paint() 整块重建（500 首 ≥1500 节点），
+// 而 queueTick 跟着宿主的 DOM 变化跑，一秒能来好几次 —— 每轮无条件重画会把面板拖死。
+// 这里直接数 `songs.replaceChildren` 的调用次数，等于数 paint() 被叫了几次。
+test('an observation that sees the same current song paints nothing, and one real change paints exactly once', async () => {
+  const ui = await followPanel();
+  const songs = ui.box.children[3];
+  const original = songs.replaceChildren;
+  let paints = 0;
+  songs.replaceChildren = (...kids) => { paints += 1; original(...kids); };
+  await ui.tick(); await ui.tick(); await ui.tick();
+  assert.equal(paints, 0, 'current 没变时一轮都不许重画');
+  ui.setCurrent({ hash: 'C', name: 'C' });
+  await ui.tick();
+  assert.equal(paints, 1, '真变了才画，而且只画一次');
+  await ui.tick();
+  assert.equal(paints, 1, '换过之后再观测到同一首，仍然不许重画');
+});
+
+// 宿主把当前曲清空（停止播放）时，「正在播放」标记必须跟着消失，不许留上一首的名字。
+test('the host clearing its current song clears the playing row', async () => {
+  const ui = await followPanel();
+  const stored = JSON.stringify(ui.doc());
+  ui.setCurrent(null);
+  await ui.tick();
+  assert.equal(named(ui.box, '（正在播放）').length, 0, '当前曲空了就一处高亮都不许留');
+  assert.equal(exact(ui.box, '正在播放', 'span').length, 0);
+  assert.equal(view(ui.box).currentSong, null);
+  assert.equal(JSON.stringify(ui.doc()), stored, '清空显示也不许写存储');
+  assert.deepEqual(ui.plays, []);
+  assert.deepEqual(ui.pauses, []);
+});
+
+// 切账号：上一个账号的歌名/高亮一个都不许留到新账号的面板上（代次与列表由会话层管，
+// 这里只钉住「当前曲」这一处显示，避免把别人的歌名当成自己的正在播放）。
+test('switching accounts drops the previous account song from the panel', async () => {
+  const ui = await followPanel();
+  assert.equal(named(ui.box, '（正在播放）').length, 1);
+  ui.host.accountId = '900000002';
+  await ui.tick();
+  assert.equal(named(ui.box, '（正在播放）').length, 0, '换了账号就不许再指着上一个账号的歌');
+  assert.equal(exact(ui.box, '正在播放', 'span').length, 0);
+  assert.equal(view(ui.box).currentSong, null);
+  assert.deepEqual(ui.plays, []);
+});
+
+// 约束 7：命令在飞期间（这里是保存被扣住的改名命令）落地的观测不许抢着改高亮，
+// 否则它会和命令自己那一次重画打架（#23 刚把新点的歌标上，旧观测又按命令开始前的快照改回去）。
+test('an observation that lands while a command is in flight does not fight that command', async () => {
+  const ui = await followPanel({ holdSave: true });
+  // 扣住的保存由测试结算：真的 worker 回的是「代次 + ok」，少了代次会被会话层当成过期写入，
+  // 所以这里照着 worker-bridge.txt:108 的形状给（否则测的就不是「命令在飞」，而是「命令被拒」）。
+  const drain = async () => {
+    let item;
+    while ((item = ui.release({ ok: true, generation: ui.doc().active.generation }))) await ui.flush();
+  };
+  await drain();
+  const input = all(ui.box).find(item => item.tagName === 'input');
+  input.value = '通勤';
+  await named(ui.box, '重命名当前浏览的列表', 'button')[0].click();
+  await ui.flush();
+  // 改名命令还卡在保存上：此时宿主自己换了歌，观测照常发出并落地。
+  ui.setCurrent({ hash: 'B', name: 'B' });
+  ui.poke(); await ui.flush();
+  assert.equal(named(songRows(ui.box)[0], '（正在播放）').length, 1, '命令在飞时高亮不许被观测改掉');
+  assert.equal(named(songRows(ui.box)[1], '（正在播放）').length, 0);
+  await drain();
+  // 扣住的只是存储应答（holdSave 不会把消息交给真 Worker，所以盘上不会变），
+  // 命令本身必须正常落地：结果行还是空的，没有变成「操作失败」。
+  assert.equal(ui.box.children[7].textContent, '', '被扣住的命令本身要正常落地，不许被观测搅成失败');
+  assert.equal(view(ui.box).effect, null);
+  await ui.tick();
+  assert.equal(named(songRows(ui.box)[1], '（正在播放）').length, 1, '命令结束后下一轮观测照常跟随宿主');
 });
 
 test('a save the worker refuses is shown on the panel', async () => {

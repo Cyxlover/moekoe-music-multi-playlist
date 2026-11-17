@@ -386,6 +386,12 @@
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
   // 这里不能用「忙就丢掉这次点击」——用户点了列表名却毫无反应，等于把操作吞了。
   let queue = Promise.resolve();
+  // #33（7x）：面板跟随宿主换歌（见下方 followHostSong）。两条判断都靠这里：
+  //  · commandDepth > 0 —— 有命令在飞，这一轮的重画由命令自己说了算，观测不许抢着改；
+  //  · commandEpoch —— 每开始一条命令就 +1。观测发起之后只要又开过一条命令，它手里那份快照
+  //    就是「命令之前的世界」，回来时一律不采信（否则旧观测会把命令刚标好的高亮改回去）。
+  let commandDepth = 0;
+  let commandEpoch = 0;
   // #17：拒绝也要说人话。会话层给的 reason 本来就是中文短句，这里只做兜底与归类，
   // 免得把整个结果对象当成用户文案（#16 现场：output 里糊着一段 JSON，hint 一个字都没有）。
   const STALE_ADOPT = '宿主队列已变化，已取消本次同步；请重新选择列表';
@@ -405,11 +411,24 @@
     const text = raw.replace(/[{}"]/g, '').trim();
     return text || '未知原因';
   };
+  // 面板状态的那份 JSON 只有一处写法（命令成功后写，跟随宿主换歌之后也写）：
+  // 抄两份迟早会分叉，而它就是数据集里读面板状态的那一份。
+  const publishView = () => {
+    box.dataset.view = JSON.stringify({
+      accountId: view.accountId, current: view.current, browsing: view.browsing,
+      lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent,
+      playing: view.playing, currentSong: view.currentSong
+    });
+  };
   const command = (next, options) => {
     // #24（7o）：选取器自己的两条命令（Esc/取消的 dismissQueue、确认同步的 adoptQueue）带
     // keepAdopt —— 它们在同一轮里刚写下的结论正是这一轮要显示的东西，
     // 在这里清掉就等于抹掉 #21 的「已取消同步」和成功后的「已同步到某列表」。
     const keepAdopt = Boolean(options && options.keepAdopt);
+    // #33（7x）：从这里起算「命令在飞」。计数在 run 落地时（成功或失败）放下 ——
+    // 观测在命令期间读到的是命令开始之前的快照，采信它就会和命令自己那一次重画打架。
+    commandDepth += 1;
+    commandEpoch += 1;
     const run = queue.then(async () => {
       // #25（7q）补：这一轮想要做的播放意图。要提到 try 外面，catch 里才知道
       // 「刚才那一下是不是一次播放尝试」—— 是的话状态行也得跟着说实话。
@@ -464,11 +483,7 @@
         // 只清这两位：view.effect / view.save 属于失败事实，一个字段都不许在这里动。
         if (!keepAdopt) { adoptProblem = ''; adoptNotice = ''; }
         paint();
-        box.dataset.view = JSON.stringify({
-          accountId: view.accountId, current: view.current, browsing: view.browsing,
-          lists: view.lists, effect: view.effect, save: view.save, hint: hint.textContent,
-          playing: view.playing, currentSong: view.currentSong
-        });
+        publishView();
         return view;
       } catch (error) {
         const failure = { ok: false, error: String(error && error.message || error) };
@@ -488,6 +503,9 @@
         return failure;
       }
     });
+    // 命令一落地（成功或失败）就把「在飞」放下：下一轮观测才允许改显示。
+    const settled = () => { commandDepth = Math.max(0, commandDepth - 1); };
+    run.then(settled, settled);
     queue = run.then(() => undefined, () => undefined);
     return run;
   };
@@ -715,6 +733,31 @@
   // 所以忙的时候只记一个待办，这一轮走完立刻补一次。
   let queueTickBusy = false;
   let queueTickPending = false;
+  // #33（7x）：宿主自己换歌（它的「下一首」快捷键、它自己的队列）不经过面板任何入口 ——
+  // queueTick 以前只问「队列是不是被整份换掉」，`view.currentSong` 于是永远停在打开/刷新/
+  // 自己点歌的那一刻，用户必须先点一次「刷新」才看得见高亮跟过去。
+  // 这里用**同一轮 queueOffer 已经拿回来的那份快照**（能力层本来就在里面回 current，
+  // 见 capability-main.js:469 → current(host) → unref(host.player.currentSong)），
+  // 不再多发一次能力调用，也**只动显示**：不写存储、不写播放记录、不动当前列表与浏览位置。
+  // 身份按 source + ':' + id 认（identityOf），不是 hash：同一首歌在宿主里可能有两个 hash
+  // （FileHash / HQFileHash，见 ticket-7k-real-client-round.md 的对表陷阱）。
+  const followHostSong = seen => {
+    if (!view || view.ok !== true) return false;
+    // 命令在飞：这一轮的重画由命令自己说了算，旧快照不许抢（会与 #23 刚标好的高亮打架）。
+    if (commandDepth > 0) return false;
+    // 换账号：上一个账号的歌名一首都不许留到新账号的面板上。
+    const next = seen.accountId === view.accountId && seen.currentSong ? seen.currentSong : null;
+    const before = identityOf(view.currentSong);
+    const after = identityOf(next);
+    // 没变就一个字节都不动：paint() 是整块重建（500 首 ≥1500 节点），
+    // 而这一轮跟着宿主的 DOM 变化跑，一秒能来好几次。
+    if (before === after) return false;
+    // 当前曲变空（宿主停止播放）时同样是「变了」：清掉标记，不留上一首的名字。
+    view = { ...view, currentSong: next ? describeItem(next) : null };
+    paint();
+    publishView();
+    return true;
+  };
   const queueTick = async () => {
     if (closed || !ui || !view || view.ok !== true) return;
     // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
@@ -722,9 +765,13 @@
     if (adoptOffer && !isVoided(adoptOffer.key)) return;
     if (queueTickBusy) { queueTickPending = true; return; }
     queueTickBusy = true;
+    // 观测发起时记下代次：应答回来时若已经开过新命令，它读到的就是「命令之前的世界」。
+    const epoch = commandEpoch;
     try {
       const seen = await ui.queueOffer();
       if (closed || seen.ok !== true) return;
+      // 只采信「发起之后一条命令都没开始过」的观测（命令在飞同样跳过）。
+      if (epoch === commandEpoch) followHostSong(seen);
       if (seen.offer) {
         // 新的一次整体替换：上一轮留下的「被拒说明 / 取消回执」都不该跟着弹出来（#24 验收 4）。
         // 作废的那一份（#21）不算新事件：它的应答迟到落地时，面板上那句「已取消同步」必须留着。
