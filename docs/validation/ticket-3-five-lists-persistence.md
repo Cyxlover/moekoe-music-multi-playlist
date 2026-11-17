@@ -66,7 +66,7 @@
 | `writable-append` | 通过 | ≈2.6–2.9 s |
 | `writable-lifecycle` | 通过 | ≈48 s（其中 45 s 是刻意空闲） |
 
-整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**82 pass / 0 fail / 0 skip**，耗时 ≈0.9 s（list-store 15 + adapter 19 + list-session 15 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
+#3 交付时整份 `node --test test/mv3-session.test.mjs`：**58 tests / 45 pass / 0 fail / 13 skip**，耗时 ≈150–154 s（两次独立运行分别为 154 010 ms 与 153 445.6 ms；#2 交付时是 54 / 41 / 13 / 141 s；本票新增 4 条 lists 场景）。纯 Node 侧 `npm test`：**82 pass / 0 fail / 0 skip**，耗时 ≈0.9 s（list-store 15 + adapter 19 + list-session 15 + isolated-session 3 + runtime-preflight 1 + writable-worker 15 + isolated-lists 10 + isolated-panel 4）。
 
 **判据是项数与 pass/fail 数，不是毫秒。** 毫秒只用来表达量级：同一份代码在不同机器、不同负载下会差 5–10%。
 
@@ -192,6 +192,22 @@ clicks ["列表 3 (0)","从上次歌曲播放","* 列表 1 (2)"] dropped 1
 
 所以超限是**明确拒绝 + 报错可见**，不是静默截断，也不是静默成功。上限的副作用要说清楚：一旦某个列表满了，后续添加会以「保存失败」的形式暴露，用户需要先删歌才能继续加——这是有意的取舍（挡住无限追加写爆存储），而不是遗漏。
 
+### 首次导入遇到大队列（#40 修正）
+
+上面那张表说的是**用户自己往列表里加歌**时的超限行为。首次导入是另一条路径，而且用户在这里没有做错任何事：他既没选列表也没选歌，只是启用插件，宿主队列有多大就多大。真机队列出现过 332 首、491 首，离 500 只有个位数余量。
+
+修正前：`importQueue` 不看数量，把宿主队列整体塞进列表 1，紧接着的保存被 `accountShape` 以「超过 `LIMITS.items`」拒绝——**列表 1 在内存里看着是满的，存储里却是空的**，重载即消失，而界面没有任何失败提示。**这是静默数据丢失**，比「明确拒绝」更坏。`test/list-session.test.mjs` 里那条红测试先钉住了这个形状（800 首队列 → `counts[0]` 为 0 而内存里 800 条）。
+
+修正后（方案 (a)：截断 + 说出来）：
+
+| 层 | 行为 | 测试 |
+| --- | --- | --- |
+| `list-store.mjs` 的 `importQueue` | 去重后计数，只取前 `LIMITS.items` 条入库；返回值多出 `truncated`（被留下多少首）与 `hint`（`宿主队列 800 首，已保留前 500 首`） | `a first import larger than the item limit is stored or explicitly truncated, never silently dropped` |
+| `adapter.mjs` → `isolated-lists.mjs` | 一次性导入说明经 `ready.firstImport` 透出（不是存储标记 `ready.imported`，那是 `{done,accountId}`） | 同上（断言 `ready.firstImport.truncated` 与 `hint` 含 800 与保留数） |
+| 面板 `isolated.js` | 提示优先用 `imported.hint`，没有才回退到「已把当前队列导入列表 1：N 首」 | `a first import the store had to truncate says how many songs stayed behind` |
+
+**为什么选截断而不是「把上限提到足够大」或「让首次导入豁免上限」**：上限是存储保护（五列表满载 2500 条/账号、按单条最坏约 900 B 估约 2 MB/账号），跟着真实队列数字上调只是把问题推后一点；而让首次导入豁免上限，等于把「无限追加写爆存储」这条风险原样搬进最不受控的那条路径（宿主队列多大由用户历史决定，插件无权假设）。截断 + 明确告知保住了三条性质：不静默丢数据、不返回成功却什么都没落地、存储不会被一次性写爆。**代价要说清楚**：超过 500 首的队列，尾部那几首不会被导入，用户必须自己从宿主队列再加回来——这是取舍，不是遗漏。
+
 ## 生成物与源码同步（本仓库的一条不变量）
 
 `prototypes/version-adapter/mv3-writable/` 下有三个文件是**生成物**，不允许手改：
@@ -216,17 +232,29 @@ git hash-object worker.js lists-bundle.js capability-main.js
 git status --short
 ```
 
-本轮实测（重建后连跑两次 build，三个文件两次哈希完全一致、`git status` 对这三个文件无输出）：
+本轮实测（#3 交付轮重建后连跑两次 build，三个文件两次哈希完全一致、`git status` 对这三个文件无输出）：
 
-| 生成物 | git blob（LF 归一） | 工作树字节 | SHA-256（工作树字节） |
+| 生成物 | git blob（跨检出稳定） | 工作树字节 / LF 归一字节 | SHA-256（工作树字节）/ SHA-256（LF 归一） |
 | --- | --- | --- | --- |
-| `worker.js` | `411124695ff9a8569bb561055c40abba4b773226`（16 344 B，本身即 LF，无 CRLF） | 16 344 B | `699C270B0638A5217E9636CC8A7352EC778A73FEE469F1E2EB580B798BE00DFE` |
-| `lists-bundle.js` | `82627f636bf730721f217e6fd542da05321e862d`（32 942 B，LF） | 33 231 B（CRLF） | `07C84EACCCF34A320C22B2C178B12BEE2CC332EF4CFD0C03B9D1587839C83A3C`（CRLF 字节）；LF 归一后是 `9D7855947F2415D9690C87C59AF1BD6A0E38DDAC27D48232C601ADB5C99793B9` |
+| `worker.js` | `411124695ff9a8569bb561055c40abba4b773226` | 16 344 B / 16 344 B（本身即 LF） | `699C270B0638A5217E9636CC8A7352EC778A73FEE469F1E2EB580B798BE00DFE` / 同左 |
+| `lists-bundle.js` | `82627f636bf730721f217e6fd542da05321e862d` | 33 231 B（CRLF）/ 32 942 B | `07C84EACCCF34A320C22B2C178B12BEE2CC332EF4CFD0C03B9D1587839C83A3C` / `9D7855947F2415D9690C87C59AF1BD6A0E38DDAC27D48232C601ADB5C99793B9` |
 | `capability-main.js` | 与集成分支相同（本票未改动） | — | `C6B43FC47AD9FDFC33067EC24C175A74487348FD053218663D4E296CC2A95449` |
 
 **为什么必须分开写「git blob」与「工作树字节」**：仓库是 `core.autocrlf=true`，同一个文件在仓库里存 LF、在工作树里可能是 CRLF，两者字节数与 SHA-256 都不一样（`lists-bundle.js` 就差 289 B，正是它的行数）。判断「生成物是否等于源码」要用 git blob（跨检出稳定），判断「磁盘上这坨字节是什么」才用工作树字节。同一个数字换个语境就变成错的——#2 那轮已经踩过一次，这里显式分开。
 
-**本轮修掉的一处真实失配**：`aa207c8` 给 `list-store.mjs` 加了 6 行注释（`LIMITS.items` 的依据），但没有重跑 build，于是提交的 `worker.js`（16 024 B / `5387A4B6…`）和 `lists-bundle.js`（32 596 B / `1171B496…`）落后于源码。差异经 `git diff` 逐行核对**恰好是那 6 行注释**（两个文件各 +6 行、0 删除），属于**零行为差异**。重建前后各跑一次 `npm run test:all`，两次都是 **141 tests / 128 pass / 0 fail / 13 skip**（重建前 156 321.3 ms，重建后 155 515.6 ms，合并集成分支后再跑 164 208.1 ms）——项数与 pass/fail 一致，重建没有改变任何测试结果，这才是「零行为差异」的实证，而不是只看 diff 就宣布它无害。三次耗时差 8 s 说明毫秒只能当量级看。
+**#3 交付轮修掉的一处真实失配**：`aa207c8` 给 `list-store.mjs` 加了 6 行注释（`LIMITS.items` 的依据），但没有重跑 build，于是提交的 `worker.js`（16 024 B / `5387A4B6…`）和 `lists-bundle.js`（32 596 B / `1171B496…`）落后于源码。差异经 `git diff` 逐行核对**恰好是那 6 行注释**（两个文件各 +6 行、0 删除），属于**零行为差异**。重建前后各跑一次 `npm run test:all`，两次都是 **141 tests / 128 pass / 0 fail / 13 skip**（重建前 156 321.3 ms，重建后 155 515.6 ms，合并集成分支后再跑 164 208.1 ms）——项数与 pass/fail 一致，重建没有改变任何测试结果，这才是「零行为差异」的实证，而不是只看 diff 就宣布它无害。三次耗时差 8 s 说明毫秒只能当量级看。
+
+### #40 重建后的生成物（本次实际交付的字节）
+
+`importQueue` 的截断逻辑写进源码后必须重拼生成物，否则测试跑的还是旧产物。重建后实测（`node build-worker.mjs; node build-isolated.mjs`，`capability-main.js` 未变）：
+
+| 生成物 | git blob | 工作树字节 / LF 归一 | SHA-256（工作树）/ SHA-256（LF 归一） |
+| --- | --- | --- | --- |
+| `worker.js` | `64d1aa4c930d70d8f3c8febaef058f411ad615d8` | 38 397 B（CRLF）/ 37 713 B | `52DC5868A1043EF548B510C800D5D9E509E6935B45B621D9ADD4C94603FA05A9` / `9C3D3D827267269FDEBF7D7AF0FB59FD9E97FE173ACE0DAE72D0396D842B61B5` |
+| `lists-bundle.js` | `833ea8792a250d27313e3b23b54e12be698365b1` | 90 625 B（CRLF）/ 88 981 B | `CCD2D0D2A20B4DA384F7C81B237E997772DA4915A89098D0603A5E64956A5631` / `4AFE0FD36FD9884C305CFF9ADA397C4E938BEAA03C4B9F57BE4B197226B8483D` |
+| `capability-main.js` | `d339891b506ed07deb48c6d617df230b7d657908`（未变） | 42 139 B（CRLF）/ 41 496 B | `85839BDE856A220E87E5359B8333AF77436C106A3CA55EB74C751E5DF30165BC` / `9F08477C4C0A713A987FD674696956D6BCDD1F5336CA2662871BC392638FBADB` |
+
+字节数与 #3 交付轮差别很大，原因不是 #40 涨了一大截，而是中间已合并的若干票（#4 菜单、#5 本地/云盘、#7* 面板与封面等）都改过同一份源码；#40 只多出 `importQueue` 的截断几行与两个返回值字段。**判据仍然是「重新生成两次，git blob 不变、`git status` 对这三个文件无输出」**，而不是对照上一轮的数字。
 
 ## 复现
 
@@ -235,8 +263,8 @@ Set-Location '.\prototypes\version-adapter'
 $env:MOEKOE_TEST_ELECTRON = '<复制运行时目录>\MoeKoe Music.exe'
 # 改了 test/mv3-electron.cjs 之后必须逐字节复制到副本入口
 Copy-Item -LiteralPath 'test\mv3-electron.cjs' -Destination '<复制运行时目录>\resources\app\index.cjs' -Force
-npm test                                              # 纯 Node 子集，82 项，约 0.9 s
-npm run test:all                                      # 全份，141 项（128 pass / 13 skip），约 155–165 s
+npm test                                              # 纯 Node 子集，305 项，约 1.6 s
+npm run test:all                                      # 全份，368 项（355 pass / 13 skip），约 190–205 s
 node --test --test-name-pattern='the first enable files the host queue' test/mv3-session.test.mjs
 node --test --test-name-pattern='browsing a list never starts|each account keeps its own|a signed-out enable|writable write needs' test/mv3-session.test.mjs
 ```
