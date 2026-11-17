@@ -26,20 +26,20 @@
 
 ### 2.3 播放入队
 
-- **宿主自己怎么做**：`addSongToQueue(a,o,s,c,…)`（`@413950`/`@416365`，第 3 参 img、第 4 参 author）；`addCloudMusicToQueue(i,a,o,s,c,…)`（`@418636`）；`addLocalMusicToQueue` 同族。
-- **我们现在怎么做**：`adapter.mjs:46` 先校验这三个方法存在，再直接调用；产品代码里 `setQueue`/`.queue =`/`queue.push`/`splice` 均 0 命中。
+- **宿主自己怎么做**：三个入队方法签名与位置参数一致（hash, name, img, author, …）：`addSongToQueue:async(a,o,s,c,l=!0,u='',d=[])`（`@413631`，第 3 参 img、第 4 参 author）、`addCloudMusicToQueue:async(i,a,o,s,c,l=!0)`（`@417739`）、`addLocalMusicToQueue:async(i,a=!0)`（`@523212`）；对外包装 `t({playing:le,pause:…,addSongToQueue:async(e,t,n,r)=>{…},…})` 在 `@553480`（`expose` 起点 `@553449`），内部同样 `ft(e,t,n,r)` 直传。
+- **我们现在怎么做**：`adapter.mjs:46` 先校验这三个方法存在，再直接调用，不自建队列写入。真正碰宿主队列的写操作 0 处：`setQueue`/`.queue =`/`queue.push` 三者在产品代码里 0 命中；`splice` 有命中但全部作用于我们自己的数组——`cleanup.splice(0)`（`adapter.mjs:67`、生成物 `capability-main.js:67`、`mv3-diagnostic/main.js:67`）与列表重排 `items.splice(from,1)`/`items.splice(to,0,moved)`/`items.splice(at,1)`（`list-store.mjs:356-357`、`list-store.mjs:365`；生成物 `worker.js:359-360`、`worker.js:368`、`lists-bundle.js:359-360`、`lists-bundle.js:368`），没有一处写宿主队列。
 - **判定**：**已是宿主路径**。
 
 ### 2.4 播放确认（进度）
 
-- **宿主自己怎么做**：`PlayerControl.expose` 只有 11 个键，无 `currentTime`/`progress`/`audio`；进度写在 `localStorage['player_progress']`，由 `ne(()=>{…}, 200)` 节流（`@530650` 附近）。
-- **我们现在怎么做**：`isolated.js` 读 `localStorage['player_progress']`，配合 200 ms 采样、600 ms 跨度、5600 ms 预算。
+- **宿主自己怎么做**：`PlayerControl.expose` 只有 11 个键，无 `currentTime`/`progress`/`audio`（起点 `@553449`）；进度只写进 `localStorage['player_progress']`：`localStorage.setItem('player_progress',F.currentTime)`（`@532447`），整句外层是 `updateCurrentTime:ne(()=>{…},200)`（`@531121`），即 200 ms 节流；换歌写 `'0'`（`xt`，`@534559`）；启动恢复读同一个键（`@551019`）。
+- **我们现在怎么做**：读这个键的是 MAIN 世界适配层，不是面板——`capability-main.js:284` 的 `const raw = window.localStorage.getItem('player_progress');`（`:278` 有注释说明来源），`position()` 在 `capability-main.js:282-289`。面板 `isolated.js` 里 `localStorage`/`player_progress` **0 命中**；它只用采样节奏常量 `PLAY_CONFIRM_INTERVAL_MS=200`/`SPAN=600`/`BUDGET=5600`（`isolated.js:187-189`）轮询已归一化的 `position`（`confirmStarted`，`isolated.js:208-232`）。
 - **判定**：**保留自建**（宿主没有可观测的进度接口；见 #18 记录）。
 
 ### 2.5 多列表
 
-- **宿主自己怎么做**：没有「多列表」概念。`defineStore` 全库仅 3 次：`MoeData`（`@176892`）、`MusicQueue`（`@367436`）、`listen-time`（`@367754`）。
-- **我们现在怎么做**：`list-store.mjs` 纯规则 + `chrome.storage.local`。
+- **宿主自己怎么做**：没有「多列表」概念。字面 `defineStore` 整包 **0 命中**（被改名），三个 store 都由本地别名 `sl(` 创建：`function sl(e,t,n)` 定义在 `@89764`，调用点 `@176892`（`MoeData`）、`@367436`（`MusicQueue`：`hS=sl('MusicQueue',{state:()=>({queue:[]}),…,persist:{enabled:!0,strategies:[{key:'MusicQueue',storage:localStorage,paths:['queue']}]}})`，单表单库）、`@367754`（`listen-time`）。
+- **我们现在怎么做**：`list-store.mjs` 是纯规则层，不碰存储（`list-store.mjs:2` 注释原话：不接触宿主、不接触 DOM、不接触 chrome；文件内 `chrome` 0 命中）；持久化在 Worker：`worker.js:407` 的 `const read = async () => (await chrome.storage.local.get(KEY))[KEY] ?? null;` 与 `worker.js:408` 的 `const write = state => chrome.storage.local.set({ [KEY]: state });`；列表面板个数由 `list-store.mjs:6` 的 `LIST_COUNT=5` 决定。
 - **判定**：**保留自建**。
 
 ### 2.6 队列条目来源分类
@@ -62,7 +62,7 @@
 
 ### 2.9 播放失败判定
 
-- **宿主自己怎么做**：判定发生在 `SongQueue` 内部，逐档音质循环里三种「这一档不行」——`if(t.status!==1){_=t;continue}`（`@414860`）、`if(t.extName=='mp4')` 转下一档音质（`@414890`）、`if(!t.url||!t.url[0]){_=t;continue}`（`@414970`）——循环走完仍无可用结果就是整首失败：`if(!_||_.status!==1)return console.error('[SongQueue] 获取音乐URL失败:',_)`（`@415297`，判据 `_.status!==1` 的起点在 `@415250`），随后 `_.status==3` 写「暂无版权」（`@415370`），队列为空返回 `{error:!0}`、非空返回 `{error:!0,shouldPlayNext:!0}`（`@415519`）由宿主自己 3 秒后切下一首。风控/登录失效是抛异常不是返回：`e.response?.data?.error?.includes('验证')||e.response?.data?.status==2` 时 `throw`（`@414633`、`@415056`、`@416590` 三处）。`PlayerControl` 侧只转述：`console.log('[PlayerControl] 歌曲无法播放')`（`@543080`/`@553672`/`@555040`/`@555658`）。换句话说，宿主**只用返回值里的 `error`/`shouldPlayNext` 表达失败**，不提供「这次到底有没有出声」的信号。
+- **宿主自己怎么做**：判定发生在 `SongQueue` 内部，逐档音质循环里三种「这一档不行」——`if(t.status!==1){_=t;continue}`（`@414860`）、`if(t.extName=='mp4')` 转下一档音质（`@414890`）、`if(!t.url||!t.url[0]){_=t;continue}`（`@414970`）——循环走完仍无可用结果就是整首失败：`if(!_||_.status!==1)return console.error('[SongQueue] 获取音乐URL失败:',_)`（`@415297`，判据 `_.status!==1` 的起点在 `@415250`），随后 `_.status==3` 写「暂无版权」（`@415370`），队列为空返回 `{error:!0}`、非空返回 `{error:!0,shouldPlayNext:!0}`（`@415519`）由宿主自己 3 秒后切下一首。风控/登录失效有两种表达，都在这条链上：`@414633` 与 `@415056` 两处是 `throw`；整条 catch 的收尾 `@416590` 不是 throw，而是弹窗后返回错误对象——`r.response?.data?.error?.includes('验证')?(window.$modal.alert('账户风控,请稍候重试!'),{error:!0}):r.response?.data?.status==2?(window.$modal.alert(…登录失效请重新登录…),{error:!0}):t.queue.length===0?{error:!0}:(…,{error:!0,shouldPlayNext:!0})`。`PlayerControl` 侧只转述：`console.log('[PlayerControl] 歌曲无法播放')`（`@543080`/`@553672`/`@555040`/`@555658`）。换句话说，宿主**只用返回值里的 `error`/`shouldPlayNext` 表达失败**，不提供「这次到底有没有出声」的信号。
 - **我们现在怎么做**：两层都不复制宿主的音质/风控判断。①读宿主的返回值：`capability-main.js:347` `if (outcome && outcome.error === true) return { ok: false, kind: 'host-failed', … }`；②只认可观察的落点：`capability-main.js:349-350`（`landed.source !== 'local' || landed.hash !== chosen.hash` → `not-started`）、`:360-361`（云盘同款）；③云盘额外拿账号代次对账 `capability-main.js:359` + `adapter.mjs:103-105` 的 `isSameAccount`（`adapter.mjs:101-102` 记着「宿主没有为云盘分支做 stale 守卫」）；④面板侧再用出声证据确认 `isolated.js:208-232` 的 `confirmStarted`（`playing===true` 且播放位置严格递增、跨度 ≥600 ms），文案表 `isolated.js:191-196`；本地另有 `adapter.mjs:93-99` 的 `localPlayGuard` 先拦「解析不出文件」那条会毁掉当前播放的宿主路径。
 - **判定**：**保留自建**。宿主 `PlayerControl.expose` 只有 11 个键、其中没有任何失败或进度信号，成功与失败只能从返回值 + 落点 + 进度间接观察；我们写的不是「另一套音质/风控规则」，而是宿主缺的那一层观察证据，删掉就等于回到「调用返回了就当放出来了」。
 
@@ -82,8 +82,8 @@
 
 四条各自一句话说清宿主为什么替不了：
 
-- **§2.4 播放进度**：宿主把位置只写进 `localStorage['player_progress']`（`@532447`，`ne(()=>{…},200)` 节流；换歌由 `xt` 写 `'0'`，`@534559`），`PlayerControl.expose` 的 11 个键里没有 `currentTime`/`progress`/`audio`（`@553449`）——**不可观测**，我们只能读它自己写的那个键，读不到就回 `null`，绝不拿 0 冒充「在放」。
-- **§2.5 多列表**：宿主只有单一 `MusicQueue`（`defineStore` 全库仅 3 个，其中队列在 `@367436`，持久化键 `MusicQueue`），没有「多列表」概念可借——宿主没有等价机制。
+- **§2.4 播放进度**：宿主把位置只写进 `localStorage['player_progress']`（`@532447`，外层 `updateCurrentTime:ne(()=>{…},200)` 节流，`@531121`；换歌由 `xt` 写 `'0'`，`@534559`），`PlayerControl.expose` 的 11 个键里没有 `currentTime`/`progress`/`audio`（`@553449`）——**不可观测**，我们只能读它自己写的那个键，读不到就回 `null`，绝不拿 0 冒充「在放」。
+- **§2.5 多列表**：宿主只有单一 `MusicQueue`（三个 store 均由别名 `sl(` 创建，队列那个在 `@367436`，持久化键 `MusicQueue`、`paths:['queue']`），没有「多列表」概念可借——宿主没有等价机制。
 - **§2.7 hash 优先级**：宿主的 `HQFileHash||SQFileHash||FileHash`（`@790150`）只在「从原始列表对象入队」时才用；我们经手的 hash 全部来自宿主已选好的队列条目 `hash` 或右键载荷里的 `FileHash`，而宿主自己的菜单动作也只用 `FileHash`（`@581416`/`@581570`/`@581986`）——**已经等价**，自建即搬运，不是另立规则。
 - **§2.9 播放失败判定**：宿主只用返回值 `{error:!0}` / `{error:!0,shouldPlayNext:!0}`（`@415519`）表达失败，且会自己 3 秒后切下一首；它没有「这次到底有没有出声」的信号。我们补的是**观察证据**（`capability-main.js:349-350` 落点、`:359` 账号代次、`isolated.js:208-232` 播放位置递增），不复制它的音质/风控判断——删除这层等于把「调用返回了」当成「放出来了」。
 
@@ -92,7 +92,7 @@
 ## 5. 没能确认的
 
 1. **偏移口径没有统一（重要）**。我全程用 `[System.IO.File]::ReadAllText()` 的**字符偏移**：宿主 bundle 853914 字节 / 809120 字符 / 61 行，无 CRLF。§2.1–2.5 骨架里的偏移与我实测相差数十字符且**差值不固定**（例：`privilegeSong` 骨架 `@417650`、我实测 `@417684`，差 34；`Nb` 定义骨架 `@335618`、我实测 `@335595`，差 23）。方向一致但幅度不一，疑似「去掉换行后计数」的差异。本票**没有**重算骨架那 5 行，只保证 §2.6–2.9 是我自己用同一口径实测的；跨节比较偏移时请以本节说明为准。
-2. **`ne(()=>{…},200)` 是否节流没有读到定义体**。只能确认它在 `updateCurrentTime` 回调之外、第二参是 200（`@530650` 一带），回调体内 `localStorage.setItem('player_progress',F.currentTime)`（`@532447`）。「200 ms 节流写」是据此与实测能读到值推出来的，**不是**从 `ne` 源码确认的。
+2. **`ne` 的实现体没有读到**。已确认的是形态：`@531121` 写作 `updateCurrentTime:ne(()=>{…},200)`，回调体末尾是 `localStorage.setItem('player_progress',F.currentTime)`（`@532447`）；`ne` 自身的定义没有找到（打包工具注入的工具函数名）。所以「200 ms 节流写」是由 `ne(回调, 200)` 的形态加上实测能读到值推出的，**不是**从 `ne` 源码确认的。
 3. **`/privilege/lite` 的调用点数**：§2.1 骨架写「唯一调用点 `@547402`」，我实测到的是 `@414447`（`addSongToQueue` 内）、`@417684`（`privilegeSong` 定义）、`@593657`（每日推荐组件）三处；`@547402` 这一处我没有独立确认上下文，所以「唯一调用点」这个说法本票**未核实**。
 4. **`OriSongName` 的拼接顺序**：从 `addToNext(e.FileHash,t[1],e.cover,t[0],e.timeLength)`（`@581986`）与 `addToNext:(e,a,o,s,c)` 的形参序 hash/name/img/author/timeLength（`@525464`）推出 `t[0]`→歌手、`t[1]`→歌名，但各页生成 `OriSongName` 的 map 没有逐处核对。这条没有写进审计表（§2.2 仍按「条目 `author`」记录），故列在此。
 5. **宿主来源分类没有穷举**：§2.6 的结论基于 `QueueList` 判定函数（`@385797`）、5 处 `startsWith('local_')`、三处入队构造与 `isCloud:!0`/`isLocal:!0` 的写点。bundle 里 `isCloud`/`isLocal` 还有别的读点未逐个看过，所以「只靠这两个标记 + 前缀」是**就所见代码而言**。
