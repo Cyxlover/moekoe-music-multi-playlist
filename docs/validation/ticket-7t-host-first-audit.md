@@ -14,7 +14,7 @@
 
 ### 2.1 封面
 
-- **宿主自己怎么做**：`privilegeSong` 定义在 bundle `@417650`（`async e => await Hx('/privilege/lite', {hash: e})`）；唯一调用点在 `@547402` 的「URL 参数启动播放」分支，取 `t.albumname`、`Nb(t.info.image, 480)`、`t.singername`。封面模板由 `Nb = (e, t) => e ? e.replace('{size}', t) : './assets/images/ico.png'`（`@335618`）统一换尺寸。
+- **宿主自己怎么做**：`privilegeSong` 的标识符起点在 `@417650`，其内部请求串在 `@417683`：`privilegeSong:async e=>await Hx('/privilege/lite',{hash:e})`。整包搜 `privilegeSong(` 只命中一处调用方 `@547317`——「URL 参数启动播放」分支 `ut.privilegeSong(t.hash).then(e=>{if(e.status==1){let t=e.data[0];ft(t.hash,t.albumname,Nb(t.info.image,480),t.singername)}})`，其中 `Nb(t.info.image,480)` 实参在 `@547402`。封面模板 `Nb=(e,t)=>e?e.replace('{size}',t):'./assets/images/ico.png'`（`@335595`）。
 - **我们现在怎么做**：`capability-main.js:254-263` 的 `coverOf` 认条目 `img` 优先、`cover` 次之；`metadata(host, hash)` 只从宿主队列条目与同 hash 的 `currentSong` 取。
 - **判定**：**改用宿主**。已由 #27 实施（`/privilege/lite` → `info.image` → `.replace('{size}',480)`），不新增接口、不改 schema。
 
@@ -91,9 +91,9 @@
 
 ## 5. 没能确认的
 
-1. **偏移口径没有统一（重要）**。我全程用 `[System.IO.File]::ReadAllText()` 的**字符偏移**：宿主 bundle 853914 字节 / 809120 字符 / 61 行，无 CRLF。§2.1–2.5 骨架里的偏移与我实测相差数十字符且**差值不固定**（例：`privilegeSong` 骨架 `@417650`、我实测 `@417684`，差 34；`Nb` 定义骨架 `@335618`、我实测 `@335595`，差 23）。方向一致但幅度不一，疑似「去掉换行后计数」的差异。本票**没有**重算骨架那 5 行，只保证 §2.6–2.9 是我自己用同一口径实测的；跨节比较偏移时请以本节说明为准。
+1. **偏移口径（已澄清）**。所有偏移都是 `[System.IO.File]::ReadAllText()` 的**字符偏移**（宿主 bundle 853914 字节 / 809120 字符 / 61 行，无 CRLF）。早期骨架里 §2.1–2.5 的数字与我实测相差 ±1 到数十字符，原因已查明不是口径不同，而是**指针落在同一处代码的不同 needle 上**：`privilegeSong` 标识符起于 `@417650`、其请求串 `/privilege/lite` 起于 `@417683`（同一行定义，相差 33）；`Nb=` 起于 `@335595`，而 `@335618` 落在同一条箭头函数的 `{size}` 处；调用链 `@547317`（`ut.privilegeSong(t.hash)`）与 `@547402`（同语句内 `Nb(t.info.image,480)` 的实参）也是同一句的两端。复现方法：`IndexOf` 命中后再核对上下文 40 字符。
 2. **`ne` 的实现体没有读到**。已确认的是形态：`@531121` 写作 `updateCurrentTime:ne(()=>{…},200)`，回调体末尾是 `localStorage.setItem('player_progress',F.currentTime)`（`@532447`）；`ne` 自身的定义没有找到（打包工具注入的工具函数名）。所以「200 ms 节流写」是由 `ne(回调, 200)` 的形态加上实测能读到值推出的，**不是**从 `ne` 源码确认的。
-3. **`/privilege/lite` 的调用点数**：§2.1 骨架写「唯一调用点 `@547402`」，我实测到的是 `@414447`（`addSongToQueue` 内）、`@417684`（`privilegeSong` 定义）、`@593657`（每日推荐组件）三处；`@547402` 这一处我没有独立确认上下文，所以「唯一调用点」这个说法本票**未核实**。
+3. **`/privilege/lite` 的调用点数（已核实，见 §2.1，这里写清两种读法）**：请求串 `/privilege/lite` 在 bundle 里共 **3 处**——`@414446`（`SongQueue.addSongToQueue` 内 `let e=await Hx('/privilege/lite',{hash:a})`）、`@417683`（`privilegeSong` 定义体）、`@593656`（每日推荐组件 `p=async e=>await Hx('/privilege/lite',{hash:e})`）；而封装函数 `privilegeSong(` 的调用方整包只有 **1 处**，在 `@547317`。因此「唯一调用点」对「谁调 `privilegeSong`」成立，对「谁打 `/privilege/lite`」不成立（是 3 处）。
 4. **`OriSongName` 的拼接顺序**：从 `addToNext(e.FileHash,t[1],e.cover,t[0],e.timeLength)`（`@581986`）与 `addToNext:(e,a,o,s,c)` 的形参序 hash/name/img/author/timeLength（`@525464`）推出 `t[0]`→歌手、`t[1]`→歌名，但各页生成 `OriSongName` 的 map 没有逐处核对。这条没有写进审计表（§2.2 仍按「条目 `author`」记录），故列在此。
 5. **宿主来源分类没有穷举**：§2.6 的结论基于 `QueueList` 判定函数（`@385797`）、5 处 `startsWith('local_')`、三处入队构造与 `isCloud:!0`/`isLocal:!0` 的写点。bundle 里 `isCloud`/`isLocal` 还有别的读点未逐个看过，所以「只靠这两个标记 + 前缀」是**就所见代码而言**。
 6. **`isLocal` 丢失这种形态是否真的会发生**：本票纯静态读码，没有在真实客户端制造或观察到该状态；§2.6 判「改用宿主」的依据是宿主自己在该判定上写了前缀兜底（说明作者认为标记不可靠），而不是我们观测到了丢失。子票验收用例是构造出来的。
