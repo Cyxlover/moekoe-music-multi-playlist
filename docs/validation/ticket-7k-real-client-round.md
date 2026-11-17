@@ -4,7 +4,7 @@
 
 本轮只验证 #17（7h）与 #18（7i）的修复，不代表全规格验收通过。
 
-状态：**完成**（A 基线 ✅ / B 安装 ✅ / C #17-A Esc ✅（正常路径；同路径上的时序缺陷见 C.6，已开 #21，修复中）/ D #17-B 拒绝文案 ✅ / E #17-C 文档一致 ✅ / F #18 半断网 ✅ / G #18 联网 ✅ / H 还原 ✅ / I 宿主封面基准（事实已定，封面修复未验证：数据限制）/ J `/images` 通道实测 ❌ 拿不到）。逐节结论见文末「本轮判定汇总」。
+状态：**完成**（A 基线 ✅ / B 安装 ✅ / C #17-A Esc ✅（正常路径；同路径上的时序缺陷见 C.6，已开 #21，修复中）/ D #17-B 拒绝文案 ✅ / E #17-C 文档一致 ✅ / F #18 半断网 ✅ / G #18 联网 ✅ / H 还原 ✅ / I 宿主封面基准（事实已定，封面修复未验证：数据限制）/ J `/images` 通道实测 ❌ 拿不到 / K `/audio` 与 `/search` 取样：`/audio` 无封面字段、`/search` 仅「歌名+歌手」入参可命中）。逐节结论见文末「本轮判定汇总」。
 
 ## A. 环境与基线
 
@@ -911,6 +911,86 @@ const paramsMap = { album_image_type: '-3', appid, clientver, author_image_type:
 
 **结论一句话**：`/images` 通道在本机实测**拿不到封面**，且对「取不到」没有任何可判别的信号，因此不能作为降级依据；要补封面只能走 `/search` 的 `Image` 字段，而那是**新增联网依赖**的产品决策，本轮只记录事实、不改代码。
 
+## K. `/audio` 与 `/search` 两条通道取样（只读网络请求）
+
+J 节证明 `/images` 拿不到封面。本节把另外两条候选通道各取样一次，**只记事实**（调用原文、返回摘要、耗时、能否用作「按 hash 取封面」的来源），不给方案建议。基线口径同 I.1 的说明（客户端已是 7p 新包，存储基线 `ABA7F9C0…` / 64138 B）。
+
+两节的调用都在真实客户端的页面 MAIN 世界（自建 CDP 脚本 `C:\Users\USER\.codex\scratch\moekoe-7p-tools\k-audio2.mjs` / `k-search.mjs` / `k-search2.mjs` / `k-search3.mjs` / `k-search4.mjs`，经 `http://127.0.0.1:9333` 连真实客户端，`Runtime.evaluate` + `awaitPromise: true`，调用 `window.kugouapi.request(url, {})`）；除这些只读网络请求外不读写任何客户端状态。全部取样结束后复取一次插件存储规范哈希，仍是 `ABA7F9C0405DD0DF9DD693D6445982E4864B69C510950E89FAADD0C4E1FA5474` / 64138 B（与基线相同）。
+
+### K.1 `/audio`：能按 hash 取到音频族元数据，但**没有任何封面字段**
+
+【源码】`kugoumusicapi/module/audio.js`；asar 内文档段写明「获取音乐相关信息」，「必选参数 `hash`：歌曲 hash，可以传多个，每个以逗号分开」。宿主自己的代码里**不调用**这个接口（在 asar 里搜 `/audio?hash` 只命中文档段，无调用点）。
+
+| # | 调用原文 | 耗时 | `status` | `body.status` | `error_code` | `data` 长度 | `data[0]` 顶层键数 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `request('/audio?hash=FC2FBAE20F74C10E3326E2F5DC823678', {})`（`FileHash`，队列里那条） | **130 ms** | `200` | `1` | `0` | 1 | **37** |
+| 2 | `request('/audio?hash=53F8DEBD7DFE97259DDCA71504689EAE', {})`（`HQFileHash`，宿主自己点播时新建的那条） | **51 ms** | `200` | `1` | `0` | 1 | **37** |
+
+`data[0]` 的 37 个键（两次完全相同）：
+
+```
+is_recommend, remark, timelength, audio_type, timelength_ape, bitrate_super, audio_group_id,
+filesize_high, filesize, audio_name, filesize_flac, is_publish, filesize_128, hash_flac,
+bitrate_high, audio_id, filesize_ape, hash, bitrate, filesize_320, hash_320, timelength_128,
+hash_ape, timelength_super, timelength_flac, bitrate_flac, filesize_super, hash_super,
+audio_group, timelength_320, extname_super, heat, language, hash_128, hash_high,
+timelength_high, bitrate_ape
+```
+
+按名字筛「像封面/歌手的键」（正则 `img|cover|image|album|pic|photo|singer|author`）命中 **0 个**：既没有 `img`/`cover`/`sizable_cover`/`album_image`，也**没有独立歌手字段**——歌手只出现在 `audio_name:"刘嘉亮 - 你到底爱谁"` 这一个人名字符串里（`"` + 歌手 + `" - "` + 歌名）。
+
+两个不同的 hash 返回**同一条记录**，即该接口按**音频族归并**：
+
+| 字段 | 值 |
+| --- | --- |
+| `hash` / `hash_128` | `FC2FBAE20F74C10E3326E2F5DC823678` |
+| `hash_320` | `53F8DEBD7DFE97259DDCA71504689EAE` |
+| `hash_high` | `FDC821EA0AF0E69AD24DCF0AAF434B20` |
+| `hash_flac` | `89E0532140116B3A38CB85E016F28642` |
+| `audio_id` | `182062` |
+| `timelength` | `256888`（毫秒） |
+| `audio_name` | `刘嘉亮 - 你到底爱谁` |
+
+### K.2 `/search`：封面 URL 在 `Image` 字段，但入参必须是「歌名 + 歌手」
+
+【源码】宿主搜索页的请求形态（asar 偏移 42816193）：`Hx('/search?keywords=' + encodeURIComponent(关键词) + '&page=' + page + '&pagesize=' + pagesize + '&type=' + type)`，`type` 默认单曲。asar 内文档段列的参数是 `keywords`（必选）、`page`、`pagesize`、`type`（`song`/`special`/`lyric`/`album`/`author`/`mv`）——**没有以 hash 为入参的搜索参数**。
+
+| # | 查询 | 耗时 | `error_code` | 返回条数（`total`） | 命中目标 hash 的行索引 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `keywords=你到底爱谁 刘嘉亮`（歌名 + 真实歌手） | **177 ms** | `0` | 10（`total 347`） | **`[0]`**（第 1 条就命中） |
+| 2 | `keywords=你到底爱谁 陈奕迅`（**歌手写错**：这首的实际歌手是刘嘉亮） | **351 ms** | `0` | 10 | **`[]`** |
+| 3 | `keywords=FC2FBAE20F74C10E3326E2F5DC823678`（把 hash 当关键词） | **235 ms** | `0` | **0** | **`[]`** |
+| 4 | 复核第 1 条（取 `Image`/`AlbumImage` 与图片可加载性） | 545 ms | `0` | 10 | `[0]` |
+
+第 2 行返回的是 `富士山下 / 陈奕迅`、`最佳损友 / 陈奕迅`、`十年 / 陈奕迅`——**歌手写错时返回的是完全不相干的歌**，且照样 `error_code: 0`。第 3 行说明**不能拿 hash 当关键词搜**（0 条）。
+
+命中行（第 1 条）的字段（`data.lists[0]`，共 **106** 个键）：
+
+| 字段 | 值 |
+| --- | --- |
+| `FileHash` | `FC2FBAE20F74C10E3326E2F5DC823678`（= 队列原条目的 `hash`） |
+| `HQFileHash` | `53F8DEBD7DFE97259DDCA71504689EAE`（= 宿主自己点播时新建条目的 `hash`） |
+| `SQFileHash` | `89E0532140116B3A38CB85E016F28642` |
+| `MixSongID` | `128020464` |
+| `AlbumID` | `2512786` |
+| `SongName` / `OriSongName` | `你到底爱谁` / `你到底爱谁` |
+| `SingerName` | `刘嘉亮` |
+| `Duration` | `256`（秒） |
+| `Image` | `http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg` |
+| `AlbumImage` | `""`（空字符串） |
+
+图片可加载性（页面里 `new Image()` 实测）：`Image` 换成 `{size}=480` 后 `onload` 成功、`naturalWidth × naturalHeight = 480 × 480`；`AlbumImage` 是空串，没有可测的 URL。
+
+### K.3 判定：能否用作「按 hash 取封面」的来源
+
+| 通道 | 结论 | 依据 |
+| --- | --- | --- |
+| `/images` | **不能** | J.1：六种参数形状全部空数组，真 hash 与编造 hash 逐字节相同 |
+| `/audio` | **不能** | K.1：37 个键里没有任何封面字段，也没有独立歌手字段；两个 hash 返回同一条记录（按音频族归并） |
+| `/search` | **有条件能** | K.2 第 1 行：入参是「歌名 + 歌手」时，返回行的 `FileHash`/`HQFileHash`/`SQFileHash` 可与目标 hash 精确比对，命中行的 `Image` 是 `{size}` 模板且 480 规格实测可加载；第 2 行歌手写错 → 命中 0 条且返回不相干的歌但仍 `error_code: 0`；第 3 行把 hash 当关键词 → 0 条 |
+
+**本节只写事实**：本机没有任何「以 hash 为唯一入参」的封面通道；唯一带封面 URL 的通道是 `/search` 的 `Image` 字段，它的入参必须是「歌名 + 歌手」，且调用方必须逐条回比 `FileHash`/`HQFileHash`/`SQFileHash` 才能确认命中——命中与未命中都返回 `error_code: 0`，`status` 无法区分。是否采用、以及采用后如何处理「查不到 / 查到错歌」，属产品决策，本轮不改代码。
+
 ## 操作坑清单（下一轮真机复验请先读这一段）
 
 1. **CDP 的 `Network.emulateNetworkConditions` 跟会话绑定。** `cdp.mjs offline on` 那种「置完就退出进程」的做法根本不断网：连接一断模拟条件即复位，退出后 `fetch` 仍是 HTTP 200、`Image` 仍能 load、`navigator.onLine` 仍是 `true`。断网必须与后续操作、断言在**同一条 CDP 连接**里完成（见 `f-offline.mjs`），并在断网后、点击前、点击后各验证一次三条信号（图片 error / `navigator.onLine=false` / `fetch` 抛 `Failed to fetch`）。
@@ -922,10 +1002,11 @@ const paramsMap = { album_image_type: '-3', appid, clientver, author_image_type:
 7. **宿主 UI 里没有字面「播放全部」。** 触发整体替换的入口是详情页 `div.actions` 的 `播放`（`button.primary-btn`）。写成「播放全部已验证」会让后续票面判断失真。
 8. **不要拿 `aside` 的 `data-ready` 判断「插件是否刚写过存储」**：真正判零写入只能比规范哈希（本轮所有「零写入」断言都是这么做的）。
 9. **`/images` 接口会把「查不到」伪装成成功。** 真 hash 与编造的假 hash 返回**逐字节相同**的 `{"status":1,"error_code":0,"data":[{"author":[],"album":[]}]}`（见 J.1），只看 `status` 会误判为「调用成功」。判「有没有封面」必须看 `data[0].album.length`，不能看 `status`。同理，`kugouapi.request` 的参数**必须写进 query string**（`request('/search', {keywords,…})` 这种 payload 写法会被后端忽略、返回无关列表）。
+10. **`/audio` 里没有封面，`/search` 也不能拿 hash 当关键词。** `/audio?hash=…` 返回 37 个键全是音频文件信息（`hash_128`/`hash_320`/`hash_high`/`hash_flac`/`filesize_*`/`timelength_*` 等），**没有 `img`/`cover`/`album_image`，也没有独立歌手字段**（歌手只在 `audio_name:"歌手 - 歌名"` 里，见 K.1）；`/search?keywords=<hash>` 返回 **0 条**（K.2 第 3 行）。`/search` 的入参必须是「歌名 + 歌手」：歌手写错照样 `error_code: 0` 并返回完全不相干的歌（第 2 行返回 `富士山下`/`最佳损友`/`十年`），所以命中与否**只能靠回比 `FileHash`/`HQFileHash`/`SQFileHash`**，不能靠 `status` 或返回条数。
 
 ## 本轮判定汇总
 
-节号与正文一致（A–J）。
+节号与正文一致（A–K）。
 
 | 节 | 票面 | 判定 | 一句话结论 |
 | --- | --- | --- | --- |
@@ -940,6 +1021,7 @@ const paramsMap = { album_image_type: '-3', appid, clientver, author_image_type:
 | H | 还原队列与存储 | **通过【真】** | 队列 22 → 491，`queue-after-restore.txt` SHA-256 `B380D535…` 与基线**逐字节相同**（491 行 0 差异）；存储 `clear()+set()` 后规范哈希回到 `1DF3E2C0…`、唯一键 same=true、`lists[0]=491`、`records[0]=8FB2573A 心要让你听见`；未还原项 4 条已在 H.4 逐条列明 |
 | I | 宿主自身播放条封面基准（补测） | **事实已定；封面修复未验证（数据限制）** | 宿主自己从搜索页播「你到底爱谁」**有封面**（`current_song.img` 480 URL、播放条真实 `<img>` 480×480）；而宿主队列 491 条 `img` **全空**、无 `cover` 键，`localStorage['MusicQueue']` 同样为空，`$pinia._s` 只有 3 个 store 无封面缓存 → 插件 `coverOf`（`capability-main.js:254-259`）取不到，属数据限制而非传参错误 |
 | J | `/images` 通道实测（只读网络） | **不通过（拿不到）** | 六种参数形状（含源码真实形状 `{hash,count}`、补 `album_id`+`album_audio_id`）全部返回 `{"status":1,"error_code":0,"data":[{"author":[],"album":[]}]}`，耗时 139–320 ms；**编造假 hash 返回逐字节相同**（43 ms）→ 无可用封面 URL、也无法区分「这条没封面」与「接口没数据」；可用的封面来源只有 `/search` 的 `Image` 字段（`{size}` 模板，实测 480×480 可加载），属新增联网依赖的产品决策 |
+| K | `/audio` 与 `/search` 取样（只读网络） | **事实已定：两条通道各自的能力边界** | `/audio?hash=…` 两次取样（130 ms / 51 ms，均 `200/1/0`）均为 37 个键的音频文件信息，**无任何封面字段、无独立歌手字段**，且两个 hash 返回同一条记录（按音频族归并）；`/search` 仅在「歌名 + 歌手」入参下命中（177 ms，`FileHash`/`HQFileHash` 与目标 hash 精确相等，`Image` 为 `{size}` 模板、480 规格可加载），歌手写错（陈奕迅，351 ms）返回不相干的歌但 `error_code: 0`、命中 0 条，把 hash 当关键词（235 ms）返回 0 条 → **本机没有任何「以 hash 为唯一入参」的封面通道** |
 
 一句话总评：**除 C.6（同一条取消路径上的时序缺陷，已开 #21 修复中）外，本轮票面各项全部通过。**
 **观测手段限制（不是「通过」，是「本轮证不了」）**：
