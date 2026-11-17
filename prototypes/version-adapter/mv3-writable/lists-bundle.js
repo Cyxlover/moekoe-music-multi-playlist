@@ -1574,12 +1574,16 @@ function fitMenu(root, view) {
   if (rect.bottom > floor) shift = Math.floor(floor - rect.bottom); // 负数：整体上移超出的那部分
   if (shift === 0) return fit; // 装得下：一条内联样式都不写
 
-  // 宿主的 .context-menu 是 position:fixed，内联 top 就是绝对定位值，所以写「原来的顶边 + 位移」。
+  // 宿主的 .context-menu 是定位元素，内联 top 是它自己的坐标系里的值。我们只该改「位移」，
+  // 不该替宿主决定基准：所以先按客户区坐标算出目标顶边，再把这个差值加回宿主原本的内联值。
+  // 宿主没写过内联 top 时，退回用当前 rect.top 当基准（两者在真机里本来就相等）。
+  const base = Number.parseFloat(root.style.top);
+  const origin = Number.isFinite(base) ? base : rect.top;
+  // 上移之后顶边会出界，就只能夹回上沿，剩下的高度交给 max-height（滚动仍由宿主自己的 overflow 负责）。
   const lifted = rect.top + shift < EDGE;
-  const top = lifted ? EDGE : rect.top + shift;
-  fit.top = top + 'px';
+  const desired = lifted ? EDGE : rect.top + shift;
+  fit.top = origin + (desired - rect.top) + 'px';
   root.style.top = fit.top;
-  // 上移之后顶边出界了，就只能收高度（滚动仍交给宿主自己的 overflow）。
   if (lifted) {
     fit.maxHeight = Math.max(0, floor - EDGE) + 'px';
     root.style.maxHeight = fit.maxHeight;
