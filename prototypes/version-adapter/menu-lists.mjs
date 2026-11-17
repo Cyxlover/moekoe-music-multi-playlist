@@ -94,7 +94,10 @@ function fitInViewport(submenu, view) {
 }
 
 export function createOnlineMenu({ document, onPick, onDecide }) {
-  let current = null; // { root, item, submenu, hint, lists, state }
+  let current = null; // { root, item, submenu, hint, lists, context }
+  // 「这一次注入是给哪首歌的」只认注入时绑在 current 上的那份上下文，不再经调用方的闭包传
+  // （#41 的真机现场：右键 A 却加进了上一次右键的 B）。注入按序号排队，晚到的旧应答一律作废。
+  let ticket = 0;
 
   function removeNodes() {
     if (!current) return;
@@ -122,7 +125,9 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
   }
 
   // 跨来源同 hash：不静默删也不静默换，把三种选择摆出来让用户点（规格 10）。
-  function askConflict(index, name) {
+  // 三个按钮跟这一项的子菜单项一样，只认注入时绑定的 bound —— 用户点「改用新来源」时，
+  // 存进去的必须是当初右键的那一首，而不是此刻 current 指向的那一首。
+  function askConflict(index, name, bound, token) {
     const li = document.createElement('li');
     li.setAttribute(CONFLICT_ATTR, '');
     copyScope(li, current.item);
@@ -136,33 +141,37 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
       button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
-        void decide(index, choice);
+        void decide(index, choice, bound, token);
       });
       li.append(button);
     }
     current.submenu.append(li);
   }
 
-  async function decide(index, choice) {
+  // 保存/冲突选择都只写 bound 那一首：菜单在等待期间被换掉（用户又右键了另一行）时，
+  // 写入目标不受影响。token 只决定「结果提示要不要画」——晚到的旧应答不许覆盖新菜单的提示。
+  async function decide(index, choice, bound, token) {
     setHint('正在处理…');
     let outcome;
-    try { outcome = await onDecide(index, choice); } catch (error) { outcome = { ok: false, error: String(error?.message ?? error) }; }
+    try { outcome = await onDecide(index, choice, bound); } catch (error) { outcome = { ok: false, error: String(error?.message ?? error) }; }
+    if (token !== ticket) return;
     if (outcome && outcome.ok === false) { setHint('保存失败：' + outcome.error); return; }
     clearConflict();
     const status = outcome?.outcome?.status ?? 'unknown';
     setHint(status === 'replaced' ? '已改用新来源' : status === 'kept' ? '保留原来源，未改动' : status === 'cancelled' ? '已取消，未改动' : '未改动');
   }
 
-  async function pick(index, name) {
+  async function pick(index, name, bound, token) {
     clearConflict();
     setHint('正在添加…');
     let outcome;
-    try { outcome = await onPick(index); } catch (error) { outcome = { ok: false, error: String(error?.message ?? error) }; }
+    try { outcome = await onPick(index, bound); } catch (error) { outcome = { ok: false, error: String(error?.message ?? error) }; }
+    if (token !== ticket) return;
     if (outcome && outcome.ok === false) { setHint('添加失败：' + outcome.error); return; }
     const status = outcome?.outcome?.status ?? 'unknown';
     if (status === 'appended') { setHint('已添加到「' + name + '」'); return; }
     if (status === 'duplicate') { setHint('已在「' + name + '」中，未重复添加'); return; }
-    if (status === 'conflict') { askConflict(index, name); return; }
+    if (status === 'conflict') { askConflict(index, name, bound, token); return; }
     setHint('未添加');
   }
 
@@ -188,7 +197,7 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
     }
   }
 
-  function build(root, lists) {
+  function build(root, lists, bound, token) {
     const item = buildItem(document, root, lists);
     const submenu = document.createElement('ul');
     submenu.className = 'submenu';
@@ -202,7 +211,7 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
       entry.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
-        void pick(list.index, list.name);
+        void pick(list.index, list.name, bound, token);
       });
       submenu.append(entry);
       return entry;
@@ -214,19 +223,28 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
     return { item, submenu, entries };
   }
 
+  // 同一份上下文（同一首歌的同一个 hash）才算「同一次注入」：宿主换行时可能复用同一个
+  // .context-menu 节点，只换里面的文字（#41 的真机现场），这时光看 root 相同会误判成没变。
+  const sameContext = (left, right) => Boolean(left && right) && left.hash === right.hash && left.name === right.name;
+
   return {
-    // 注入。同一个菜单节点上重复调用不会加第二项（每次宿主重渲染会换掉节点，那时才重新加）。
+    // 注入。同一个菜单节点上重复调用不会加第二项；换了歌就整项重建，绝不会留着上一首的身份。
     show(root, lists, context) {
       const ul = root.querySelector(':scope > ul') ?? root.querySelector('ul');
       if (!ul) return false;
-      if (current && current.root === root && current.item.isConnected) {
-        current.context = context;
+      if (current && current.root === root && current.item.isConnected && sameContext(current.context, context)) {
+        current.lists = lists;
         return true;
       }
       removeNodes();
-      const { item, submenu, entries } = build(root, lists);
+      ticket += 1;
+      // bound 是这一项注入时绑定的全部身份（hash/name/租约…），原样浅拷贝一份：
+      // 调用方之后改自己的对象，不会改到已经在菜单上的这一项；也不凭空补它没给的字段。
+      const bound = { ...(context && typeof context === 'object' ? context : {}) };
+      bound.hash = bound.hash ?? '';
+      const { item, submenu, entries } = build(root, lists, bound, ticket);
       ul.append(item);
-      current = { root, item, submenu, entries, hint: null, context, lists };
+      current = { root, item, submenu, entries, hint: null, context: bound, lists };
       return true;
     },
     hide() { removeNodes(); },
