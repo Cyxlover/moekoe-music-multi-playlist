@@ -220,7 +220,7 @@ const result = await module(params);   // 返回 { status, body, cookie, headers
 | --- | --- | --- | --- | --- |
 | `images.js` | `/images` | `hash`（可逗号多值）、`album_id`、`album_audio_id`、`count` | `GET https://expendablekmr.kugou.com/container/v2/image?data=[{album_id,hash,album_audio_id}]&album_image_type=-3&author_image_type=3,4,5&count=5&isCdn=1` | **是**，仅歌词背景封面（`@535637`） |
 | `song_url.js` | `/song/url` | `hash`、`quality`、`ppage_id` | 无（只 URL/时长/响度） | 是（`@414767`、`@415180`） |
-| `privilege_lite.js` | `/privilege/lite` | `hash`（**必须放 query string**，见 F.2） | `data[0].info.image`（`{size}` 模板）、`singername`、`albumname`、`album_audio_id`；另有 `relate_goods[].hash/quality` | **是**，两处用法不同：URL 参数启动播放时取 `info.image` 当封面（`@547317`）；音质候选与 `album_audio_id` 取自同一响应（`@414442`，**登录态才请求**，未登录走 `/song/url` + `free_part:1`，`@415160`） |
+| `privilege_lite.js` | `/privilege/lite` | `hash`（放 query string 或 `payload.params`，**顶层不行**，见 F.2 坑 1） | `data[0].info.image`（`{size}` 模板）、`singername`、`albumname`、`album_audio_id`；另有 `relate_goods[].hash/quality` | **是**，两处用法不同：URL 参数启动播放时取 `info.image` 当封面（`@547317`）；音质候选与 `album_audio_id` 取自同一响应（`@414442`，**登录态才请求**，未登录走 `/song/url` + `free_part:1`，`@415160`） |
 | `playlist_track_all.js` | `/playlist/track/all` | `id`、`page`、`pagesize` | `trans_param.union_cover`（**需歌单 id**） | 是（`@416961`、`@696864`） |
 | `audio.js` | `/audio` | `hash`（POST `/v1/audio/audio`，`data:[{hash,audio_id:0}]`） | 未使用/未验证 | **否**（宿主一次都没调；`/audio` 只命中 `/rank/audio`、`/artist/audios`、`/audio/match`） |
 | — | `/song/detail` | — | — | **模块不存在**（全库 `/song/detail`、`songDetail` 命中 0），调用会 404 |
@@ -278,7 +278,7 @@ const result = await module(params);   // 返回 { status, body, cookie, headers
 - `FC2FBAE2…`（FileHash，即宿主队列里「你到底爱谁」那条）：`status 200` / `body.status 1` / `dataLen 1` / **166 ms**；`data[0].info.image = http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg`，`{size}` 换 480 实测可加载且为 480×480；同一响应里还有 `singername 刘嘉亮`、`albumname 你到底爱谁 (台湾版)`、`album_audio_id 128020464`、`album_id "0"`。
 - `53F8DEBD…`（HQFileHash）：**53 ms**，响应 `hash` **原样回显**（不归并到 FileHash），`info.image` 是同一张。
 - **覆盖面**：491 条等距抽 6，**6/6 都有 `info.image`**，耗时 38–150 ms。
-- **坑 1（形式）**：`request('/privilege/lite', {hash})`（hash 放 payload）→ **502 / `error_code -1`，5 ms**；必须放 query string。
+- **坑 1（形式）**：**参数必须放 query string 或 `payload.params`，顶层不行。** `createRequest.js:47-49` 合并参数时只取 `{ ...getParamsFromSearch(path), ...payload?.params, cookie }`，所以 `request('/privilege/lite', {hash})` 里的顶层 `hash` 会被静默丢弃（`module` 拿不到 hash → **502 / `error_code -1`，5 ms** 就返回）；写成 `request('/privilege/lite?hash=' + hash, {})` 或 `request('/privilege/lite', {params:{hash}})` 都能成功。
 - **坑 2（判据）**：假 hash `AAAAAAAABBBBBBBBCCCCCCCCDDDDDDDD` 也返回 `200` / `body.status 1` / `dataLen 1`（3245 ms）⇒ **不能用 HTTP 状态或 `body.status` 判「查到了」**，只能看 `info.image` 是否非空（或看时延）。
 
 ### F.3 源码侧的宿主调用点（偏移 = `dist/assets/index-8oha73DT.js` 字符偏移，本轮复核）
