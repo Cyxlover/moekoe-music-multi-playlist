@@ -183,9 +183,9 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 
 | 文件 | 来源 |
 | --- | --- |
-| `worker.js` | `node build-worker.mjs` ← `../list-store.mjs` + `worker-bridge.txt` |
-| `lists-bundle.js` | `node build-isolated.mjs` ← `../adapter.mjs`、`../list-store.mjs`、`../isolated-lists.mjs`、`../menu-lists.mjs` |
-| `capability-main.js` | `node build-main.mjs` ← `../adapter.mjs` + `capability-bridge.txt` |
+| `worker.js` | `node build-worker.mjs` ← `../list-store.mjs`、`../cover-store.mjs` + `worker-bridge.txt` |
+| `lists-bundle.js` | `node build-isolated.mjs` ← `../adapter.mjs`、`../list-store.mjs`、`../cover-store.mjs`、`../isolated-lists.mjs`、`../menu-lists.mjs` |
+| `capability-main.js` | `node build-main.mjs` ← `../adapter.mjs`、`../cover-store.mjs` + `capability-bridge.txt` |
 | `manifest.json`、`isolated.js`、`panel.css` | 手写源文件，不是生成物 |
 
 `panel.css` 虽然不进任何 build，但它是**运行时文件**：由 `manifest.json` 的 isolated 条目用 `"css": ["panel.css"]` 声明注入，所以必须在包内，也必须跟 `isolated.js` 的类名同步改。
