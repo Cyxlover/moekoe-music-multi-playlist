@@ -118,8 +118,9 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
   const sandbox = {
     window, document,
     location: { hostname: '127.0.0.1', protocol: 'http:', pathname: '/index.html', origin, hash },
-    // 桥每次动作都会先验前端指纹；验的是本机安装包里那个前端，夹具拿不到它的字节，
-    // 所以让 digest 直接返回 BUILD.sha256 —— 被替换的只有「读文件算哈希」这一件事。
+    // 桥在启动时（以及首个动作前）验一次前端指纹并缓存到本 document 结束；验的是本机安装包里
+    // 那个前端，夹具拿不到它的字节，所以让 digest 直接返回 BUILD.sha256 ——
+    // 被替换的只有「读文件算哈希」这一件事。
     crypto: { subtle: { digest: async () => hexBytes(BUILD.sha256).buffer } },
     XMLHttpRequest: class {
       open(method, url) { this.url = url; }
