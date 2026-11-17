@@ -244,7 +244,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       // 已记录同一事实），插件不能取消它，也不把它当成自己的播放保证 —— 如实断言，供证据文档引用。
       assert.equal(observed.started.length, 1, detail);
       assert.deepEqual(observed.currentAfter, { hash: 'CLOUD_X', source: 'cloud' }, detail);
-      assert.equal(observed.playingAfter, true, detail);
+      // 改前 true / 改后 false（票 #32 / 7v）：切账号的 pause 随 DOM 观测去抖后移最多 300 ms，
+      // 从「抢在宿主起播之前空放一枪」变成「真正按停宿主那笔在途起播」。依据规格 6
+      // 「切账号保存旧数据并暂停」，新行为更合规；是用户可感知的时序变化，见
+      // docs/validation/ticket-7v-bridge-cache.md 的「行为变化」一节。
+      assert.equal(observed.playingAfter, false, detail);
       assert.equal(result.blockedRequests, 0);
       return;
     }
@@ -361,8 +365,12 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.ok(file.time.mediaStarted >= 1, '没有任何一次媒体启动：' + JSON.stringify(file.time));
       assert.ok(file.time.afterPlay[0].currentTime > 0, JSON.stringify(file.time));
       assert.ok(file.time.later[0].currentTime > file.time.afterPlay[0].currentTime, JSON.stringify(file.time));
-      // 错指纹必须被拒；恢复后立刻又能用。
-      assert.equal(file.fingerprint.mismatch.error, 'build fingerprint mismatch', JSON.stringify(file.fingerprint.mismatch));
+      // 每页只验一次（票 #32 / 7v 用户决定）的既定取舍：同一个 document 里第一次验成功之后，
+      // 指纹证明被缓存复用，所以再篡改 dist 也不会被当场发现 —— 这一条断言的就是这个后果，
+      // 不是「篡改无所谓」。跨 document 的检测由页面重载重新验一次来保证（见下面的 restored）。
+      // 原断言（改前）：mismatch.error === 'build fingerprint mismatch'
+      // 为什么改：per-document 缓存让第二次篡改仍拿到已缓存的证明，于是 snapshot 照常成功。
+      assert.equal(file.fingerprint.mismatch.ok, true, '同文档第二次篡改应被缓存证明放行（每页只验一次的既定取舍）：' + JSON.stringify(file.fingerprint.mismatch));
       assert.equal(file.fingerprint.restored.ok, true, JSON.stringify(file.fingerprint.restored));
       // 产品文件里的匹配与守卫：装进去的那份才作数。
       // 末尾的 * 是量出来的：匹配模式对带查询串的 URL（?playback=1）不放行，写死 index.html 会注入不到。
