@@ -1,3 +1,4 @@
+// 由 build-main.mjs 生成，请勿手改；改 ../adapter.mjs、../cover-store.mjs 或 capability-bridge.txt 后重新生成。
 (() => {
 'use strict';
 // PROTOTYPE. These are private build-specific entry points, not official APIs.
