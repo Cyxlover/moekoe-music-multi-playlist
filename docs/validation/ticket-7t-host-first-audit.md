@@ -42,9 +42,9 @@
 
 ### 2.6 队列条目来源分类
 
-- **宿主自己怎么做**：（待填）
-- **我们现在怎么做**：（待填）
-- **判定**：（待填）
+- **宿主自己怎么做**：队列条目是普通对象，来源靠**条目自身的布尔标记**判定，不靠 hash 形态猜。`QueueList` 里的判定函数是 `c=e=>!!e?.isLocal||String(e?.hash||``).startsWith(``local_``)`（`@385797`，另有 4 处同款前缀判断 `@403421`/`@535576`/`@536438`/`@537359`），云盘只看 `e.isCloud`（`@385966`），三分支点播为 `e.isCloud?i(``addCloudMusicToQueue``,e.hash,e.name,e.author,e.timeLength,e.img):c(e)?i(``addLocalMusicToQueue``,{...e,isLocal:!0}):i(``addSongToQueue``,e.hash,e.name,e.img,e.author)`（`@385966`）。标记由入队时写入：在线条目 `let x={id:t.queue.length+1,hash:a,playHash:v.hash||a,resolvedQuality:v.quality||``,qualityLabel:Iw(v.quality),qualityOptions:y.map(e=>({...e})),mixsongid:b,name:o,img:s,author:c,timeLength:_.timeLength,url:_.url[0],loudnessNormalization:{...}}`（`@415916`）——**没有** `local`/`cloud`/`fileid`/`type` 字段；云盘条目多一个 `isCloud:!0`（条目构造 `@418613`，`isCloud:!0` 落在 `@418673`）；本地条目多 `isLocal:!0,file:c,handle:i.handle`（`@524008`）。本地 hash 由 `KO=e=>e.hash?e.hash:e.file?``local_${e.name}_${e.file.size}_${e.file.lastModified}``:`` ``` （`@521283`）生成，句柄另存 IndexedDB 键 `localSong:<hash>`（`@521572`）。
+- **我们现在怎么做**：来源判定在 `adapter.mjs:576` —— `const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';`，生成物 `capability-main.js:174` 是同一行；持久化条目回放由 `adapter.mjs:559-561` 的 `hostSong` 自己补 `isLocal:true` / `isCloud:true` / 裸 `{hash,name}`。**没有** `hash.startsWith('local_')` 兜底。（注：`list-store.mjs:229` 的 `classifyQueue` 判的是两次观测的队列差分 `same`/`insert`/`reorder`/`empty`/`replace`，与来源分类无关。）
+- **判定**：**改用宿主**（补上宿主自己那条 `|| String(e?.hash||'').startsWith('local_')` 兜底）。宿主对该形态做了双保险，我们只认标记：一旦条目的 `isLocal` 丢失（持久化对象被裁剪、或从 `localSong:` 记录重建），我们会把本地歌当在线歌走 `addSongToQueue`，拿 `local_…` 去查在线 URL。改动量一行，需另开子票。
 
 ### 2.7 hash 优先级
 
