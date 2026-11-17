@@ -39,6 +39,8 @@
 
 **装完要刷新页面或重启客户端**，内容脚本才会重新注入；禁用/替换后同样。
 
+**不需要去 `chrome://extensions` 打开「允许访问文件网址」**：主窗口是 `file://` 页面，而宿主自己调 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`（`electron/extensions/extensionManager.js:49-50`、`:107-108`）加载扩展，`file://` 主窗口因此照常注入——插件的 `matches` 再负责只匹配主窗口。这一条已在真实客户端复核（[#10 真机证据](../../docs/validation/ticket-7c-real-client-install.md)：面板在 `file://` 页面上注入成功）。宿主不经过 Chromium 的扩展管理界面，所以那个开关既不需要、也找不到。
+
 **替换安装会先删掉目标目录**（宿主行为），要保留旧版本就先自己复制一份备份。
 
 生成与校验：
