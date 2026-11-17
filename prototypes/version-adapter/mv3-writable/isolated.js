@@ -771,7 +771,7 @@
         box.dataset.failed = typeof opened.kind === 'string' ? opened.kind : 'unavailable';
         box.dataset.ready = JSON.stringify(opened);
         mount();
-        output.textContent = '列表读取失败：' + String(opened.error ?? '未知原因');
+        output.textContent = '列表读取失败：' + reasonOf(opened.error);
         return;
       }
       box.dataset.waiting = JSON.stringify(opened);
@@ -794,7 +794,13 @@
     box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance: answer?.instance ?? null, lists: opened.lists, imported: opened.imported });
   };
 
-  void start().catch(error => { box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) }); });
+  void start().catch(error => {
+    box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) });
+    // 启动阶段整个没起来时面板还没挂上，用户看到的是「什么都没出现」；
+    // 先把面板挂出来，再在结果行说一句人话（dataset.ready 的形状不变）。
+    mount();
+    output.textContent = '列表读取失败：' + reasonOf(error);
+  });
 
   window.addEventListener('pagehide', async () => {
     closed = true;
