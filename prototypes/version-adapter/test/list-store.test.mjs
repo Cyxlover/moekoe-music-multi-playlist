@@ -215,7 +215,7 @@ test('an adoption plan replaces the whole list and rebuilds the record by identi
 test('an adoption plan refuses a queue over the limit whole instead of truncating it', () => {
   const entries = [];
   for (let index = 0; index < LIMITS.items + 1; index += 1) entries.push(item(`Q${index}`));
-  assert.deepEqual(adoptPlan({ name: '通勤', items: [] }, entries, {}), { kind: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items }, '超限整份拒绝');
+  assert.deepEqual(adoptPlan({ name: '通勤', items: [] }, entries, {}), { kind: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items, skipped: 0 }, '超限整份拒绝');
 
   const exact = adoptPlan({ name: '通勤', items: [] }, entries.slice(0, LIMITS.items), {});
   assert.equal(exact.kind, 'adopt', '正好 500 首可以同步');
@@ -232,13 +232,13 @@ test('an adoption plan deduplicates the same identity before counting', () => {
 test('an adoption plan refuses to silently merge a cross-source hash collision', () => {
   const list = { name: '通勤', items: [] };
   const queue = [item('A', 'online'), item('A', 'cloud'), item('B')];
-  assert.deepEqual(adoptPlan(list, queue, {}), { kind: 'conflict', hash: 'A', sources: ['online', 'cloud'] }, '同 hash 跨来源必须让用户明确选一个来源');
+  assert.deepEqual(adoptPlan(list, queue, {}), { kind: 'conflict', hash: 'A', sources: ['online', 'cloud'], skipped: 0 }, '同 hash 跨来源必须让用户明确选一个来源');
 
   const kept = adoptPlan(list, queue, { sources: { A: 'cloud' } });
   assert.equal(kept.kind, 'adopt', '选了来源之后才成计划');
   assert.deepEqual(kept.items, [item('A', 'cloud'), item('B')], '只采用用户选的那一种来源');
 
-  assert.deepEqual(adoptPlan(list, queue, { sources: { A: 'local' } }), { kind: 'conflict', hash: 'A', sources: ['online', 'cloud'] }, '选了队列里没有的来源不算解决冲突');
+  assert.deepEqual(adoptPlan(list, queue, { sources: { A: 'local' } }), { kind: 'conflict', hash: 'A', sources: ['online', 'cloud'], skipped: 0 }, '选了队列里没有的来源不算解决冲突');
 });
 
 // LIMITS.items 是本实现自定的容量保护。钉死它的行为：满了就整份拒绝，

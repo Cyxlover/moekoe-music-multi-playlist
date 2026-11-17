@@ -257,7 +257,7 @@ test('adopting a queue overwrites only the chosen list and leaves both cursors a
   setHost(f, hostQueue('n1', 'n2'));
   const seen = lists.observeQueue();
   assert.deepEqual({ kind: lists.adoptionPlan().kind, count: lists.adoptionPlan().count }, { kind: 'adopt', count: 2 });
-  assert.deepEqual(lists.adoptQueue(3, lease, {}, seen.key), { status: 'adopted', count: 2, record: null });
+  assert.deepEqual(lists.adoptQueue(3, lease, {}, seen.key), { status: 'adopted', count: 2, record: null, skipped: 0 });
   assert.deepEqual(lists.items(3), stored('n1', 'n2'), '被选中的列表被新队列整份覆盖');
   assert.deepEqual(
     [0, 1, 2, 4].map(index => lists.items(index).map(item => item.id)),
@@ -305,7 +305,7 @@ test('a queue over the limit is refused whole instead of being truncated', () =>
     { kind: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items },
     '超限的判定必须给出首数与上限，选择器才能照原话说明'
   );
-  assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items });
+  assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items, skipped: 0 });
   assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '整份拒绝，绝不截断成 500 首');
 });
 
@@ -315,8 +315,8 @@ test('a cross-source hash inside the new queue needs an explicit choice', () => 
   lists.observeQueue();
   setHost(f, [{ hash: 'dup', name: 'online dup' }, { hash: 'dup', fileid: 7, isCloud: true, name: 'cloud dup' }]);
   const seen = lists.observeQueue();
-  assert.deepEqual(lists.adoptionPlan(), { kind: 'conflict', hash: 'dup', sources: ['online', 'cloud'] }, '同 hash 跨来源不许静默合并');
-  assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'conflict', hash: 'dup', sources: ['online', 'cloud'] });
+  assert.deepEqual(lists.adoptionPlan(), { kind: 'conflict', hash: 'dup', sources: ['online', 'cloud'], skipped: 0 }, '同 hash 跨来源不许静默合并');
+  assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'conflict', hash: 'dup', sources: ['online', 'cloud'], skipped: 0 });
   assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '没选来源之前不许写');
   assert.equal(lists.adoptQueue(0, lease, { sources: { dup: 'cloud' } }, seen.key).status, 'adopted');
   assert.deepEqual(

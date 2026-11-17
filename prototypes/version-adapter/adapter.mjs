@@ -536,14 +536,16 @@ export function accountLists(adapter, options = {}) {
       const entries = queueEntries().entries;
       if (typeof key === 'string' && key !== '' && queueKey(entries) !== key) throw new Error('队列已变化：拒绝同步');
       const plan = adoptPlan(doc.lists[index], entries, { record: doc.records[index], sources: options.sources });
-      if (plan.kind === 'too-many') return { status: 'too-many', count: plan.count, limit: plan.limit };
-      if (plan.kind === 'conflict') return { status: 'conflict', hash: plan.hash, sources: plan.sources };
-      if (plan.kind === 'empty') return { status: 'empty', count: 0, record: null };
+      // #36：skipped 一路带出去，面板才能说清「其中 N 首数据不全，已跳过」，
+      // 而不是安静地少报数量（校验本身不放宽）。
+      if (plan.kind === 'too-many') return { status: 'too-many', count: plan.count, limit: plan.limit, skipped: plan.skipped };
+      if (plan.kind === 'conflict') return { status: 'conflict', hash: plan.hash, sources: plan.sources, skipped: plan.skipped };
+      if (plan.kind === 'empty') return { status: 'empty', count: 0, record: null, skipped: plan.skipped };
       doc.lists[index].items = plan.items;
       doc.records[index] = plan.record;
       epochs[index] += 1;
       persist(account.id);
-      return { status: 'adopted', count: plan.count, record: plan.record };
+      return { status: 'adopted', count: plan.count, record: plan.record, skipped: plan.skipped };
     },
     counts() { return selected().doc.lists.map(list => list.items.length); }
   };

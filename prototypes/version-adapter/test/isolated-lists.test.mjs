@@ -638,7 +638,7 @@ test('only the list the user picked is overwritten, and both cursors stay exactl
   assert.equal(typeof next.offer.key, 'string');
   const adopted = await lists.adoptQueue(2, next.offer.lease, next.offer.key);
   assert.equal(adopted.ok, true);
-  assert.deepEqual(adopted.outcome, { status: 'adopted', count: 2, record: null });
+  assert.deepEqual(adopted.outcome, { status: 'adopted', count: 2, record: null, skipped: 0 });
   const doc = store.doc().accounts['900000001'];
   assert.deepEqual(doc.lists[2].items.map(item => item.id), ['X', 'Y'], '被选中的列表被新队列整份覆盖');
   assert.deepEqual(counts(store.doc()), [2, 1, 2, 1, 2], '其余四个列表一个元素都不许动');
@@ -812,7 +812,7 @@ test('a queue over the limit is offered with its count and can never be adopted 
   assert.deepEqual(offered.offer.tooMany, { count: 501, limit: 500 }, '选取器要照原话说明超过上限、无法同步');
   const refused = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
   assert.equal(refused.ok, true);
-  assert.deepEqual(refused.outcome, { status: 'too-many', count: 501, limit: 500 });
+  assert.deepEqual(refused.outcome, { status: 'too-many', count: 501, limit: 500, skipped: 0 });
   assert.deepEqual(counts(store.doc()), [2, 1, 3, 1, 2], '整份拒绝，绝不截断成 500 首');
   assert.equal(typeof refused.offer.key, 'string', '超限时选取器留在原地，让用户换个列表或取消');
   await lists.close();
