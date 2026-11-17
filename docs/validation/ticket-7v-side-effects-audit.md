@@ -296,3 +296,20 @@ XHR 次数断言，都要在那份文档里逐条写明「从什么改成什么�
 
 第 1 行按决定不动，因此不加测试。
 
+## 7. 收尾验证数字（2026-11-17）
+
+审计与三条决定落地之后跑出的实际数字，只有跑过的才写在这里：
+
+| 项 | 值 | 日志/来源 |
+| --- | --- | --- |
+| `npm test`（18 个文件，无宿主运行时） | 310 tests / 310 pass / 0 fail / 0 skipped，exit 0 | 前台 `npm run test` |
+| `test:all`（20 个文件，含集成） | 373 tests / **360 pass** / 0 fail / 0 cancelled / 13 skipped / 0 todo，exit 0，`duration_ms` 200,242.98（墙钟 200.9 s） | `C:\Users\USER\.codex\worktrees\testall-7v-final.log` |
+| 13 条 skipped | 已取消的待播实验（`# 用户已取消插件待播，保留历史证据但停止实验`） | 同上 |
+| 安装包 | 84,210 B，sha256 `54bc4cd1f5d9deabb560e4c9e5a8ac9408b58cbb9376d6b5128aef1fe0878331`，`verify-package` = `ok: true` / `errors: []` | `npm run build:package` + `node verify-package.mjs <zip>` |
+
+`test:all` 的集成部分跑在隔离复制运行时
+`C:\Users\USER\.codex\scratch\moekoe-copied-runtime`（`MOEKOE_TEST_ELECTRON` 指向它），
+真实安装在 `E:\酷狗音乐概念版\` 的那份只被读取，没有杀任何进程。
+第 6 节三条改代码决定的红→绿原文、变异验证、被作废断言的逐条改写，记在
+`docs/validation/ticket-7v-bridge-cache.md`。
+

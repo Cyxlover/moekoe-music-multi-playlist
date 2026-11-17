@@ -239,7 +239,7 @@ const observer = typeof MutationObserver === 'function'
 | `npm test` | 310 tests / 310 pass / 0 fail / 0 skipped，exit 0 | 前台跑，见 §2.3 |
 | `test:all`（改断言前，带复制运行时） | 373 tests / 358 pass / **2 fail** / 13 skipped | 两处失败即 §4 的两条，均已按裁决处理 |
 | 改断言后两条目标的复跑 | tests 2 / pass 2 / fail 0 | `--test-name-pattern` 只跑这两条 |
-| `test:all` 改断言后全量 | **未跑** | 父代理要求等通知（当时另有全量在跑），不能写成已通过 |
+| `test:all` 改断言后全量 | 373 tests / 360 pass / **0 fail** / 0 cancelled / 13 skipped / 0 todo，exit 0，`duration_ms` 200,242.98（墙钟 200.9 s） | 前台跑 `npm run test:all`，`MOEKOE_TEST_ELECTRON` 指向隔离复制运行时；日志 `C:\Users\USER\.codex\worktrees\testall-7v-final.log` |
 | 基线 `test:all`（无 `MOEKOE_TEST_ELECTRON`） | 369 tests / 306 pass / 50 fail / 13 skipped | 50 条全部是缺运行时环境的既有失败，与本票无关 |
 | 整包大小 | 853,914 B（`dist/assets/index-8oha73DT.js`） | `docs/research/version-pinned-adapter-proposal.md` |
 | 安装包 | 84,210 B，sha256 `54bc4cd1f5d9deabb560e4c9e5a8ac9408b58cbb9376d6b5128aef1fe0878331` | `npm run build:package` |
@@ -266,7 +266,7 @@ zip 内各文件（`verify-package` 的 `entries`）：
   按用户裁决「保持 1 秒，不改」，本票不为它加测试。
 - **封面预热没碰**：`isolated-lists.mjs` 的 `prewarm()` 与 `isolated.js` 里的调用点仍在——
   取消预热是 #31 的事，本票只改了触发它的观测节奏（去抖），没有删预热。
-- **`test:all` 全量未跑**：见 §7。
+- **`test:all` 全量已跑**：见 §7（373 / 360 pass / 0 fail / 13 skipped，exit 0）。
 - **没碰真实客户端**：集成测试跑在
   `C:\Users\USER\.codex\scratch\moekoe-copied-runtime` 这个隔离复制运行时上，
   真实安装在 `E:\酷狗音乐概念版\` 的那份只被读取（`app.asar` 的 sha256 是测试常量），没有杀任何进程。
