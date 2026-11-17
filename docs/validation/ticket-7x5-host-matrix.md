@@ -71,3 +71,47 @@
 **判定：缺陷**（断言「宿主队列已整体替换后，面板提示的条数与当前队列一致」不成立）。
 **证据**：`moekoe-7x5-dumps\e4c-playlist-play.json`（372 拍原始样本 + transitions）、`moekoe-7x5-shots\e4c-before-click.png`、`e4c-just-after-click.png`、`e4c-after-20s.png`。
 **队列处置**：本次替换是**宿主动作，插件未回写**；恢复需用户自行操作（本轮按要求不做任何恢复/回写）。
+
+## 4. E1 搜索结果页右键「添加到播放列表」（缺陷 ×3）
+
+**怎么触发**：顶部搜索框输入「周杰伦」回车 → `#/search?q=%E5%91%A8%E6%9D%B0%E4%BC%A6`（页内分页签 综合/单曲/歌单/专辑/MV/歌手）→ 在单曲结果行上右键。
+
+**页面结构**：结果行是 `li.result-item`，共 **30 行**（文案样例 `发如雪原唱周杰伦4分59秒2005-11-01`、`晴天…4分29秒`、`稻香…3分43秒`）；行内 `IMG + DIV.result-info(P.result-name/P.result-type) + DIV.result-meta`。
+
+### 4.1 缺陷 D2：第一次右键没有插件项（静默跳过）
+
+右键第 2 行（`晴天`，点 (652,456)，`elementFromPoint` 命中 `DIV.result-info`）：
+
+- 宿主菜单正常弹出：3 项 `添加到歌单`（带 `fa-chevron-right`）/`分享`/`添加到下一首`；
+- **没有插件项**：DOM 里 `[data-moekoe-online-menu]` / `[data-moekoe-list]` 均 0 个，`aside[data-moekoe-writable].dataset.menu === null`，面板 `output` 为空。
+- 800 ms 与 3300 ms 两次采样结论相同（`e1-menu-open.png` 221217 B `0002A3380C583E3BEA11BB0C9FCB12E1FA8BFBE7B17C0EC0BAFE136B237CC07E`；`e1b-search-3300ms.png`）。
+- 成因（读装包源码）：`isolated.js:756-774 menuTick()` 只有在 `capability('context')` 返回**带 `hash` 的上下文**时才注入，否则 `return` 静默跳过（注释写明「宁可不出现，也不猜身份」）。本轮第一次右键时该上下文还没被捕获，于是这一项不存在，用户也收不到任何提示。
+
+### 4.2 缺陷 D3：注入项的 hash 是「上一次右键那首」，不是当前行 → 真的会加错歌
+
+- 第 4 节 4.1 之后继续右键，插件项开始出现，但 `dataset.menu.context` 始终是**历史某次右键的歌曲**：
+  - 连续右键详情页 5 行（`有一种爱叫做放手/阿木`、`离别的秋天/刘纯`、`一生有你/水木年华`、`我不后悔/林志颖`、`伤心太平洋/任贤齐`），5 次 `context` 全部是 **`周杰伦 - 发如雪`（hash `1F7E7659B9FFF4FB6F71562A61BBC25F`）**；
+  - 之前一轮里详情页右键 `有一种爱叫做放手` 时，`context` 是 **`周杰伦 - 晴天`（hash `B3A52A7A958BF0AED0EBFBA2E9A818B7`）**。
+- **端到端实证（危害）**：在歌单详情页右键 `一生有你 / 水木年华` → 悬停「添加到播放列表」→ 点子项「列表 4」：
+  - `列表 4` 从 **0 → 1** 条，写进去的是 **`周杰伦 - 晴天`（hash `B3A52A7A958BF0AED0EBFBA2E9A818B7`，source `online`）**，不是右键的那首；
+  - `lists` 规范哈希 `09EA6FF5D9A6FC99E6C9F2B6706A8CBE1438F3CBAE999B6AD349EB658DC8002F` → `08A77BBFBE0B9560EF036C3B8B0D5365C4082DFC1F37E9C66BFF427378C75AE6`，`[老歌 409, 列表 2 30, 列表 3 16, 列表 4 **1**, 列表 5 0]`；
+  - 宿主队列**未变**：`41090ED8…` / 94 行（符合纪律：只写插件存储）。
+  - 采样 dump：`moekoe-7x5-dumps\e1e-context-wrongsong.json`；截图 `e1e-hover-list4.png`、`e1e-after-pick.png`、`e1d-context-refresh.png`。
+- 疑似成因：上下文由能力层 `context` 动作捕获（装包 `capability-main.js` 的上下文快照），而 `isolated.js:762` 每次菜单出现只读一次该快照；捕获与菜单绘制是两条异步路径，本轮观测到的快照始终落后于当前右键（有的页面落后 1 次、有的落后多次）。实现方需要把「菜单出现时按当前行重新捕获」而不是「读最近一次快照」。
+- 判定：**缺陷**。这条比「菜单里少一项」严重得多——用户以为加的是这首歌，实际加的是上一首。
+
+### 4.3 缺陷 D4：靠近视口底部时子菜单溢出，末几项点不到
+
+让第 6 行（`别怕我伤心`）贴到视口底部再右键：
+
+- 宿主菜单 `(536,706,166×198)`，`bottom = 904 < 912`（宿主自己不翻转）；
+- 插件项在 `(537,864,164×39)`；悬停后子菜单 `display:block`，矩形 `(701,864,180×198)`，**bottom = 1062，超出视口 150 px**；
+- 最后一项 `列表 5` 在 `(702,1022,178×39)`，`inViewport=false`，`document.elementFromPoint(791,1041)` 返回 **null**——这一项既不可见也点不到（前 4 项还能点）。
+- 截图 `e1-overflow-bottom.png` 280536 B `69E83643EF8B321CAF5CDBE12D8FA554B5FD56667B41E78A642FCBD628A8A0BE`。
+- 判定：**缺陷**（子菜单没有向上翻转/滚动）。
+
+### 4.4 同格通过项
+
+- 注入项的**结构**符合规格：`li[data-moekoe-online-menu]` 内含 `span`/文字 `添加到播放列表` + `ul.submenu`（默认 `display:none`，`mouseenter` 才 `block`），5 个子项 `li[data-moekoe-list]` 的 `index` 依次 0–4、文案与面板列表名一致；
+- 点击子项**确实写进插件列表**（虽然写的是错的那首，见 4.2），面板 `output` 无报错，宿主队列零写入；
+- 菜单消失后 `dataset.menu` 回到 `active:false`。
