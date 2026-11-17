@@ -1041,19 +1041,24 @@ test('session ignores a malformed page response containing an extra field', { ti
 test('session rejects an unrecognized production script before reading account or queue', { timeout: 60000 }, () => sessionTest('mismatch'));
 test('reloading the fixture leaves one usable diagnostic control', { timeout: 60000 }, () => sessionTest('reload'));
 test('double clicking preserves the successful diagnostic after the timeout window', { timeout: 60000 }, () => sessionTest('double'));
-// Historical pending-song investigations: retained as evidence, not run after the user removed the feature.
-const retiredPending = { timeout: 60000, skip: '用户已取消插件待播，保留历史证据但停止实验' };
-test('blocking the native next button does not control a keyboard next in the same session', retiredPending, () => sessionTest('boundary'));
-test('online native next can play A B C D in sequential mode when queue order is corrected', retiredPending, () => sessionTest('native-fifo'));
-test('clearing the native queue and rebuilding it can leave an old next song playable', retiredPending, () => sessionTest('native-clear'));
-test('native song selection does not clear the previously scheduled song', retiredPending, () => sessionTest('native-select'));
-test('native play all does not clear the previously scheduled song', retiredPending, () => sessionTest('native-play-all'));
-test('replacing the queue and playing another list does not clear the previously scheduled song', retiredPending, () => sessionTest('native-switch'));
-test('rebuilding the player removes another listener on a native playback channel', retiredPending, () => sessionTest('native-remount'));
-test('an old in-flight song can start after player reconstruction', retiredPending, () => sessionTest('native-stale'));
-test('reloading the fixture discards a delayed song request before explicitly playing the new queue', retiredPending, context => sessionTest('native-reload', context));
-test('reordering the visible queue cannot reorder the native pending FIFO', retiredPending, () => sessionTest('native-reorder'));
-test('adding an already pending song appends it again to the native FIFO', retiredPending, () => sessionTest('native-repeat'));
+// 13 条历史「原生待播」现场（#45）：2026-11 用户取消插件待播后整批跳过，只当证据留着。
+// 它们不再永久跳过，但也不进 `test:all`：默认照旧跳过（skip 数仍是 13），`npm run test:retired`
+// 打开跳过开关并用 `retired: ` 前缀过滤，只跑这 13 条。node 的 `--test-name-pattern` 只决定
+// 「跑不跑」，不解除用例里写死的 skip，所以两个机制都要（开关在 test/retired-sessions.mjs）。
+const retiredPending = process.env.MOEKOE_RETIRED_SESSIONS === '1'
+  ? { timeout: 60000 }
+  : { timeout: 60000, skip: '用户已取消插件待播，保留历史证据但停止实验（#45：npm run test:retired 单独跑）' };
+test('retired: blocking the native next button does not control a keyboard next in the same session', retiredPending, () => sessionTest('boundary'));
+test('retired: online native next can play A B C D in sequential mode when queue order is corrected', retiredPending, () => sessionTest('native-fifo'));
+test('retired: clearing the native queue and rebuilding it can leave an old next song playable', retiredPending, () => sessionTest('native-clear'));
+test('retired: native song selection does not clear the previously scheduled song', retiredPending, () => sessionTest('native-select'));
+test('retired: native play all does not clear the previously scheduled song', retiredPending, () => sessionTest('native-play-all'));
+test('retired: replacing the queue and playing another list does not clear the previously scheduled song', retiredPending, () => sessionTest('native-switch'));
+test('retired: rebuilding the player removes another listener on a native playback channel', retiredPending, () => sessionTest('native-remount'));
+test('retired: an old in-flight song can start after player reconstruction', retiredPending, () => sessionTest('native-stale'));
+test('retired: reloading the fixture discards a delayed song request before explicitly playing the new queue', retiredPending, context => sessionTest('native-reload', context));
+test('retired: reordering the visible queue cannot reorder the native pending FIFO', retiredPending, () => sessionTest('native-reorder'));
+test('retired: adding an already pending song appends it again to the native FIFO', retiredPending, () => sessionTest('native-repeat'));
 test('the current localhost-only diagnostic does not inject into the isolated production file page', { timeout: 60000 }, () => sessionTest('file-original'));
 test('a test-scoped file diagnostic can report the synthetic production session', { timeout: 60000 }, () => sessionTest('file-adapted'));
 test('a narrowed file match reaches the isolated production-shaped page', { timeout: 60000 }, () => sessionTest('file-narrow'));
@@ -1061,8 +1066,8 @@ test('the narrowed diagnostic reaches the unmodified asar file page with a synth
 test('the unmodified asar file diagnostic rejects a wrong expected fingerprint', { timeout: 60000 }, () => sessionTest('asar-mismatch'));
 test('removing and reloading the diagnostic extension cleans the refreshed ASAR page', { timeout: 60000 }, () => sessionTest('asar-extension-lifecycle'));
 test('the prototype match pattern is origin-string specific and does not cover the host localhost origin', { timeout: 90000 }, () => sessionTest('host-origin'));
-test('the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
-test('the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
+test('retired: the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
+test('retired: the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
 test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
 test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
