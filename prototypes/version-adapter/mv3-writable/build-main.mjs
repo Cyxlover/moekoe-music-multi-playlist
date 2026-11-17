@@ -11,6 +11,10 @@ const lines = source.split('// In-memory prototype state only.')[0].replace(/\r\
 const host = lines.filter((line, index) => !line.startsWith('import ') && !(line === '' && lines[index - 1]?.startsWith('import '))).join('\n');
 const describe = source.slice(source.indexOf('export function describeSong'));
 const adapter = `${host}${describe}`.replaceAll('export ', '');
+// 封面缓存的规则（/privilege/lite 路由与响应判定）与 Worker 共用同一份定义：
+// 判「有没有封面」这件事只能有一个实现，否则 Worker 的负缓存和页面的正缓存会各说各话。
+// 放在桥之前，桥只调用、不复制。
+const coverRules = (await readFile(new URL('../cover-store.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '');
 const bridge = await readFile(new URL('capability-bridge.txt', import.meta.url), 'utf8');
 // 载荷上限只在 list-store.mjs 里定义一次：模板留占位符，这里在构建期把数字注进去。
 // 目的不是省字数，是不让「桥 64 / 会话 128」这类不一致有第二次机会（#15 缺陷 2）。
@@ -18,4 +22,4 @@ const limits = `Object.freeze({ name: ${LIMITS.name}, hash: ${LIMITS.hash}, id: 
 if (!bridge.includes('__MOEKOE_LIMITS__')) throw new Error('capability-bridge.txt 缺少 __MOEKOE_LIMITS__ 占位符');
 const injected = bridge.replaceAll('__MOEKOE_LIMITS__', limits);
 if (!/const LIMITS = Object\.freeze\(\{ name: \d+, hash: \d+, id: \d+ \}\);/.test(injected)) throw new Error('LIMITS 注入失败：模板形状变了');
-await writeFile(new URL('capability-main.js', import.meta.url), `(() => {\n'use strict';\n${adapter}\n${injected}\n})();\n`);
+await writeFile(new URL('capability-main.js', import.meta.url), `(() => {\n'use strict';\n${adapter}\n${coverRules}\n${injected}\n})();\n`);

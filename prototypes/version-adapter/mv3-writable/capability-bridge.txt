@@ -8,7 +8,7 @@ window.__moekoeCapabilityBridge = true;
 
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause', 'cover']);
 // 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
 // 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
 // （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
@@ -114,9 +114,33 @@ const summary = host => ({
   position: position()
 });
 
+// ---- 封面取图（票 #27 / 7s） ----
+// 宿主播放条只认 currentSong.img，没有按 hash 反查的兜底；/images 与 /audio 两条路已实测拿不到封面，
+// 唯一可用通道是 /privilege/lite（入参只有 hash）。参数必须写进 query string、第二个参数给空对象：
+// 写成 payload 形式实测回 502 / error_code -1。
+//
+// 这里只发一次请求、只读响应，不碰宿主任何对象，所以它放在 connectHost 之前：
+// 取封面不需要登录态，也不需要队列；页面重建过的宿主对象跟封面没有关系。
+// 结论分三种（cover / missing / failed）由 cover-store.mjs 判定，本文件不另写一套规则：
+// 只有 info.image 为空才是「确实没有」，超时与非 200 一律 failed，绝不写负缓存。
+async function coverFor(payload) {
+  const target = song(payload);
+  if (!target) return unsupported(payload);
+  const route = coverPath(target.hash);
+  if (!route) return unsupported(payload);
+  const api = window.kugouapi;
+  if (!api || typeof api.request !== 'function') return { ok: false, error: 'kugouapi unavailable' };
+  let answer;
+  try { answer = await api.request(route, {}); }
+  catch (error) { return { ok: false, error: String(error && error.message || error) }; }
+  // 缓存键用**请求时**的 hash，不看响应里的回显（真机实测回显是原样回显，但归并策略是宿主的事）。
+  return { ok: true, hash: target.hash, ...coverAnswer(answer) };
+}
+
 async function perform(action, payload) {
   let proof;
   try { proof = await verifyBuild(document, bytes); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
+  if (action === 'cover') return coverFor(payload);
   const host = connectHost(document, proof);
   try {
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
