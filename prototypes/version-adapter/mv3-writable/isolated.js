@@ -364,8 +364,11 @@
   // 顺带剥掉结构字符，保证结果行永远是给人看的一句话，不是一段数据。
   const BRIDGE_TIMEOUT = 'bridge timeout';
   const reasonOf = error => {
-    if (error && String(error.message || '') === BRIDGE_TIMEOUT) return '与页面通信超时，请刷新页面后重试';
-    const text = String((error && error.message) || error || '').replace(/[{}"]/g, '').trim();
+    // 桥超时既可能是 Error（capability 的 reject），也可能是列表层 catch 后回传的字符串
+    // （isolated-lists 的 failed() 把 message 原样写进 result.error），两种都要翻成同一句话。
+    const raw = String((error && error.message) || error || '').trim();
+    if (raw === BRIDGE_TIMEOUT) return '与页面通信超时，请刷新页面后重试';
+    const text = raw.replace(/[{}"]/g, '').trim();
     return text || '未知原因';
   };
   const command = (next, options) => {
@@ -740,7 +743,7 @@
       reportMenu();
     } catch (error) {
       // 真实错误不该静默：写进面板输出，测试与用户都看得到，而不是让菜单悄悄少一项。
-      output.textContent = JSON.stringify({ menu: String((error && error.message) || error) });
+      output.textContent = '菜单操作失败：' + reasonOf(error);
     }
   };
 
