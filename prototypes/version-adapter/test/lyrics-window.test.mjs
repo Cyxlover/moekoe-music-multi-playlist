@@ -51,6 +51,19 @@ test('the main window still answers and genuinely reads the host', async () => {
   }
 });
 
+test('connectHost refuses a lyrics document even when a caller bypasses the bridge', async () => {
+  // 纵深防御：#35 要求两个世界都判。桥的顶层守卫是「连监听都不装」，connectHost 这一道是
+  // 「就算将来有别的调用方绕过桥，也不许在歌词窗口里碰私有对象」—— 这里直接把它叫起来。
+  const { connectHost, BUILD } = await import('../adapter.mjs');
+  const document = {
+    location: { origin: 'file://', protocol: 'file:', pathname: '/x/resources/app.asar/dist/index.html', hash: '#lyrics' },
+    querySelectorAll: selector => { queries.push(selector); return []; }
+  };
+  const queries = [];
+  assert.throws(() => connectHost(document, { hash: BUILD.sha256 }), /歌词窗口不提供适配宿主/, 'connectHost 必须自己拒绝歌词窗口');
+  assert.deepEqual(queries, [], '拒绝要发生在读宿主结构之前');
+});
+
 test('the generated bridge carries the lyrics gate and the manifest keeps the query-string wildcard', async () => {
   // 生成物必须自己带着这道判断：守卫写在模板里、由 build-main.mjs 拼进来，人肉改生成物是被禁止的。
   assert.ok(bridgeTemplate.includes('lyrics'), 'capability-bridge.txt 缺少歌词窗口判断');

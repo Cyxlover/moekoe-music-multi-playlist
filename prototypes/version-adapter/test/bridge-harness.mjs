@@ -106,12 +106,17 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
   const ask = (action, payload) => new Promise((resolve, reject) => {
     seq += 1;
     const id = `${String(seq).padStart(8, '0')}-0000-4000-8000-000000000000`.slice(0, 36);
-    const timer = setTimeout(() => reject(new Error('桥没有回应')), 1000);
+    // settled 是必须的：#35 要断言「桥在歌词窗口里一声不响」，那条用例走的就是超时这条路。
+    // 只 reject 不停止轮询的话，setImmediate 会一直排下去，node --test 永远不退出。
+    let settled = false;
+    const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); fn(value); };
+    const timer = setTimeout(() => finish(reject, new Error('桥没有回应')), 1000);
     const index = outbox.length;
     for (const fn of listeners.message || []) fn({ source: window, origin, data: { channel: 'moekoe-capability-request', action, id, payload } });
     const poll = () => {
+      if (settled) return;
       const hit = outbox.slice(index).find(message => message.id === id);
-      if (hit) { clearTimeout(timer); resolve(hit.result); } else setImmediate(poll);
+      if (hit) finish(resolve, hit.result); else setImmediate(poll);
     };
     poll();
   });
