@@ -264,3 +264,98 @@ test('opening the same account again keeps its generation and its stored lists',
   const write = await worker.send({ action: 'save', accountId: '900000001', generation: again.generation, lists: [[item('A'), item('B')], [], [], [], []] });
   assert.equal(write.ok, true);
 });
+// ── 封面缓存（票 #27 / 7s） ─────────────────────────────────────────────
+// 封面是纯派生缓存，但存储键必须与列表数据严格分开：列表文档的 schema 一个字段都不加
+// （SCHEMA_VERSION 不动），缓存坏了也只丢一次网络请求。
+const COVERS_KEY = 'moekoe-multi-playlist:covers';
+const IMG = 'https://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg';
+
+test('the cover cache lives under its own storage key and never touches the list document', async () => {
+  const worker = await loadWorker();
+  const opened = await worker.send({ action: 'open', accountId: '900000001' });
+  const listsBefore = structuredClone(worker.store[STORAGE_KEY]);
+  const writesBefore = worker.writes.length;
+  const empty = await worker.send({ action: 'covers', accountId: '900000001' });
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.covers, {});
+  assert.equal(worker.writes.length, writesBefore, '读空缓存不许写任何东西');
+  const put = await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'FC2FBAE2', url: IMG, at: 1000 });
+  assert.equal(put.ok, true);
+  assert.deepEqual(worker.store[COVERS_KEY], { FC2FBAE2: { url: IMG, at: 1000 } });
+  assert.deepEqual(worker.store[STORAGE_KEY], listsBefore, '写封面不许动列表文档');
+  assert.equal(worker.store[STORAGE_KEY].version, FORMAT_VERSION);
+  assert.equal(opened.ok, true);
+});
+
+test('a negative cover entry is a null url plus the singer the host returned', async () => {
+  const worker = await loadWorker();
+  await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'A', url: null, at: 1000 });
+  await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'B', url: IMG, at: 2000, singer: '刘嘉亮' });
+  const read = await worker.send({ action: 'covers', accountId: '900000001', now: 2500 });
+  assert.equal(read.ok, true);
+  assert.deepEqual(read.covers, { A: { url: null, at: 1000 }, B: { url: IMG, at: 2000, singer: '刘嘉亮' } });
+});
+
+test('a cover write with a bad hash, url or singer is refused and changes nothing', async () => {
+  const worker = await loadWorker();
+  await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'A', url: IMG, at: 1000 });
+  const before = structuredClone(worker.store[COVERS_KEY]);
+  const cases = [
+    ['empty hash', { hash: '', url: IMG, at: 2000 }],
+    ['over the hash limit', { hash: 'x'.repeat(limits.hash + 1), url: IMG, at: 2000 }],
+    ['empty url', { hash: 'B', url: '', at: 2000 }],
+    ['url over the limit', { hash: 'B', url: `https://x/${'y'.repeat(600)}`, at: 2000 }],
+    ['blank singer', { hash: 'B', url: IMG, at: 2000, singer: '   ' }],
+    ['negative at', { hash: 'B', url: IMG, at: -1 }],
+    ['non-integer at', { hash: 'B', url: IMG, at: 1.5 }]
+  ];
+  for (const [name, payload] of cases) {
+    const outcome = await worker.send({ action: 'cover-put', accountId: '900000001', ...payload });
+    assert.equal(outcome.ok, false, name);
+    assert.match(outcome.error, /形状|限制/, name);
+  }
+  assert.deepEqual(worker.store[COVERS_KEY], before);
+});
+
+test('expired cover entries are dropped on the next write, not served forever', async () => {
+  const worker = await loadWorker();
+  const DAY = 24 * 3600 * 1000;
+  await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'HIT', url: IMG, at: 0 });
+  await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'MISS', url: null, at: 0 });
+  const later = await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'NEW', url: IMG, at: 40 * DAY });
+  assert.equal(later.ok, true);
+  assert.deepEqual(Object.keys(worker.store[COVERS_KEY]).sort(), ['NEW']);
+});
+
+test('damaged cover data is reported, and a write resets it instead of refusing forever', async () => {
+  const worker = await loadWorker({ data: { [COVERS_KEY]: { A: { url: 7, at: 1 } } } });
+  const read = await worker.send({ action: 'covers', accountId: '900000001' });
+  assert.equal(read.ok, false);
+  assert.equal(read.kind, 'corrupt');
+  assert.equal(typeof read.reason, 'string');
+  const put = await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'B', url: IMG, at: 1000 });
+  assert.equal(put.ok, true);
+  assert.equal(put.reset, true, '缓存坏了要重建，不能因为一份坏缓存永久拒写');
+  assert.deepEqual(worker.store[COVERS_KEY], { B: { url: IMG, at: 1000 } });
+});
+
+test('a failed cover write is reported and leaves no partial cache', async () => {
+  const worker = await loadWorker();
+  const writesBefore = worker.writes.length;
+  worker.faults.set = 'QUOTA_BYTES quota exceeded';
+  const put = await worker.send({ action: 'cover-put', accountId: '900000001', hash: 'A', url: IMG, at: 1000 });
+  assert.equal(put.ok, false);
+  assert.match(put.error, /QUOTA_BYTES/);
+  assert.equal(worker.writes.length, writesBefore);
+  assert.equal(worker.store[COVERS_KEY], undefined);
+});
+
+test('the cover actions go through the same account gate as everything else', async () => {
+  const worker = await loadWorker();
+  for (const message of [{ action: 'covers' }, { action: 'covers', accountId: 'nickname' }, { action: 'cover-put', accountId: '', hash: 'A', url: IMG, at: 1 }]) {
+    const outcome = await worker.send(message);
+    assert.equal(outcome.ok, false, JSON.stringify(message));
+    assert.match(outcome.error, /账号标识无效/);
+  }
+  assert.deepEqual(worker.writes, []);
+});
