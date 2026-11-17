@@ -2349,6 +2349,7 @@ const playingAddSeed = () => {
   account.lists[0].items.push(online('A', 'A'), online('B', 'B'));
   account.current = 0;
   account.browsing = 0;
+  account.records[0] = online('A');
   root.imported = { done: true, accountId: '900000001' };
   root.active = { accountId: '900000001', generation: 1 };
   return root;

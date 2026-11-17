@@ -429,11 +429,35 @@
       playing: view.playing, currentSong: view.currentSong
     });
   };
+  // #43（故事 36）：菜单上下文只带 hash/name（capability-main.js 捕获的 lastContext），
+    // 会话层按 describeSong 把它归一成 source 'online'、id = hash（adapter.mjs:590-611）；
+    // 在线菜单本来就只对在线歌曲出现（ADR 0004），所以面板照同一条规则复算身份。
+    // 比的是 source + ':' + id（#23/#33 的口径），不是名字，也不是把两个 hash 拼在一起。
+    const identityOfAdded = added => identityOf({
+      source: String(added.hash || '').startsWith('local_') ? 'local' : 'online',
+      id: String(added.hash)
+    });
+  // 只有「加进去的正是当前正在播的那一首」才说这句话；返回空串表示这一轮没什么可说的。
+  // 与「已经在列表里」并存时取信息量更大的那一条（票面要求）：既在播、也已经有了。
+  // 它只写结果行 —— 状态行那句话的存活规则一个字都不动（#24/#25 定的）。
+  const addNotice = (added, outcome) => {
+    if (!outcome || !view || !Array.isArray(view.lists)) return '';
+    const list = view.lists[added.index];
+    if (!list) return '';
+    const playing = playingIdentity();
+    if (!playing || playing !== identityOfAdded(added)) return '';
+    if (outcome.status === 'appended') return '正在播放，已添加到「' + list.name + '」';
+    if (outcome.status === 'duplicate') return '正在播放，已在「' + list.name + '」中，未重复添加';
+    return '';
+  };
   const command = (next, options) => {
     // #24（7o）：选取器自己的两条命令（Esc/取消的 dismissQueue、确认同步的 adoptQueue）带
     // keepAdopt —— 它们在同一轮里刚写下的结论正是这一轮要显示的东西，
     // 在这里清掉就等于抹掉 #21 的「已取消同步」和成功后的「已同步到某列表」。
     const keepAdopt = Boolean(options && options.keepAdopt);
+    // #43（故事 36）：这一轮是不是「从菜单往某个列表里加歌」，加的是哪一首也要带下来 ——
+    // 不在命令里就地判断，是因为只有 command() 成功路径才知道这一轮到底成没成。
+    const addTo = (options && options.addTo) || null;
     // #33（7x）：从这里起算「命令在飞」。计数在 run 落地时（成功或失败）放下 ——
     // 观测在命令期间读到的是命令开始之前的快照，采信它就会和命令自己那一次重画打架。
     commandDepth += 1;
@@ -475,6 +499,13 @@
         // 这里把那一句翻成人话写回结果行：状态行一个字不动（它只说持久事实），
         // 也不新造存活规则 —— 下一条成功命令照样把它清掉，与 #25 的规则同一条。
         if (effect && effect.kind === 'hint') output.textContent = hintText(effect.hint);
+        // #43（故事 36）：把正在播放的那一首加进列表时，结果行要说「正在播放」。
+        // 只影响提示文字：添加本身已经照旧做完（result.outcome 就是它的结果），
+        // 这里既不拒绝、也不写播放记录、更不动 view.current / view.browsing。
+        if (addTo) {
+          const notice = addNotice(addTo, result.outcome);
+          if (notice) output.textContent = notice;
+        }
         // #23（7n）：result 里的 currentSong 是命令**开始时** sync() 取到的快照，画的是点歌之前的那一首；
         // 而走到这里的 'play' 已经过了 confirmStarted（宿主真的出声了，规格 16/18）。
         // 此刻就把当前曲换成刚播的这一首，紧接着的 paint() 才能立刻把该行标成正在播放，
@@ -822,8 +853,8 @@
   // bound 交给菜单模块，回调收到的就是当初右键的那一首 —— 两次右键交叠时也不会串成上一首。
   const menu = typeof api.createOnlineMenu === 'function' ? api.createOnlineMenu({
     document,
-    onPick: (index, bound) => command(() => ui.addTo(index, { hash: bound.hash, name: bound.name }, bound.lease, undefined)),
-    onDecide: (index, choice, bound) => command(() => ui.addTo(index, { hash: bound.hash, name: bound.name }, bound.lease, choice))
+    onPick: (index, bound) => command(() => ui.addTo(index, { hash: bound.hash, name: bound.name }, bound.lease, undefined), { addTo: { index, hash: bound.hash } }),
+    onDecide: (index, choice, bound) => command(() => ui.addTo(index, { hash: bound.hash, name: bound.name }, bound.lease, choice), { addTo: { index, hash: bound.hash } })
   }) : null;
   let menuRoot = null;
   // 上一次问到的上下文：用来说明「菜单上这一项是谁」。仅用于取证与日志，不参与点击时的身份判断。
