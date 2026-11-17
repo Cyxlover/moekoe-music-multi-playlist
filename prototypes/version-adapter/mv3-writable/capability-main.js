@@ -544,8 +544,14 @@ async function perform(action, payload) {
   let proof;
   try { proof = await verifiedBuild(); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
   if (action === 'cover') return coverFor(payload);
-  const host = connectHost(document, proof);
+  // connectHost 写在 try **里面**：「定位不到挂载根」「播放器形状变化」「缺少已验证的 Store」
+  // 与「宿主拒绝这条命令」是同一类失败，都必须带着原因回到隔离侧（#42）。
+  // 它抛在 try 外面时，perform 返回的是一个没人接的 rejection，receive() 的 await 把它丢掉，
+  // 页面一个应答都不发 —— 隔离侧只能等满 5 秒拿到 'bridge timeout'，面板上显示
+  // 「与页面通信超时，请刷新页面后重试」，而真实原因（宿主结构变了）刷新页面也不会消失。
+  let host = null;
   try {
+    host = connectHost(document, proof);
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
     // 这时如实报告「未登录」，而不是交回一个没有账号的快照：上层据此不启用列表功能（规格 7）。
     if (action === 'snapshot') {
@@ -610,7 +616,7 @@ async function perform(action, payload) {
     return { ok: true, ...summary(host) };
   } catch (error) {
     return { ok: false, error: String(error && error.message || error) };
-  } finally { host.dispose(); }
+  } finally { if (host) host.dispose(); }
 }
 
 // ---- 在线右键菜单载荷捕获 ----

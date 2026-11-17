@@ -21,7 +21,10 @@ const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(by
 // `contextMenus` 是页面各自挂的 ContextMenu 组件暴露对象（宿主每个页面挂一个实例，见
 // docs/validation/ticket-4-online-menu-and-lists.md 的组件实例化点）。测试可以用
 // `setMenus()` 换掉整组实例，模拟 SPA 路由切换后旧实例卸载、新实例挂上。
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, hash = '', failFetch = 0, contextMenus = [] } = {}) {
+// `roots` 是 `[id="app"]` 的查询结果（票 #42）：默认就是那一个装配好的挂载根。
+// 传 `[]` 或两个根，就能让 connectHost 真的抛「无法唯一定位挂载根」——
+// 这是唯一能测「宿主结构变了，桥必须给出答复而不是不吭声」的入口，且不用换掉 adapter 的函数。
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, hash = '', failFetch = 0, contextMenus = [], roots = null } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
@@ -103,9 +106,8 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     location: { origin, protocol: 'http:', pathname: '/index.html', hash },
     querySelectorAll: selector => {
       queries.push(selector);
-      return selector === 'script[type="module"][src]'
-        ? [{ src: `${origin}/${BUILD.script}` }]
-        : [appRoot];
+      if (selector === 'script[type="module"][src]') return [{ src: `${origin}/${BUILD.script}` }];
+      return roots === null ? [appRoot] : roots;
     }
   };
 
