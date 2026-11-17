@@ -217,7 +217,9 @@ test('the panel only ever sends actions the worker defines', async () => {
   });
   await lists.open(); await lists.browse(1); await lists.choose(1, online('Q')); await lists.resume(1); await lists.rename(1, 'x');
   await lists.close();
-  assert.deepEqual([...seen].sort(), ['open', 'save']);
+  // 打开会话会顺手读一次封面缓存（#27 的 covers），除此之外动作集合没变：
+  // 面板能说的话仍然只有这些，Worker 里没有的动作一个都发不出来。
+  assert.deepEqual([...seen].sort(), ['covers', 'open', 'save']);
 });
 
 test('a signed-out host enables no lists and writes nothing', async () => {
@@ -879,4 +881,92 @@ test('observing the host queue never writes a record, however often it happens',
   assert.equal(host.plays.length, 0, '观测也不许碰播放');
   assert.equal(host.pauses.length, 0, '观测也不许暂停宿主');
   await lists.close();
+});
+
+// ---- 票 #27（7s）：后台预热 ----
+// 预热的规则是「一次一张、隔 350ms、最多 50 张、切列表/换账号/卸载即停」。
+// 这些是调度规则，只有把时钟拿到手里才看得清：真等 350ms 的话 50 张要 17 秒，
+// 而面板夹具的假时钟是一步到底的，看不出串行。
+function fakeClock() {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const log = [];
+  let queue = [];
+  globalThis.setTimeout = (fn, ms) => { const entry = { fn, ms }; log.push(ms); queue.push(entry); return entry; };
+  globalThis.clearTimeout = entry => { queue = queue.filter(item => item !== entry); };
+  return {
+    log,
+    // 每轮：先让微任务跑到底（取图应答、缓存写入都是微任务），再触发这一轮排下的延时。
+    async step(rounds) {
+      for (let i = 0; i < rounds; i += 1) {
+        // 先把微任务跑到底：取图应答、缓存写入、Worker 往返全是微任务，静默排空它们才会排下一次延时。
+        for (let hop = 0; hop < 12; hop += 1) await Promise.resolve();
+        const batch = queue.splice(0, queue.length);
+        for (const entry of batch) entry.fn();
+      }
+    },
+    restore() { globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; }
+  };
+}
+
+// 一份带两个列表的存档：列表 2 有 52 首、列表 3 有两首，用来观察上限与切换即停。
+async function prewarmSeed() {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  const many = Array.from({ length: 52 }, (_, index) => 'P' + String(index + 1).padStart(2, '0'));
+  for (const hash of many) account.lists[1].items.push(online(hash));
+  for (const hash of ['Q1', 'Q2']) account.lists[2].items.push(online(hash));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const store = await workerStore({ seed: root });
+  const asked = [];
+  let inFlight = 0;
+  let peak = 0;
+  const host = hostStub({ queue: hostSongs('A') });
+  const capability = async (action, payload) => {
+    if (action !== 'cover') return host.capability(action, payload);
+    asked.push(payload.hash);
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    try { await Promise.resolve(); return { ok: true, hash: payload.hash, kind: 'missing' }; } finally { inFlight -= 1; }
+  };
+  return { store, asked, peak: () => peak, capability };
+}
+
+test('prewarming takes one cover at a time, 350ms apart, and never more than 50 a round', async () => {
+  const clock = fakeClock();
+  try {
+    const { store, asked, peak, capability } = await prewarmSeed();
+    const lists = createLists({ capability, worker: store.worker });
+    await lists.open();
+    await lists.browse(1);
+    lists.prewarm();
+    await clock.step(400);
+    assert.equal(asked.length, 50, '一轮最多 50 张');
+    assert.equal(asked[0], 'P01', '按列表顺序从第一首开始');
+    assert.equal(peak(), 1, '同时只允许一条取图在途（串行）');
+    assert.equal(clock.log.filter(ms => ms === 350).length >= 49, true, '每取一张都排了一次 350ms 的间隔');
+    await lists.close();
+  } finally { clock.restore(); }
+});
+
+test('switching lists stops the old prewarm round at once and starts the new one', async () => {
+  const clock = fakeClock();
+  try {
+    const { store, asked, capability } = await prewarmSeed();
+    const lists = createLists({ capability, worker: store.worker });
+    await lists.open();
+    await lists.browse(1);
+    lists.prewarm();
+    await clock.step(4);
+    const beforeSwitch = asked.length;
+    assert.equal(beforeSwitch > 0 && beforeSwitch < 50, true, '先让它真的跑起来：' + beforeSwitch);
+    // Q1/Q2 在列表 3（下标 2）；切过去就是换了一轮上下文。
+    await lists.browse(2);
+    lists.prewarm();
+    await clock.step(20);
+    assert.equal(asked.includes('P51') || asked.includes('P52'), false, '切列表后旧那一轮的尾巴不许再取');
+    assert.deepEqual(asked.slice(beforeSwitch).sort(), ['Q1', 'Q2'], '新列表整轮重新开始');
+    await lists.close();
+  } finally { clock.restore(); }
 });
