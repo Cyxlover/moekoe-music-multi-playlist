@@ -72,7 +72,7 @@ test('the first enable files the host queue into list one and says how many it t
   assert.equal(opened.ok, true);
   assert.deepEqual(opened.lists.map(list => list.count), [2, 0, 0, 0, 0]);
   assert.deepEqual(opened.lists.map(list => list.name), ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
-  assert.deepEqual(opened.imported, { count: 2, skipped: 0 });
+  assert.deepEqual(opened.imported, { count: 2, skipped: 0, truncated: 0, hint: null });
   assert.equal(host.plays.length, 0, '首次导入不得打断播放');
   assert.deepEqual(store.doc().accounts['900000001'].lists[0].items, [online('A'), online('B')]);
   assert.deepEqual(store.doc().imported, { done: true, accountId: '900000001' });
@@ -374,7 +374,7 @@ test('a mixed host queue keeps each song own source and stores nothing but its i
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
   const lists = createLists({ capability: host.capability, worker: store.worker });
   const opened = await lists.open();
-  assert.deepEqual(opened.imported, { count: 3, skipped: 0 });
+  assert.deepEqual(opened.imported, { count: 3, skipped: 0, truncated: 0, hint: null });
   const items = store.doc().accounts['900000001'].lists[0].items;
   assert.deepEqual(items, [
     { source: 'online', id: 'A', hash: 'A', name: 'A' },
