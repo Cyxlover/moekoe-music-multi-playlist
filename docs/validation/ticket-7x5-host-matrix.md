@@ -159,3 +159,32 @@
 - 插件 `lists` 未变（`[409, 30, 16, 1, 0]`）。
 - 判定：**通过**（榜单播放入口会整体替换队列，面板识别 30 首与真实队列一致）。
 - 截图 `e2-chart-play-1s.png` 439413 B `3C1AC52D…`、`e2-chart-play-8s.png` 439812 B `4F0B32C4…`；dump `e2-chart-play.json`。
+
+## 7. E5 批量操作与「选列表」浮层（通过，附范围说明）
+
+**怎么触发**：歌单/专辑详情页 `歌曲列表（11）` 右侧 `批量操作`（`button.batch-action-btn`，点 (995,358)）→ 勾选行 → 观察面板。
+
+**看到什么**：
+
+- 进入批量模式后每行出现 `input[type=checkbox]`（本页共 13 个：1 个批量开关 + 12 个行框），`button.batch-action-btn` 变 `active` 并在按钮内显示选中数徽标（勾选后 `10`）；
+- **插件没有任何批量入口**：装包 `isolated.js`/`lists-bundle.js`/`capability-main.js` 对 `batch|批量|multi|多选` 的匹配数均为 0（`worker.js` 的两处命中只是存储键里的 `multi-playlist` 字样），与 `docs/adr/0004-online-only-add-menu.md`「仅在线歌曲右键添加」的范围一致；
+- **「选列表」浮层只有一份**：`aside[data-moekoe-writable] .moekoe-panel__adopt` 节点数 = **1**、`.moekoe-panel__adopt-rows` = **1**，`dataset.adopt = {active:true, count:30}` 与当时的真实队列 **30 行**一致（`D8C3B56F…`）；
+- 全程 `lists` 规范哈希未变（`08A77BBF…`，`[409, 30, 16, 1, 0]`），队列未变（30 行 / `D8C3B56F…`）。
+
+**判定**：**通过**（浮层唯一、数字与队列一致；插件不介入宿主批量操作属既定范围，不算缺陷）。
+截图：`e5-batch-mode.png` 266738 B `877FDA44…`、`e5-batch-2selected.png` 342175 B `2C1E0247…`、`e5-adopt-unique.png` 330119 B `D7A4E1FC…`。
+
+## 8. E14 桌面歌词窗口：出现第二个面板（缺陷，"必须没有第二个面板"未达成）
+
+**怎么触发**：播放条右侧「词」（`title="桌面歌词"`，点 (840,872)）→ 宿主新开 `#/lyrics` 载荷窗口（CDP target `9FBBAA35…`，`file:///E:/…/dist/index.html#/lyrics`，`1536×912`、`body` 背景 `rgba(0,0,0,0)` 透明）。
+
+**看到什么**（同一个 target 里 `Runtime.evaluate`，0 s 与 4 s 两次采样一致）：
+
+- `document.querySelectorAll('aside[data-moekoe-writable]').length = 1`、`.moekoe-panel` = **1** —— **歌词窗口里出现了第二个面板实例**（`#35` 的目标是「必须没有第二个面板」，当前装包未包含该修复）；
+- `dataset.ready = {ok:false, kind:null, error:"bridge timeout"}`，`dataset` 多出 `failed` 键，`dataset.view` 为 null，行数 **0**；
+- 面板 `output` 文本：**`列表读取失败：与页面通信超时，请刷新页面后重试`**；
+- 面板按钮里还留着 `同步到这个列表` / `取消`（adopt 浮层的按钮），面板矩形 `(1156,649,360×168)` 贴在右下角；
+- 主窗口面板不受影响（同一时刻主页面 `aside` 仍是 1 个、`output` 空）。
+
+**判定**：**缺陷**（歌词窗口第二个面板 + 能力桥超时；用户关掉歌词窗口前会一直看到一条红色失败文案）。截图 `e14-lyrics-window.png` 56646 B `AB52E9487DC840BD057FB6906D1742C24579E63D8B8FD01516EE539BD4E6708E`（可清楚看到歌词窗口右下的失败面板）。
+**未验证（观测手段限制）**：点第二次「词」后 CDP `/json/list` 仍是 2 个 page target、歌词 target `visibilityState` 仍为 `visible`，所以「关闭歌词窗口后第二个面板是否消失」本轮没测到（宿主疑似把窗口隐藏而非销毁，需要窗口级 `visible:false` 或桌面 UIA 才能判断）。
