@@ -14,28 +14,57 @@ const PANEL = await readFile(new URL('../mv3-writable/isolated.js', import.meta.
 
 // 最小 DOM：只提供面板真正用到的节点能力，点击回调就是用户点击。
 // 选取器要用 setAttribute 标出「选中了哪一个」，所以这里补上属性字典与 hidden/disabled 两个布尔量。
+// `[...node.attributes]` 要能给出 { name, value }：menu-lists.mjs 抄宿主作用域属性时就是这么读的。
+// 用 Symbol.iterator 而不是把 attributes 换成 Map，是为了其余测试仍能当普通字典用。
+function iterableAttributes() {
+  const map = {};
+  map[Symbol.iterator] = function* () { for (const name of Object.keys(map)) yield { name, value: map[name] }; };
+  return map;
+}
+
 function node(tag) {
   const made = {
     tagName: tag, dataset: {}, textContent: '', value: '', children: [], removed: false,
-    attributes: {}, hidden: false, disabled: false, type: '',
-    append(...kids) { made.children.push(...kids); },
+    attributes: iterableAttributes(), hidden: false, disabled: false, type: '',
+    // #41：在线菜单那一支（menu-lists.mjs）要按真实 DOM 的形状读这几个属性。
+    // childNodes 为空（注入项由 document.createElement 现造，没有宿主模板可克隆）；
+    // isConnected 跟着 remove() 走，菜单「这一项还在不在」就是看它。
+    childNodes: [], style: {},
+    get isConnected() { return made.removed !== true; },
+    append(...kids) { for (const kid of kids) kid.parent = made; made.children.push(...kids); },
     replaceChildren(...kids) { made.children = kids; },
+    querySelector(selector) { return pick(made, selector)[0] ?? null; },
+    querySelectorAll(selector) { return pick(made, selector); },
     addEventListener(name, fn) { made['on' + name] = fn; },
     // #17：选取器要自己抢焦点才有键盘。假 DOM 也照实记下 focus()，否则「挂载时 focus()」测不出来。
     focus() { made.focused = true; if (made.ownerDocument) made.ownerDocument.activeElement = made; },
     setAttribute(name, value) { made.attributes[name] = String(value); },
     getAttribute(name) { return name in made.attributes ? made.attributes[name] : null; },
     removeAttribute(name) { delete made.attributes[name]; },
-    click() { return made.onclick?.({}); },
-    remove() { made.removed = true; }
+    click() { return made.onclick?.({ preventDefault() {}, stopPropagation() {} }); },
+    // 真实 DOM 的 remove() 会把自己从父节点摘掉：菜单换歌时就是靠这一点让旧项消失。
+    remove() { made.removed = true; const at = made.parent ? made.parent.children.indexOf(made) : -1; if (at >= 0) made.parent.children.splice(at, 1); }
   };
   return made;
+}
+
+// 只支持 menu-lists.mjs 真正用到的四个选择器。多支持一个都会让假 DOM 与真 DOM 的差别变得更难看。
+function pick(root, selector) {
+  const pool = all(root).slice(1);
+  if (selector === ':scope > ul') return root.children.filter(child => child.tagName === 'ul');
+  if (selector === 'ul') return pool.filter(item => item.tagName === 'ul');
+  if (selector === 'ul > li') return pool.filter(item => item.tagName === 'li');
+  if (selector.startsWith('[') && selector.endsWith(']')) {
+    const attr = selector.slice(1, -1);
+    return pool.filter(item => typeof item.getAttribute === 'function' && item.getAttribute(attr) !== null);
+  }
+  return [];
 }
 const all = root => { const hits = []; const walk = item => { if (!item.children) return; hits.push(item); item.children.forEach(walk); }; walk(root); return hits; };
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null, hash = '' } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null, hash = '', contextHash = '', contextName = '', contextAnswer = null } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   // 封面缓存是**独立**的存储键（票 #27）：它和列表文档互不覆盖，测试要能分别预置。
   const coverKey = 'moekoe-multi-playlist:covers';
@@ -137,10 +166,23 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 无论有没有实现都测不出来，要么只能靠真机（#17）。
   // 面板挂上没挂上：mount() 的唯一外部可见效果就是往 body 里 append 一次面板本体。
   const appended = [];
+  // #41：在线菜单这一支要能看见「页面上此刻有没有宿主的 .context-menu」。
+  // 真页面里那个节点由宿主组件渲染；夹具里由测试显式挂上/摘掉，才能确定性地造出
+  // 「应答还在路上、菜单已经换成另一个节点」这种时序。
+  let menuRootNode = null;
   const document = {
     activeElement: null,
     listeners: [],
-    querySelector: () => null,
+    querySelector: selector => (selector === '.context-menu' ? menuRootNode : null),
+    // reportMenu() 要按属性收集我们自己注进去的五个列表项。
+    querySelectorAll: selector => (selector === '[data-moekoe-list]' && menuRootNode
+      ? all(menuRootNode).filter(item => typeof item.getAttribute === 'function' && item.getAttribute('data-moekoe-list') !== null)
+      : []),
+    // menu-lists.mjs 换文案时造的是一个文字节点，且必须能被 remove()。
+    createTextNode: text => ({
+      nodeType: 3, textContent: text, childNodes: [],
+      remove() { const at = this.parent ? this.parent.children.indexOf(this) : -1; if (at >= 0) this.parent.children.splice(at, 1); }
+    }),
     createElement: tag => { createdNodes += 1; const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
     body: { append(node) { appended.push(node); } },
     addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
@@ -152,6 +194,29 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 真实页面里宿主重画列表会触发 MutationObserver；这里把它记下来，测试可主动触发一次观察。
   let observed = null;
   class MutationObserver { constructor(fn) { observed = fn; } observe() {} disconnect() {} }
+  // #41：菜单模块的替身只记「往哪个菜单节点、挂的是哪首歌」。真正的注入与点击行为由
+  // test/menu-lists.test.mjs 用真模块钉住；这一层要观察的是 menuTick 什么时候算数、
+  // 什么时候必须把迟到的应答丢掉，所以只留 isolated.js 用到的那几个方法。
+  const menuShows = [];
+  const createOnlineMenu = () => {
+    let current = null;
+    return {
+      show(root, lists, context) {
+        menuShows.push({
+          root,
+          context: context ? { hash: context.hash, name: context.name } : null,
+          names: lists.map(list => list.name),
+          lease: context?.lease ?? null
+        });
+        current = { root, context, names: lists.map(list => list.name) };
+        return true;
+      },
+      hide() { current = null; return true; },
+      active() { return current !== null; },
+      context() { return current ? current.context : null; },
+      names() { return current ? current.names : []; }
+    };
+  };
   vm.runInNewContext(PANEL, {
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1', hash },
@@ -165,7 +230,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       createLists: (...args) => {
         if (breakListsNow) throw new Error('列表模块没有起来：宿主环境缺失');
         return createLists(...args);
-      }
+      },
+      createOnlineMenu
     }
   });
 
@@ -185,6 +251,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 每一次真的发到 MAIN 的取图请求都记下来：「命中缓存就不请求」这条只能靠它证明。
   const coverCalls = [];
   let coverAnswerNow = coverAnswer;
+  // #41：菜单上下文（右键的是哪首歌）。默认就是夹具参数里的那一首；测试可以改成函数，
+  // 让第 n 次询问给出不同答案（「第一次还没捕获到、重试时才有」正是真机现场）。
+  let contextAnswerNow = contextAnswer;
+  let contextDefault = contextHash ? { hash: contextHash, name: contextName || contextHash } : null;
+  const contextCalls = [];
   // 应答的内容在**那一刻**就定下来（真机上 MAIN 收到请求就照当时的队列回答），
   // 之后只是送达时间被扣住。否则「扣住的旧应答」会读到测试后来改过的队列，竞态就假了。
   const build = message => message.action === 'snapshot'
@@ -210,9 +281,23 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
           ? (coverCalls.push({ ...message.payload }), typeof coverAnswerNow === 'function'
             ? { ok: true, hash: message.payload?.hash, ...(coverAnswerNow(message.payload) ?? { kind: 'missing' }) }
             : { ok: true, hash: message.payload?.hash, kind: 'missing' })
-          : { ok: false, error: 'unsupported action' };
+          // #41：MAIN 侧包装捕获到的「最近一次宿主右键的歌曲身份」。拿不到时必须照实说 null
+          // （首次右键、或菜单不是从歌曲行开出来的），隔离层据此决定等一等还是什么都不加。
+          : message.action === 'context'
+            ? (contextCalls.push(true), (() => {
+              const answer = typeof contextAnswerNow === 'function'
+                ? contextAnswerNow(contextCalls.length)
+                : { hash: contextDefault?.hash, name: contextDefault?.name };
+              if (!answer || !answer.hash) return { ok: true, context: null, skippedRestores: 0 };
+              return { ok: true, context: { hash: answer.hash, name: answer.name ?? answer.hash }, skippedRestores: 0 };
+            })())
+            : { ok: false, error: 'unsupported action' };
   const send = (message, result) => panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
   const respond = item => send(item.message, build(item.message));
+  // #41：把 context 应答扣在手里。真机上 MAIN 要先把「这一次右键的是哪首歌」记下来才回答，
+  // 这段时间里用户可能已经关掉菜单又开了另一个 —— 扣住应答才能确定性地造出这个先后。
+  let holdContextNow = false;
+  const heldContext = [];
   const answer = () => {
     for (const item of requests.splice(0, requests.length)) {
       // 桥丢了这一条：请求被吞掉，永远等不到应答，最终只由 capability() 的 5s 超时兜住。
@@ -220,6 +305,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       if (dropped) continue;
       // 扣住的是**这一刻算出来的**应答：送达可以晚，内容不许跟着后来改的队列变。
       if (holdSnapshots && item.message.action === 'snapshot') { heldSnapshots.push({ message: item.message, result: build(item.message) }); continue; }
+      if (holdContextNow && item.message.action === 'context') { heldContext.push({ message: item.message, result: build(item.message) }); continue; }
       respond(item);
     }
   };
@@ -292,6 +378,43 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // #21：扣住 / 放开 capability 快照应答，用来决定「在飞的 queueOffer 应答」什么时候回来。
     holdSnapshots: on => { holdSnapshots = on === true; },
     pendingSnapshots: () => heldSnapshots.length,
+    // ---- #41：在线菜单 ----
+    // 宿主渲染出自己的 .context-menu 节点（右键了一行歌）。返回那个节点，测试可以据此断言
+    // 我们的项挂在哪个菜单上、被换掉之后旧项有没有跟着消失。
+    mountMenu() {
+      const root = node('div');
+      root.className = 'context-menu';
+      // 宿主的菜单里本来就有自己的项：够 buildItem 挑一个模板克隆（真实形状：图标 + 文案 + 图标）。
+      const list = node('ul');
+      const sample = node('li');
+      sample.append(node('i'), document.createTextNode('添加到歌单'), node('i'));
+      const more = node('li');
+      more.append(document.createTextNode('分享'));
+      list.append(sample, more);
+      root.append(list);
+      menuRootNode = root;
+      return root;
+    },
+    // 宿主把菜单关掉：节点从文档上摘下来。
+    unmountMenu() { if (menuRootNode) menuRootNode.remove(); menuRootNode = null; },
+    menuRoot: () => menuRootNode,
+    // #41：每一次真的往菜单里注入都留一条记录（挂到哪个节点、绑的是哪首歌、五个列表名）。
+    menuShows: () => menuShows,
+    // 面板写进 dataset.menu 的那份菜单取证：活跃与否、当前绑的是哪首歌、有没有拿不到上下文。
+    menuView: () => { try { return JSON.parse(box.dataset.menu); } catch { return null; } },
+    contextCalls: () => contextCalls.length,
+    // 让第 n 次上下文询问给出指定答案（null / '' 表示「这一次还没捕获到」）。
+    setContextAnswer: fn => { contextAnswerNow = fn ?? null; },
+    setContext: value => { contextDefault = value ? { hash: value.hash, name: value.name ?? value.hash } : null; },
+    // 扣住 / 放开 context 应答：用来造「应答落地之前菜单已经换成另一个节点」（#41 的迟到应答）。
+    holdContext: on => { holdContextNow = on === true; },
+    pendingContext: () => heldContext.length,
+    releaseContext: function releaseContext() {
+      holdContextNow = false;
+      const batch = heldContext.splice(0, heldContext.length);
+      for (const item of batch) send(item.message, item.result);
+      return batch.length;
+    },
     // 放开被扣住的应答。顺序可指定：真机上两条观测谁先落地只差一点点时间，
     // 而「取消自己的那次往返」与「取消之后又发起的观测」谁先回来，正是 #21 的分水岭。
     // newest-first（默认）= 后发的那条先落地，也就是观测应答抢在 dismiss 落地之前回来。
@@ -1999,6 +2122,63 @@ test('playing a local song never asks for a cover: that path has its own metadat
   // #31（7u）：画列表与点播都不许发：本地歌没有一条能走 /privilege/lite。
   assert.equal(ui.coverPosts(), 0, '本地歌一次取图都不许发');
   assert.deepEqual(ui.coverCalls, [], '也不许进能力层的 cover 分支');
+});
+
+// ---- #41：右键菜单拿到的到底是哪一首歌 ----
+//
+// 真机现场：右键「一生有你」，点「列表 4」，写进去的是上一次右键的「晴天」。
+// 这一层的原因不是菜单模块记错了身份（那个由 test/menu-lists.test.mjs 钉住），
+// 而是 menuTick 在「菜单已经出现在页面上」与「MAIN 回答这一次右键是哪首歌」之间
+// 有两个可以出错的窗口：第一次右键时上下文还没捕获到（于是静默没有插件项），
+// 以及应答在路上的时候用户关了菜单又开了另一个（迟到的应答被挂到新菜单上）。
+
+test('a menu whose context was not captured yet gets one more chance instead of no item at all', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  // 真机时序：宿主的菜单节点先出现，MAIN 侧的包装要到宿主真正调用 openContextMenu 之后才记下这首歌。
+  ui.setContextAnswer(count => (count === 1 ? null : { hash: 'MENU_A', name: '菜单里的歌' }));
+  const root = ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+
+  assert.equal(ui.contextCalls(), 2, '第一次没拿到上下文时要再问一次，而不是一次就放弃');
+  assert.equal(ui.menuShows().length, 1, '重试之后必须把插件项挂上');
+  assert.equal(ui.menuShows()[0].root, root, '挂在宿主真渲染出来的那个菜单节点上');
+  assert.equal(ui.menuShows()[0].context.hash, 'MENU_A', '绑的是这次右键的那首歌');
+  assert.equal(ui.menuView().contextMissing, false);
+  assert.deepEqual(ui.menuShows()[0].names, ['列表 1', '列表 2', '列表 3', '列表 4', '列表 5']);
+});
+
+test('an answer that arrives after the menu was replaced never lands on the new menu', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  // 第一次右键：请求发出去了，MAIN 的应答还没回来。
+  ui.setContext({ hash: 'OLD_SONG', name: '上一次右键的歌' });
+  ui.holdContext(true);
+  const first = ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.pendingContext(), 1, '这一条应答被扣在手里');
+
+  // 用户关掉菜单，又右键了另一首：页面上的 .context-menu 已经是另一个节点。
+  ui.unmountMenu();
+  ui.setContext({ hash: 'NEW_SONG', name: '这一次右键的歌' });
+  const second = ui.mountMenu();
+  ui.releaseContext();
+  await ui.flush();
+
+  assert.equal(first.isConnected, false);
+  assert.equal(ui.menuShows().length, 0, '迟到的应答不许把上一首挂到此刻屏幕上的菜单里');
+  assert.equal(
+    ui.menuShows().filter(show => show.root === second && show.context?.hash === 'OLD_SONG').length,
+    0,
+    '新菜单上一次都不许被上一次右键的身份染上'
+  );
+
+  // 下一次观测问到的才是这一首歌。
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.menuShows().length, 1);
+  assert.equal(ui.menuShows()[0].root, second);
+  assert.equal(ui.menuShows()[0].context.hash, 'NEW_SONG', '挂上去的必须是屏幕上这首歌');
 });
 
 // ---- #35：歌词是宿主的第二个 BrowserWindow，同一个 dist/index.html，只是 hash 不同 ----

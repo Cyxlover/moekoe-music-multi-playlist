@@ -453,3 +453,97 @@ test('buildItem falls back to the first menu item and never invents a scope attr
   assert.match(item.textContent, /添加到播放列表/);
   assert.equal(item.attributes.filter(attr => attr.name.startsWith('data-v-')).length, 0, '没有作用域属性就不编一个');
 });
+
+// ---- 本票（#41）：右键写进去的必须是**这一次**右键的那首歌 ----
+// 真机现场：右键「一生有你」→ 点「列表 4」，列表 4 里多出来的是上一次右键的「晴天」；
+// 连续右键五行，面板上的 menu.context 五次全是同一首。根因是身份经模块级闭包传，
+// 而宿主换行时可能复用同一个 .context-menu 节点。
+
+test('the same menu node reused for another song rebinds the item instead of keeping the old song', async () => {
+  const dom = createDom();
+  const picked = [];
+  const menu = createOnlineMenu({
+    document: dom.document,
+    onPick: async (index, bound) => { picked.push({ index, hash: bound.hash }); return { ok: true, outcome: { status: 'appended' } }; },
+    onDecide: async () => ({ ok: true })
+  });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+
+  menu.show(host.root, FIVE_LISTS, { hash: 'A', name: 'A 歌' });
+  assert.equal(menu.context().hash, 'A');
+  const first = addedItem(host.ul);
+  assert.equal(directItems(host.ul).filter(item => item.getAttribute(ITEM_ATTR) !== null).length, 1);
+
+  // 宿主复用同一个 div.context-menu，只把里面的内容换成另一首（真机上的实际形状）。
+  menu.show(host.root, FIVE_LISTS, { hash: 'B', name: 'B 歌' });
+  assert.equal(menu.context().hash, 'B', '同一次打开里换了歌，上下文必须是新的那一首');
+  assert.equal(directItems(host.ul).filter(item => item.getAttribute(ITEM_ATTR) !== null).length, 1, '仍然只有一项');
+  const second = addedItem(host.ul);
+  assert.notEqual(second, first, '换了歌就整项重建，不能留着旧项');
+
+  click(second.querySelectorAll('[' + ENTRY_ATTR + ']')[0]);
+  await tick();
+  assert.deepEqual(picked, [{ index: 0, hash: 'B' }], '点的是 B 那一行，写进去的就必须是 B');
+});
+
+test('a menu item built for one song never writes another song even after the menu moves on', async () => {
+  const dom = createDom();
+  const picked = [];
+  let releaseFirst = null;
+  const menu = createOnlineMenu({
+    document: dom.document,
+    // 第一次点选故意挂在半路：这段窗口就是真机上「保存还没回来，用户又右键了另一行」。
+    onPick: async (index, bound) => {
+      picked.push({ index, hash: bound.hash });
+      if (picked.length === 1) await new Promise(resolve => { releaseFirst = resolve; });
+      return { ok: true, outcome: { status: 'appended' } };
+    },
+    onDecide: async () => ({ ok: true })
+  });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+
+  menu.show(host.root, FIVE_LISTS, { hash: 'A', name: 'A 歌' });
+  const firstItem = addedItem(host.ul);
+  click(firstItem.querySelectorAll('[' + ENTRY_ATTR + ']')[1]);
+  await tick();
+
+  // 保存还在飞的时候，宿主把菜单挪到了另一首上。
+  menu.show(host.root, FIVE_LISTS, { hash: 'B', name: 'B 歌' });
+  releaseFirst();
+  await tick();
+
+  assert.deepEqual(picked, [{ index: 1, hash: 'A' }], '写入目标在点击那一刻就定死了，之后换菜单也不改');
+  assert.equal(hintText(addedItem(host.ul)), '', '旧应答不许把提示画到新菜单上');
+});
+
+test('a conflict row asked about one song never lingers on the next song', async () => {
+  const dom = createDom();
+  const decided = [];
+  const menu = createOnlineMenu({
+    document: dom.document,
+    onPick: async () => ({ ok: true, outcome: { status: 'conflict', existing: { source: 'cloud' }, at: 0 } }),
+    onDecide: async (index, choice, bound) => { decided.push({ index, choice, hash: bound.hash }); return { ok: true, outcome: { status: 'replaced' } }; }
+  });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+
+  menu.show(host.root, FIVE_LISTS, { hash: 'A', name: 'A 歌' });
+  click(addedItem(host.ul).querySelectorAll('[' + ENTRY_ATTR + ']')[0]);
+  await tick();
+  const choices = addedItem(host.ul).querySelectorAll('[' + CONFLICT_ATTR + '-choice]');
+  assert.equal(choices.length, 3, '先摆出三种选择');
+
+  // 用户还没选，宿主把同一个菜单节点挪到了另一首上：A 的三选行必须整块消失，
+  // 否则用户会对着 B 的菜单替 A 做决定。
+  menu.show(host.root, FIVE_LISTS, { hash: 'B', name: 'B 歌' });
+  const fresh = addedItem(host.ul);
+  assert.equal(fresh.querySelectorAll('[' + CONFLICT_ATTR + ']').length, 0, '上一首的冲突行不许留在新菜单上');
+  assert.equal(hintText(fresh), '', '上一首的提示也不许带过来');
+
+  // 而真正点下去时，写的仍是当初问的那一首（绑定在注入那一刻就定死了）。
+  click(choices[1]);
+  await tick();
+  assert.deepEqual(decided, [{ index: 0, choice: 'replace', hash: 'A' }], '冲突是对 A 问的，替换也只能替换 A');
+});

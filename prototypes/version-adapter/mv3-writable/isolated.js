@@ -796,40 +796,70 @@
   // ---- 在线右键菜单：文档里出现宿主的 .context-menu 时，往里加一项「添加到播放列表」----
   // 载荷（hash/name）只在 MAIN 读得到，本层经能力层的 context 动作取回；列表名来自本层自己的会话，
   // 所以 MAIN 拿不到列表名，也替面板写不了列表。租约在注入那一刻抓，点击时过期就拒绝（规格 9）。
+  //
+  // #41：身份不再放在模块级变量里让回调去读。每次注入都把「这一项是给哪首歌的」和租约一起绑成
+  // bound 交给菜单模块，回调收到的就是当初右键的那一首 —— 两次右键交叠时也不会串成上一首。
   const menu = typeof api.createOnlineMenu === 'function' ? api.createOnlineMenu({
     document,
-    onPick: index => command(() => ui.addTo(index, menuSong(), menuLease, undefined)),
-    onDecide: (index, choice) => command(() => ui.addTo(index, menuSong(), menuLease, choice))
+    onPick: (index, bound) => command(() => ui.addTo(index, { hash: bound.hash, name: bound.name }, bound.lease, undefined)),
+    onDecide: (index, choice, bound) => command(() => ui.addTo(index, { hash: bound.hash, name: bound.name }, bound.lease, choice))
   }) : null;
-  let menuSong = () => null;
-  let menuLease = null;
   let menuRoot = null;
+  // 上一次问到的上下文：用来说明「菜单上这一项是谁」。仅用于取证与日志，不参与点击时的身份判断。
+  let menuContext = null;
+  let menuMissing = false;
 
   const reportMenu = () => {
     if (!menu) return;
     const entries = [...document.querySelectorAll('[data-moekoe-list]')].map(node => ({ index: Number(node.getAttribute('data-moekoe-list')), name: node.textContent }));
     box.dataset.menu = JSON.stringify({
       active: menu.active(), root: Boolean(menuRoot && menuRoot.isConnected),
-      names: entries.map(entry => entry.name), entries, context: menu.context()
-    });  };
+      names: entries.map(entry => entry.name), entries, context: menu.context(),
+      // #41：拿不到上下文时把事实写出来（第一次右键没有插件项的真机取证）。
+      contextMissing: menuMissing, seen: menuContext
+    });
+  };
 
+  // 一次右键里宿主的菜单节点刚出现、而 MAIN 的上下文还没被包装捕获到，是正常的时序差
+  // （#41 真机现场：第一次右键没有插件项）。这里短重试两次，而不是一次拿不到就静默放弃。
+  // 重试用的等待自己拿一个定时器句柄：面板启动轮询也用 delay()，共用同一个会让 pagehide 清错对象。
+  const CONTEXT_RETRY_MS = 120;
+  const CONTEXT_RETRIES = 2;
+  let menuRetryTimer = null;
+  const menuDelay = ms => new Promise(resolve => { menuRetryTimer = setTimeout(resolve, ms); });
+  let menuTickBusy = false;
   const menuTick = async () => {
+    if (menuTickBusy) return;
+    if (!menu || closed || !view || view.ok !== true) return;
+    const root = document.querySelector('.context-menu');
+    if (!root) { if (menu.active()) { menu.hide(); menuRoot = null; menuContext = null; reportMenu(); } return; }
+    menuTickBusy = true;
     try {
-      if (!menu || closed || !view || view.ok !== true) return;
-      const root = document.querySelector('.context-menu');
-      if (!root) { if (menu.active()) { menu.hide(); menuRoot = null; reportMenu(); } return; }
-      if (menu.active() && menuRoot === root) return;
-      const answer = await capability('context');
-      // 宿主菜单不是从歌曲行开出来的（或尚未捕获到上下文）时什么都不加：宁可不出现，也不猜身份。
-      if (answer.ok !== true || !answer.context || !answer.context.hash) return;
+      let answer = null;
+      for (let attempt = 0; attempt <= CONTEXT_RETRIES; attempt += 1) {
+        answer = await capability('context');
+        if (answer.ok === true && answer.context && answer.context.hash) break;
+        answer = null;
+        if (attempt < CONTEXT_RETRIES) await menuDelay(CONTEXT_RETRY_MS);
+        // 等的这段时间里用户可能已经关掉了菜单：那就不再为它忙了。
+        if (closed) return;
+      }
+      // 菜单不是从歌曲行开出来的（或始终没捕获到上下文）时什么都不加：宁可不出现，也不猜身份。
+      if (!answer) { menuMissing = true; reportMenu(); return; }
+      // 宿主在这段时间里可能已经换了一个菜单节点（关掉又打开、或换了一行重画）：
+      // 迟到的应答只能作废，绝不能挂到此刻屏幕上的那个菜单上。
+      if (document.querySelector('.context-menu') !== root) return;
+      menuMissing = false;
+      menuContext = { hash: answer.context.hash, name: answer.context.name };
       menuRoot = root;
-      menuSong = () => ({ hash: answer.context.hash, name: answer.context.name });
-      menuLease = ui.lease();
-      menu.show(root, view.lists, { hash: answer.context.hash, name: answer.context.name });
+      // 上下文与租约一起交给菜单模块，成为这一项自己的身份（#41）。
+      menu.show(root, view.lists, { hash: answer.context.hash, name: answer.context.name, lease: ui.lease() });
       reportMenu();
     } catch (error) {
       // 真实错误不该静默：写进面板输出，测试与用户都看得到，而不是让菜单悄悄少一项。
       output.textContent = '菜单操作失败：' + reasonOf(error);
+    } finally {
+      menuTickBusy = false;
     }
   };
 
@@ -907,10 +937,13 @@
     closed = true;
     if (timer) clearTimeout(timer);
     if (mutationTimer !== null) { clearTimeout(mutationTimer); mutationTimer = null; }
-    bindDocumentKeys(false);
+    // 菜单上下文的重试等待也要停：页面都要走了，再醒来只会往一个已卸载的菜单上挂东西。
+    if (menuRetryTimer) clearTimeout(menuRetryTimer);
     window.removeEventListener('message', receive);
     observer.disconnect();
     menu?.hide();
+    menuRoot = null;
+    menuContext = null;
     for (const entry of pending.values()) clearTimeout(entry.timeout);
     pending.clear();
     try { await ui?.close(); } catch { /* 卸载清理失败不影响页面 */ }
