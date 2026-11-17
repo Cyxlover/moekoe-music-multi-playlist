@@ -1812,3 +1812,24 @@ test('browsing a list starts warming covers in the background, without a word in
   assert.equal(ui.coverCalls[0].hash, 'P1', '按列表顺序开始');
   assert.equal(outputOf(ui.box), '', '预热是后台的事，不许写进结果行');
 });
+
+test('playing a local song never asks for a cover: that path has its own metadata', async () => {
+  // 合并时被抓到的缺陷：本地歌也被送去 /privilege/lite 取封面。
+  // 那条接口只认在线 hash；本地 hash 打过去多半回 200 + 空 image，会写脏 7 天负缓存，
+  // 还会让播放路径白等到预算用完。本地歌的封面由宿主自己的入口负责，不在这条路径上。
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(local('LOCAL_A', '本地 A'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const [second] = named(ui.box, '列表 2');
+  await second.click(); await ui.flush();
+  const [song] = named(ui.box, '本地 A', 'button');
+  await song.click(); await ui.flush();
+  assert.deepEqual(ui.plays, [{ source: 'local', id: 'LOCAL_A', hash: 'LOCAL_A', name: '本地 A' }], '本地歌照常播放');
+  assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'LOCAL_A' }, '结果仍是播放成功，不是超时');
+  // 打开列表（预热）与点播都不许发：本地歌没有一条能走 /privilege/lite。
+  assert.equal(ui.coverPosts(), 0, '本地歌一次取图都不许发');
+  assert.deepEqual(ui.coverCalls, [], '也不许进能力层的 cover 分支');
+});

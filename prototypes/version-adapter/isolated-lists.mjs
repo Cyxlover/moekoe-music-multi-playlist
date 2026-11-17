@@ -110,7 +110,11 @@ export function createLists({ capability, worker }) {
   }
 
   // 播放路径：先查缓存，未命中才取。任何失败都只是「没有封面」，绝不影响这次播放。
-  async function coverFor(hash, name) {
+  // 本地歌与云盘歌**一条都不许问** `/privilege/lite`：那条接口只认在线 hash，
+  // 别的来源打过去要么 200 + 空 image（写脏 7 天负缓存），要么把播放白拖到预算用完；
+  // 这两种来源的封面由宿主自己的播放入口带（票面「不做」清单：不碰它们的元数据）。
+  async function coverFor(hash, name, source) {
+    if (source !== 'online') return null;
     const cached = cachedCover(hash);
     if (cached) return typeof cached.url === 'string' ? cached.url : null;
     return fetchCover(hash, name);
@@ -129,7 +133,10 @@ export function createLists({ capability, worker }) {
     let items = [];
     try {
       signature = warmSignature();
-      items = session.items(session.view().browsing).map(item => ({ hash: item.hash, name: item.name }));
+      // 只预热在线歌：本地与云盘条目的 hash 永远查不到封面（还会写脏负缓存、白占名额）。
+      items = session.items(session.view().browsing)
+        .filter(item => item.source === 'online')
+        .map(item => ({ hash: item.hash, name: item.name }));
     } catch { return; }
     if (signature === warmKey) return;
     warmKey = signature;
@@ -493,7 +500,8 @@ export function createLists({ capability, worker }) {
       await session.close();
     },
     // 播放前取封面：命中缓存就不发请求；任何失败都只是 null，调用方照常播放（票 #27 验收 3、4）。
-    cover: (hash, name) => coverFor(hash, name),
+    // 非在线来源直接回 null，连等都不等（票面只授权在线歌走 /privilege/lite）。
+    cover: (hash, name, source) => coverFor(hash, name, source),
     // 面板每画一次列表就调一次：签名没变就是空转，切列表/换账号/卸载都会让旧轮立即停。
     prewarm
   };
