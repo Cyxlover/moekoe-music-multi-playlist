@@ -188,3 +188,27 @@
 
 **判定**：**缺陷**（歌词窗口第二个面板 + 能力桥超时；用户关掉歌词窗口前会一直看到一条红色失败文案）。截图 `e14-lyrics-window.png` 56646 B `AB52E9487DC840BD057FB6906D1742C24579E63D8B8FD01516EE539BD4E6708E`（可清楚看到歌词窗口右下的失败面板）。
 **未验证（观测手段限制）**：点第二次「词」后 CDP `/json/list` 仍是 2 个 page target、歌词 target `visibilityState` 仍为 `visible`，所以「关闭歌词窗口后第二个面板是否消失」本轮没测到（宿主疑似把窗口隐藏而非销毁，需要窗口级 `visible:false` 或桌面 UIA 才能判断）。
+
+## 9. E10 本地歌 / 云盘歌（无法观测：本客户端没有这两类来源的数据与入口）
+
+**怎么触发**：`#/library`（导航栏「音乐库」）。
+
+**看到什么**：
+
+- 页面自上而下只有：账号卡（约定 / Lv.7 / 603 小时 49 分钟听歌时长 / 关注 1 / 粉丝 0 / 好友 0）、「我喜欢听」16 张歌曲卡（雨痕/魏晨、四点的海棠花未眠/渡、secret base ~君がくれたもの~、爱丫爱丫/BY2、万物不如你/张杰…）、以及 5 个入口按钮 `我创建的歌单 / 我收藏的歌单 / 我收藏的专辑 / 我关注的歌手 / 我关注的好友`；
+- 全页 `div.li`（歌曲行）计数 **0**，没有「本地音乐」「云盘」区块或标签；
+- 本轮采到的宿主队列里 `source` 字段全部为 `undefined`（491 条那次逐条统计），没有 `local`/`cloud` 样本可点。
+
+**判定**：**无法观测**。本机未配置本地音乐目录、也没有云盘歌曲，因此「本地/云盘歌该不该出『添加到播放列表』」与「不该取封面」这两条都**没有可执行的触发路径**，本轮不给通过也不给缺陷。截图 `e10-library.png` 348332 B `6BDBB36813FF147B9EB2FB9053FB86AA2632FC25E5F1FCE67AD1DF4A2F3AC07C`。
+**旁证（源码层，非运行证据）**：装包 `capability-main.js` 的 `coverFor` 只在来源为在线时取图（#27 的 `4e71b77 fix(7s): 本地与云盘歌不再拿去取封面`），右键菜单注入点要求 `context` 带 `hash`（`isolated.js:756-774`），但**没有运行证据**说明本地/云盘歌到底会不会出现该菜单项。
+
+## 10. 本轮新踩到的坑（追加到 7k 的十二条之后）
+
+13. **多 page target 时必须按 target id 显式 attach**：点「桌面歌词」后 `/json/list` 出现第二个 page target，`p-lib.mjs` 的 `contexts()` 靠 `auxData.frameId === s.target.id` 选主页面，`open()` 一旦挂到歌词窗口，后续 `location.hash` 写入、DOM 断言、截图**全部落在歌词窗口上**（本轮就这样把 `#/library` 写进了歌词窗口，还误判成「主窗口没有 header」）。判别办法：先按 `hasHeader/hasPlayerBar` 或 `dataset.ready.ok` 确认是哪个窗口，再 attach。
+14. **打开桌面歌词会让主窗口一起进 `#/lyrics`**：两个 page target 一度**同时**渲染歌词页、都没有 `.app-header`；关掉歌词窗口后主窗口才回到原路由。想确认「第二个面板」必须读**歌词窗口那个 target**，不能读主窗口。
+15. **`process.exit(0)` 会吞掉 stdout**：管道下用 `process.exit(0)` 收尾时本轮两次出现「no tool output」；改成自然结束或用 `process.exitCode`。
+16. **`pressEsc` 在子菜单 hover 时必超时**：`Input.dispatchKeyEvent` 抛 `Error: timeout`；先 `Input.dispatchMouseEvent{mouseMoved,20,20}` 把指针移开再发 Escape。
+17. **`jsonEval` 的返回值已经是对象**：再 `JSON.parse` 会抛 `SyntaxError: "[object Object]" is not valid JSON`；页内注入脚本必须自己 `JSON.stringify(...)` 后返回。
+18. **批量模式下点行左侧空白会变成「全选」**：判断是否已在批量模式要用 `.batch-action-btn` 的 `active` 类，不要看点中行数。
+19. **同一路由两次进入，按钮坐标会变**：专辑/歌单详情页的「播放」按钮本轮实测在 `(451,290)`、`(439,268)`、`(408,271)` 三个位置都出现过；点击前必须现算 `getBoundingClientRect()` 并 `elementFromPoint` 校验命中元素。
+20. **插件目录可能被外部删除**：20:00:51 `extensions` 目录被改，`extensions\moekoe-multi-playlist\` 整个消失，20:02 客户端重启后日志只有第三方插件的「成功加载插件」行。**排查任何「插件不生效」前，先核对 `extensions\moekoe-multi-playlist\` 是否存在、六文件 SHA 是否仍等于 `29790c38…` 那个包**。
