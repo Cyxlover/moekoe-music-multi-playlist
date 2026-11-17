@@ -3,6 +3,10 @@
 // <安装目录>/resources/app.asar/dist/index.html；按协议 + 安装同形路径判定，不依赖任何测试夹具
 // 专用的全局钩子（真实客户端没有那些全局）。
 const fileMainWindow = location.protocol === 'file:' && /\/resources\/app\.asar\/dist\/index\.html$/.test(location.pathname);
+// #35：歌词窗口是同一个 dist/index.html 加 `#lyrics`（appServices.js:239-240 的第二个 BrowserWindow）。
+// match pattern 不能按 hash 过滤，注入必然发生，所以这里先判掉：连 message 监听与菜单定时器都不装，
+// 一个能力调用都不接 —— 那个窗口里 PlayerControl 没挂载，接了也只能一路超时。
+if (isLyricsWindow(location)) return;
 if ((location.hostname !== '127.0.0.1' && !fileMainWindow) || window.__moekoeCapabilityBridge) return;
 window.__moekoeCapabilityBridge = true;
 

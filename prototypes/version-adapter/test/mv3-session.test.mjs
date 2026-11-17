@@ -77,7 +77,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     const asarFixture = ['asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
     const realPreload = scenario === 'native-entry' ? await writeAsarEntry(archiveBytes, ['electron', 'preload.cjs'], path.join(profile, 'real-preload.cjs')) : null;
     if (realPreload) assert.equal(realPreload.sha256, '5512b071870549a82ab7e35200df8148bac5ab29e1eaac9c4f2c59adb220eae6');
-    const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'lists-file-host'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), ['file-narrow', 'lists-file-host'].includes(scenario), scenario === 'lists-file-host') : '');
+    const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'lists-file-host', 'lists-file-lyrics'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), ['file-narrow', 'lists-file-host', 'lists-file-lyrics'].includes(scenario), scenario === 'lists-file-host') : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
     const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || realPreload?.path || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -298,6 +298,29 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     // 载入路径与安装同形：<profile>/renderer/target/resources/app.asar/dist/index.html，
     // 里面是真实 1.7.2 dist。这里证明「装进 app 之后能在 file 页注入并跑通能力层与 Worker 往返」，
     // 不是真实客户端已验证（真实安装与真实出声交给 7c/7d）。
+    if (scenario === 'lists-file-lyrics') {
+      const file = result.file;
+      const dump = JSON.stringify({ first: file.first, later: file.later, capability: file.capability, consoleLog: file.consoleLog });
+      // 这一条对应真机上用户看到的窗口：同一个 dist/index.html、同一份扩展，只多一个 #lyrics。
+      assert.equal(file.first.protocol, 'file:', dump);
+      assert.ok(file.first.pathname.endsWith('/resources/app.asar/dist/index.html'), file.first.pathname);
+      // 实测：宿主自己的路由会把 loadFile 的 `#lyrics` 归一成 `#/lyrics`（页面控制台留了 `完整的路由地址: /lyrics`）。
+      // 这两种写法都得认 —— 所以判据是「路由第一段是 lyrics」，不是「hash 恰好等于 #lyrics」。
+      assert.ok(['#lyrics', '#/lyrics'].includes(file.first.hash), 'hash 既不是 #lyrics 也不是 #/lyrics：' + dump);
+      assert.equal(file.first.fixtureSandbox, true, '夹具自己没跑起来，这条用例证明不了什么：' + dump);
+      // 正向对照：宿主应用真的挂起来了 —— 所以「没有面板」是守卫生效，不是页面空转。
+      assert.equal(file.first.appNode, true, dump);
+      assert.equal(file.first.appMounted, true, '宿主的 Vue 应用没有挂载，安静就没有意义：' + dump);
+      // 断言全是「没有」：面板节点、桥标志、能力回应。
+      assert.equal(file.first.panelCount, 0, dump);
+      assert.equal(file.first.widgetCount, 0, dump);
+      assert.equal(file.first.bridge, false, 'MAIN 世界的桥不该在歌词窗口里装起来：' + dump);
+      assert.equal(file.later.panelCount, 0, '等过三个轮询周期仍然不许出现面板：' + dump);
+      assert.equal(file.later.bridge, false, dump);
+      assert.equal(file.capability.answered, false, '歌词窗口里不该有任何能力回应（真机上那句“通信超时”就是这么来的）：' + dump);
+      assert.equal(result.blockedRequests, 0, dump);
+      return;
+    }
     if (scenario === 'lists-file-host') {
       const file = result.file;
       const dump = JSON.stringify({ geography: file.geography, sourceRead: file.sourceRead, pageOriginProbe: file.pageOriginProbe, wildcardProbe: file.wildcardProbe, mismatchProbe: file.mismatchProbe, worlds: file.worlds, waitError: file.waitError, consoleLog: file.consoleLog });
@@ -1069,3 +1092,4 @@ test('a queue with local and cloud entries keeps their sources, refuses a missin
 test('a cloud resolve still in flight when the account switches is rejected as stale and does not repaint the record', { timeout: 150000 }, () => sessionTest('lists-cloud-account'));
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));
 test('the writable extension injects into the production-shaped file:// main window and round-trips the capability layer and the worker', { timeout: 150000 }, () => sessionTest('lists-file-host', undefined, { sessionTimeoutMs: 120000 }));
+test('the lyrics window (same dist, #lyrics) gets no panel, no bridge and no capability answer', { timeout: 150000 }, () => sessionTest('lists-file-lyrics', undefined, { sessionTimeoutMs: 120000 }));

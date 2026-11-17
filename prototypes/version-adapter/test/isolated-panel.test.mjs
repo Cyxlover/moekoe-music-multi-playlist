@@ -35,7 +35,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null, hash = '' } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   // 封面缓存是**独立**的存储键（票 #27）：它和列表文档互不覆盖，测试要能分别预置。
   const coverKey = 'moekoe-multi-playlist:covers';
@@ -72,6 +72,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   let spot = 0;
   let stalled = false;
   const sample = () => { if (now && playingNow && !stalled) spot += 0.3; return spot; };
+  // #35：歌词窗口里这支内容脚本一行都不许动，所以「动了没有」要能从三处独立看出来：
+  // 建了几个 DOM 节点、发了几条能力请求（requests）、Worker 说了几句话（messages），
+  // 以及存储被读写了几次（storageOps，下面 chrome.storage 的桩里计数）。
+  let createdNodes = 0;
+  let storageOps = 0;
   globalThis.chrome = {
     runtime: {
       id,
@@ -86,8 +91,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       })
     },
     storage: { local: {
-      get: async name => (name in store ? { [name]: structuredClone(store[name]) } : {}),
-      set: async value => { Object.assign(store, structuredClone(value)); }
+      get: async name => { storageOps += 1; return name in store ? { [name]: structuredClone(store[name]) } : {}; },
+      set: async value => { storageOps += 1; Object.assign(store, structuredClone(value)); }
     } }
   };
   await import(`${WORKER}?v=${Math.random()}`);
@@ -130,7 +135,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     activeElement: null,
     listeners: [],
     querySelector: () => null,
-    createElement: tag => { const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
+    createElement: tag => { createdNodes += 1; const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
     body: { append(node) { appended.push(node); } },
     addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
     removeEventListener(name, fn, capture) {
@@ -143,7 +148,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   class MutationObserver { constructor(fn) { observed = fn; } observe() {} disconnect() {} }
   vm.runInNewContext(PANEL, {
     window, document, MutationObserver,
-    location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
+    location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1', hash },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
     // 排过的延时都要留痕：取图预算是「排了多久」，而不是「真的等到了」——
     // 应答一到就把定时器清掉，等到了反而看不见。
@@ -251,6 +256,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 启动阶段整个起不来（列表模块抛异常），面板与结果行必须仍然出现。
     setBreakLists: on => { breakListsNow = on === true; },
     appended,
+    // #35：歌词窗口里这些必须全是 0 / 空 —— 建过的节点、存储读写、以及 Worker 说过的话。
+    created: () => createdNodes,
+    storageOps: () => storageOps,
     runBridgeTimeouts: () => {
       for (const [timerKey, item] of [...timers.entries()]) {
         if (item.ms >= BRIDGE_TIMEOUT_MS) { timers.delete(timerKey); item.fn(); }
@@ -1834,4 +1842,43 @@ test('playing a local song never asks for a cover: that path has its own metadat
   // #31（7u）：画列表与点播都不许发：本地歌没有一条能走 /privilege/lite。
   assert.equal(ui.coverPosts(), 0, '本地歌一次取图都不许发');
   assert.deepEqual(ui.coverCalls, [], '也不许进能力层的 cover 分支');
+});
+
+// ---- #35：歌词是宿主的第二个 BrowserWindow，同一个 dist/index.html，只是 hash 不同 ----
+//
+// 现场的机制（源码确认，见 docs/validation/ticket-7x3-lyrics-window.md）：
+// appServices.js:239-240 `lyricsWindow.loadFile(path.join(__dirname,'../dist/index.html'), { hash: 'lyrics' })`
+// → URL 是 .../dist/index.html#lyrics。match pattern 不能按 hash 过滤，所以注入一定会发生；
+// 而那个窗口是 #/lyrics 路由、PlayerControl 没挂载，能力调用只会一直超时。
+// 于是隔离世界必须自己判掉：不建节点、不发能力调用、不读写存储（连 Worker 都不问）。
+
+test('the lyrics window gets no panel, no capability call and no storage access', async () => {
+  const ui = await panel({ hash: '#lyrics', host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  assert.equal(ui.appended.length, 0, '歌词窗口里不许把面板挂到 body');
+  assert.equal(ui.created(), 0, '歌词窗口里一个节点都不许建');
+  assert.equal(ui.box.dataset.ready, undefined, '不许进到 ready 状态');
+  assert.deepEqual(ui.requests, [], '歌词窗口里一次能力调用都不许发（现在这些都会超时）');
+  assert.equal(ui.coverPosts(), 0, '取图请求也一条都不许发');
+  assert.deepEqual(ui.messages, [], '也不许去问 Worker');
+  assert.equal(ui.storageOps(), 0, '一次 chrome.storage 读写都不许有');
+  assert.equal(ui.doc(), undefined, '不许建列表文档');
+});
+
+test('the #/lyrics form is dropped the same way as #lyrics', async () => {
+  // 宿主今天写的是 `{ hash: 'lyrics' }`（无斜杠），但 Vue 路由形式是 `#/lyrics`；两种都是歌词窗口。
+  const ui = await panel({ hash: '#/lyrics', host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  assert.equal(ui.appended.length, 0);
+  assert.equal(ui.created(), 0);
+  assert.deepEqual(ui.requests, []);
+  assert.equal(ui.storageOps(), 0);
+});
+
+test('an empty hash and a query-only hash still mount the panel', async () => {
+  // 反向约束：判据是「是不是歌词窗口」，不是「hash 为不为空」——主窗口可能带查询串的 hash 路由。
+  for (const hash of ['', '#/?x=1', '#/home']) {
+    const ui = await panel({ hash, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+    assert.equal(ui.appended.length, 1, `hash=${JSON.stringify(hash)} 时面板必须挂上`);
+    assert.equal(JSON.parse(ui.box.dataset.ready).lists.length, 5, `hash=${JSON.stringify(hash)} 时五列表必须读出来`);
+    assert.equal(ui.created() > 0, true);
+  }
 });
