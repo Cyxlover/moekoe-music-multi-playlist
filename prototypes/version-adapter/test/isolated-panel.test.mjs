@@ -102,10 +102,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const BRIDGE_TIMEOUT_MS = 5000;
   const runTimers = () => {
     const due = [...timers.entries()].filter(([, item]) => item.ms < BRIDGE_TIMEOUT_MS);
-    for (const [id, item] of due) { timers.delete(id); timerLog.push(item.ms); item.fn(); }
+    for (const [id, item] of due) { timers.delete(id); item.fn(); }
   };
-  // 排过哪些延时：#27 的预热间隔（350ms）只能靠这份流水证明它真的排过。
-  const timerLog = [];
   const timerScheduled = [];
   const requests = [];
   let coverPosted = 0;
@@ -147,8 +145,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
-    // 排过的延时都要留痕：预算（600ms）与预热间隔（350ms）都是「排了多久」，
-    // 而不是「真的等到了」——应答一到就把定时器清掉，等到了反而看不见。
+    // 排过的延时都要留痕：取图预算是「排了多久」，而不是「真的等到了」——
+    // 应答一到就把定时器清掉，等到了反而看不见。
     setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); timerScheduled.push(ms); return timerId; },
     clearTimeout: id => { timers.delete(id); },
     __moekoeLists: {
@@ -228,13 +226,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       await new Promise(resolve => setImmediate(resolve));
       runTimers();
     }
-    // 收尾：预热是「取一张 → 睡 350ms → 再取一张」，最后一轮定时器跑完后还会再发一条请求，
-    // 只补一次 answer() 收不干净它。多走几轮，请求才不会悬在测试断言之后。
-    for (let i = 0; i < 4; i += 1) {
-      answer();
-      await new Promise(resolve => setImmediate(resolve));
-      runTimers();
-    }
+    // 收尾：把最后一条在途请求收干净，免得它悬在测试断言之后。
     answer();
   };
   await flush();
@@ -243,11 +235,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // #27：取图缓存要能被单独读出来（它是独立的存储键，不在列表文档里）。
     covers: () => store[coverKey],
     coverCalls,
-    // 面板一画列表就会预热，于是「点歌这一刻还要不要取图」这类断言必须先清零再观察；
-    // 而被丢掉的请求根本到不了 build()，要数「发出去几张」只能数在途请求那一侧。
-    clearCoverCalls: () => { coverCalls.length = 0; },
+    // 被丢掉的请求根本到不了 build()，要数「发出去几张」只能数在途请求那一侧。
     coverPosts: () => coverPosted,
-    timerLog,
     timerScheduled,
     setCoverAnswer: fn => { coverAnswerNow = fn ?? null; },
     // #25（7q）：同一场测试里先造失败、再造成功，才能证明「失败提示活过了成功命令」。
@@ -274,16 +263,6 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
     // 这里由测试显式点一次，避免依赖 jsdom 之外的定时器。
     async tick() { if (observed) observed([]); await flush(); },
-    // #27：把 flush 拆成单步 —— 一步 = 应答在途请求 + 跑掉一格已经排队的短延时。
-    // 预热的「一次只取一张、取完隔 350ms 再取下一张」只有按单步观察才看得见：
-    // 一次 flush 会把整轮预热跑完，串行与并发在那里长得一模一样。
-    async step() {
-      answer();
-      await new Promise(resolve => setImmediate(resolve));
-      answer();
-      await new Promise(resolve => setImmediate(resolve));
-      runTimers();
-    },
     // 只让观察器叫一次，不等 flush：用来在「一次观测还在飞」的窗口里塞进第二次 DOM 变化。
     poke() { if (observed) observed([]); },
     // 结算最早一次被扣住的写入；返回它的消息，方便测试断言「扣住的是哪一次」。
@@ -591,6 +570,9 @@ test('a cloud entry is played through the cloud source and stays distinct from t
   await named(songRows(ui.box)[0], '• X 云盘', 'button')[0].click(); await ui.flush();
   assert.deepEqual(ui.plays, [{ source: 'cloud', id: 'X', hash: 'X', name: 'X 云盘' }]);
   assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'X' });
+  // #31（7u）：预热删掉之后，「云盘不发请求」只剩播放路径这一处能钉了 —— 见下面的本地歌用例。
+  assert.equal(ui.coverPosts(), 0, '云盘歌一次取图都不许发');
+  assert.deepEqual(ui.coverCalls, [], '也不许进能力层的 cover 分支');
 });
 
 test('a local entry whose file is gone keeps its place and the panel says why it did not play', async () => {
@@ -1767,7 +1749,8 @@ test('a cover that never answers (over the 600ms budget) still plays, quietly', 
   await second.click(); await ui.flush();
   const [song] = named(ui.box, 'Z', 'button');
   await song.click(); await ui.flush();
-  assert.equal(ui.coverPosts(), 2, '预热一次、点歌再要一次，两次都发出去了（都没回来）');
+  // #31（7u）：画列表不再预热，所以这里唯一可能发出的 cover 请求就是点播这一条。
+  assert.equal(ui.coverPosts(), 1, '点歌要真的发出一次取图（它没回来，所以只能数发出去的那一侧）');
   assert.deepEqual(ui.plays, [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z' }], '超时也要照常开播，只是没有封面');
   assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'Z' });
   assert.equal(outputOf(ui.box), '', '超时不许在结果行留话');
@@ -1795,22 +1778,6 @@ test('a negative cache entry suppresses the fetch entirely', async () => {
   await playSecondList(ui);
   assert.deepEqual(ui.coverCalls, [], '负缓存命中就不许再问一次');
   assert.equal(ui.plays[0].img, undefined);
-});
-test('browsing a list starts warming covers in the background, without a word in the result line', async () => {
-  const root = emptyRoot();
-  const account = accountFor(root, '900000001');
-  for (const hash of ['P1', 'P2', 'P3']) account.lists[1].items.push(online(hash));
-  root.imported = { done: true, accountId: '900000001' };
-  root.active = { accountId: '900000001', generation: 1 };
-  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
-  const [second] = named(ui.box, '列表 2');
-  await second.click();
-  // 预热的速率/上限/切换即停是纯调度规则，用真夹具里的假时钟测不准（夹具的定时器一步到底），
-  // 那几条在 test/isolated-lists.test.mjs 里用可控时钟精确钉住；这里只证明「画列表就会开始预热」。
-  for (let i = 0; i < 6 && ui.coverCalls.length === 0; i += 1) await ui.step();
-  assert.equal(ui.coverCalls.length, 1, '浏览完就该开始预热第一张');
-  assert.equal(ui.coverCalls[0].hash, 'P1', '按列表顺序开始');
-  assert.equal(outputOf(ui.box), '', '预热是后台的事，不许写进结果行');
 });
 
 test('browsing lists asks for no covers at all: fetching happens only when a song is played', async () => {
@@ -1852,7 +1819,7 @@ test('playing a local song never asks for a cover: that path has its own metadat
   await song.click(); await ui.flush();
   assert.deepEqual(ui.plays, [{ source: 'local', id: 'LOCAL_A', hash: 'LOCAL_A', name: '本地 A' }], '本地歌照常播放');
   assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'LOCAL_A' }, '结果仍是播放成功，不是超时');
-  // 打开列表（预热）与点播都不许发：本地歌没有一条能走 /privilege/lite。
+  // #31（7u）：画列表与点播都不许发：本地歌没有一条能走 /privilege/lite。
   assert.equal(ui.coverPosts(), 0, '本地歌一次取图都不许发');
   assert.deepEqual(ui.coverCalls, [], '也不许进能力层的 cover 分支');
 });
