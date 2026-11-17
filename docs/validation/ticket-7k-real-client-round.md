@@ -1052,6 +1052,54 @@ relate_goods
 
 **本节判定一句话**：`/privilege/lite?hash=…` 在本机**能只用 hash 拿到封面 URL**（`data[0].info.image`，`{size}` 换 480 实测 480×480 可加载，耗时 53–166 ms）；但它对**假 hash 也返回 200/status 1**，所以「命中」只能靠 `info.image` 是否为空来判，且必须自带超时（异常路径 3.2 s）。是否采用属产品决策，本轮只记录事实。
 
+## M. 补测：#20 `output`/`hint` 时序、#22 封面现状、`singername` 一致性
+
+### M.0 前置：本节换成了含 #25 的包（必须记明）
+
+客户端原本装的是 7p 那一版（`isolated.js` 45167 B，SHA-256 `B6EF108E…`）。#25 的两处改动（`output` 成功即清空、`playProblem` 只在播放尝试结果出现时替换）只存在于集成树 `2562b13` 的包里，所以在测 M.1 之前先换包：
+
+| 步骤 | 实测 |
+| --- | --- |
+| 冷备旧六文件 | `C:\Users\USER\.codex\scratch\moekoe-mt-backup\`，`MANIFEST-sha256.txt` 六行，清单 SHA-256 `397CC223BB357A6DE8E118439C08C8D97C5BEC9548976BB5EBAB60574EEA7305` |
+| `Ctrl+Q` 退出 | 3 s 后 `MoeKoe Music` 进程 **0**；日志 `10874–10876`：`卸载插件: 多播放列表` / `卸载插件: MoeKoe Music 累计听歌时长插件` / `插件 IPC 处理程序已注销` |
+| 覆盖六文件 | 逐文件与 ZIP 相等（`zipMatch=True` ×6），目录仍 6 个文件；**只有 `isolated.js` 变化**：45167 `B6EF108E…` → **50461 `8B5928227391EE42977F177FB3059535E710480B31BF5CF67B448E32D26A0C77`** |
+| 重启 | `--remote-debugging-port=9333`，新主进程 **PID 43556**，共 5 进程，CDP `page` 目标正常 |
+| 宿主日志 | `10877: [2026-11-17 14:12:43.318] [info]  插件 IPC 处理程序已注册`、**`10878: [2026-11-17 14:12:43.335] [info]  成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`**、`10879: [2026-11-17 14:12:43.336] [info]  成功加载插件: MoeKoe Music 累计听歌时长插件 (donpolckidgcgofhpjbponocihjbiioa)` |
+| 包来源 | `C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip`，**66521 B**，SHA-256 `2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`；六条目 `git hash-object` 与集成树 `2562b13` 的 blob 逐一相等（`isolated.js` = `004f71815ea98118187322cb1c7811c78d173425`） |
+| 升级后状态 | 队列 491 首，`queue-before-m.txt` SHA-256 `B380D5350E4D2D1178E9A47D74BF6C2029CBAB6E076304A1AE16695AF6904793`（与基线逐字节相同）；插件存储规范哈希 `ABA7F9C0…` / 64138 B（升级本身零写入） |
+
+A–L 各节的结论都是在**旧包（7p 版）**上测的；M 节三条全部在这一版新包上测。
+
+### M.1 ① `output` 与 `hint` 的真实时序【真】
+
+测量脚本 `m1c-race.mjs` / `m1d-lifecycle.mjs`（scratch，非产品代码），原始输出 `m1c-race.json` / `m1d-lifecycle.json`。
+
+**制造一次真播放失败**（断网与断言在同一条 CDP 连接）：
+
+1. 联网点面板「老歌」第 300 行「烟花易冷」；
+2. 轮询 `current_song`，一旦切到该曲（`player_progress` 从 `60.3398` 掉到 `0` 的那一拍）立刻 `Network.emulateNetworkConditions{offline:true}`；
+3. 之后 `progress` 全程 `"0"`，**+6623 ms** 面板出现 `播放失败：宿主没有真正开始播放：播放位置没有推进`，而此时 `.moekoe-panel__output` **是空的** —— 播放失败只写 `hint`，不写 `output`。
+
+另一条失败路径（离线时宿主 `addSongToQueue` 自身挂起，插件桥 5 s 超时）：`hint` = `播放失败：与页面通信超时，请刷新页面后重试`，`output` = `操作失败：与页面通信超时，请刷新页面后重试`（同一原因、两种前缀，不是同一句话）。
+
+时序表（`m1d-lifecycle.json` 的 `steps`）：
+
+| 时刻 | 动作 | `hint`（children[1]） | `output`（children[7]） |
+| --- | --- | --- | --- |
+| T0 | 起点（上一步遗留的桥超时失败） | `播放失败：与页面通信超时，请刷新页面后重试` | `操作失败：与页面通信超时，请刷新页面后重试` |
+| T1 | 清空「新名称」后点「重命名当前浏览的列表」（**失败**命令） | **不变**：`播放失败：与页面通信超时…` | `列表名称无效：拒绝保存` |
+| T2 | 点「刷新」（**成功**普通命令） | **不变**：`播放失败：与页面通信超时…` | **`''`（清空）** |
+| T2+1.8 s / +3.3 s | 继续观察 | 不变 | 仍 `''` |
+| T3 | 点第 305 行「大城小爱」并真开播（`progress` 0 → 0.751789 → 1.275302） | **`''`**（被下一次播放的结果替换） | `''` |
+
+结论（**① 通过【真】**）：
+
+- 成功命令后 `output` 清空：T2 起三次采样全为 `''`；
+- 成功普通命令**没有**抹掉 `hint` 里的播放失败：T2 至 T2+3.3 s 一直是那一句；
+- `hint` 只在**成功播放**之后才变化（T3 变空）；
+- 失败命令只改 `output`、不动 `hint`（T1）；
+- 两行从未显示同一句话（失败侧前缀分别是「操作失败：/列表名称无效：」与「播放失败：」），符合 #25 的行职责划分。
+
 ## 操作坑清单（下一轮真机复验请先读这一段）
 
 1. **CDP 的 `Network.emulateNetworkConditions` 跟会话绑定。** `cdp.mjs offline on` 那种「置完就退出进程」的做法根本不断网：连接一断模拟条件即复位，退出后 `fetch` 仍是 HTTP 200、`Image` 仍能 load、`navigator.onLine` 仍是 `true`。断网必须与后续操作、断言在**同一条 CDP 连接**里完成（见 `f-offline.mjs`），并在断网后、点击前、点击后各验证一次三条信号（图片 error / `navigator.onLine=false` / `fetch` 抛 `Failed to fetch`）。
