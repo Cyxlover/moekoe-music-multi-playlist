@@ -68,7 +68,15 @@
 
 ## 3. 需要另开子票的条目
 
-（待填）
+1. **§2.6 来源分类补 `local_` 前缀兜底（唯一一条）**。要改的就是 `adapter.mjs:576` 那一句：
+
+   ```js
+   const source = song.isLocal ? 'local' : song.isCloud ? 'cloud' : 'online';
+   ```
+
+   改成宿主同款的两段判定——宿主在 `@385797` 写作 `c=e=>!!e?.isLocal||String(e?.hash||``).startsWith(``local_``)`，即标记之外再看 hash 前缀。生成物 `capability-main.js:174` 与 `adapter.mjs:559-561` 的 `hostSong` 是同一处语义，改的时候三处要一致（生成物由 `build-main.mjs` 重拼，不许手改）。影响面：`isLocal` 丢失的本地条目会被当在线歌走 `addSongToQueue`，拿 `local_<name>_<size>_<lastModified>` 去查在线 URL（宿主的 hash 生成见 `@521283`）。验收：给一条只有 `hash:'local_x_1_2'`、没有 `isLocal` 的条目，`describeSong` 必须返回 `source:'local'`。
+
+其余 8 行**不需要子票**：§2.1/§2.2 已由 #27 落地；§2.3/§2.8 本来就是宿主路径；§2.4/§2.5/§2.7/§2.9 判定保留自建（理由见 §4），改动只会让插件多复制一份宿主规则、或者丢掉宿主没有的观察证据。
 
 ## 4. 「保留自建」的理由
 
