@@ -2339,3 +2339,56 @@ test('confirming after the queue grew in steps adopts the final full queue in or
   assert.equal(doc.current, 1, '同步不许改当前列表');
   assert.equal(doc.browsing, 3, '同步不许改浏览列表');
 });
+
+// ---- #43 故事 36：重复添加正在播放的同来源歌曲时只提示「正在播放」 ----
+
+// 正在播放 A（当前曲），列表 2 空着：往列表 2 加 A 就是「加正在播放的那一首」。
+const playingAddSeed = () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[0].items.push(online('A', 'A'), online('B', 'B'));
+  account.current = 0;
+  account.browsing = 0;
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+};
+
+test('adding the song that is playing right now says so, a same-named other song does not', async () => {
+  const ui = await panel({
+    seed: playingAddSeed(),
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } }
+  });
+  assert.deepEqual(view(ui.box).currentSong, online('A'), '开局正在播放的就是 A');
+  const before = structuredClone(ui.doc()).accounts['900000001'];
+  // 宿主在正在播放的那一首上右键，插件项挂上菜单；用户点了「列表 2」。
+  ui.setContext({ hash: 'A', name: 'A' });
+  ui.mountMenu();
+  ui.poke(); await ui.flush();
+  assert.equal(ui.menuShows().length, 1, '菜单要先真的挂上，才有得点');
+  await ui.pickMenu(1); await ui.flush();
+  assert.equal(outputOf(ui.box).includes('正在播放'), true, '加的是当前正在播放的那一首，结果行就要说出来');
+  assert.equal(outputOf(ui.box).includes('列表 2'), true, '顺带说清加进了哪个列表');
+  // 只影响提示文字：添加照旧发生，当前列表 / 浏览列表 / 播放记录 / 播放一个都不许动。
+  const after = ui.doc().accounts['900000001'];
+  assert.deepEqual(after.lists[1].items.map(item => item.hash), ['A'], '照旧真的加进列表 2');
+  assert.equal(after.current, before.current, '添加不许切当前列表');
+  assert.equal(after.browsing, before.browsing, '添加不许切浏览列表');
+  assert.deepEqual(after.records, before.records, '添加不许写播放记录');
+  assert.deepEqual(ui.plays, [], '添加不许开播');
+  assert.deepEqual(view(ui.box).currentSong, online('A'), '添加不许改当前曲');
+});
+
+// 同一歌名的另一首（hash 不同 = 身份不同）：它不在播，就不许说「正在播放」。
+test('a same-named song that is not playing gets no 正在播放 notice', async () => {
+  const ui = await panel({
+    seed: playingAddSeed(),
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } }
+  });
+  ui.setContext({ hash: 'A2', name: 'A' });
+  ui.mountMenu();
+  ui.poke(); await ui.flush();
+  await ui.pickMenu(2); await ui.flush();
+  assert.deepEqual(ui.doc().accounts['900000001'].lists[2].items.map(item => item.hash), ['A2'], '这一首照旧加进去了');
+  assert.equal(outputOf(ui.box).includes('正在播放'), false, '同名但身份不同，不是正在播放的那一首');
+});
