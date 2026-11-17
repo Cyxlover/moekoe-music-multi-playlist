@@ -298,6 +298,18 @@ test('the panel lists five lists and shows the imported queue of the browsed one
   assert.deepEqual(ui.plays, [], '首次导入不得打断播放');
 });
 
+// #40：首次导入按上限截断时，面板必须把「少了多少首」说出来。
+// 只报「已导入 500 首」会让用户以为整份队列都进来了 —— 静默少存比明确拒绝更糟。
+test('a first import the store had to truncate says how many songs stayed behind', async () => {
+  const queue = Array.from({ length: 800 }, (_, index) => ({ hash: 'S' + index, name: 'S' + index }));
+  const ui = await panel({ host: { queue, current: { hash: 'S0', name: 'S0' } } });
+  const ready = JSON.parse(ui.box.dataset.ready);
+  assert.deepEqual(ready.lists.map(list => list.count), [500, 0, 0, 0, 0]);
+  assert.equal(ready.imported.truncated, 300);
+  assert.equal(named(ui.box, '宿主队列 800 首，已保留前 500 首').length > 0, true, '截断必须说清楚');
+  assert.deepEqual(ui.plays, [], '导入与截断都不得打断播放');
+});
+
 test('clicking a list name browses it without starting a song or changing the current list', async () => {
   const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
   const [third] = named(ui.box, '列表 3');
