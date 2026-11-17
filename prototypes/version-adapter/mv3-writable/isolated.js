@@ -784,12 +784,27 @@
   };
 
   // 没有 MutationObserver 的环境（Node 里的假 DOM）照样能跑面板，只是没有在线菜单这一项。
-  const observer = typeof MutationObserver === 'function'
-    ? new MutationObserver(() => {
+  //
+  // #32（7v）用户决定（2026-11-17）：观测前加 300ms 去抖。宿主重画一次列表会连着丢出成串的
+  // DOM 变化；原先每一条都立刻走一趟能力往返（每次还要读一遍整包脚本），等于让宿主替我们白忙，
+  // 用户也看不到任何对应结果（审计表第 4 行）。去抖只改**触发端**：窗口内的多条变化合并成一次观测。
+  // 在飞/待办那一层（queueTick 的 busy/pending）不替代去抖——它只在有观测正在执行时才起作用，
+  // 空转时的连发仍会一条一条打出去；两层都留着，各管一段。
+  const MUTATION_DEBOUNCE_MS = 300;
+  let mutationTimer = null;
+  const mutate = () => {
+    if (closed) return;
+    if (mutationTimer !== null) clearTimeout(mutationTimer);
+    mutationTimer = setTimeout(() => {
+      mutationTimer = null;
+      if (closed) return;
       void menuTick().catch(() => {});
       // 原生「播放全部」换掉队列时宿主会重画自己的列表，观察一次就够问一次。
       void queueTick().catch(() => {});
-    })
+    }, MUTATION_DEBOUNCE_MS);
+  };
+  const observer = typeof MutationObserver === 'function'
+    ? new MutationObserver(mutate)
     : { observe() {}, disconnect() {} };
 
   // 未登录就启用插件时，列表功能不启用：不建列表、不显示面板、不接管任何播放入口。
@@ -841,6 +856,7 @@
   window.addEventListener('pagehide', async () => {
     closed = true;
     if (timer) clearTimeout(timer);
+    if (mutationTimer !== null) { clearTimeout(mutationTimer); mutationTimer = null; }
     bindDocumentKeys(false);
     window.removeEventListener('message', receive);
     observer.disconnect();

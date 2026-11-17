@@ -18,7 +18,7 @@ export const bridgeTemplate = await fs.readFile(path.join(writable, 'capability-
 
 const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(byte, 16)));
 
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, hash = '' } = {}) {
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, hash = '', failFetch = 0 } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
@@ -90,13 +90,27 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     }
   };
 
+  // 票 #32（7v）决定：整包指纹每个 document 只验一次（页面重载自然失效）。
+  // 唯一能观察「取整包字节」这件事的地方就是这里：桥自己只调 send()，
+  // 所以把 URL 与次数记下来，断言「同一个 src 只被取一次」。
+  const fetches = [];
   const sandbox = {
     window, document,
     location: { hostname: '127.0.0.1', protocol: 'http:', pathname: '/index.html', origin, hash },
     // 桥每次动作都会先验前端指纹；验的是本机安装包里那个前端，夹具拿不到它的字节，
     // 所以让 digest 直接返回 BUILD.sha256 —— 被替换的只有「读文件算哈希」这一件事。
     crypto: { subtle: { digest: async () => hexBytes(BUILD.sha256).buffer } },
-    XMLHttpRequest: class { open() {} send() { this.status = 200; this.response = new ArrayBuffer(8); this.onload(); } },
+    XMLHttpRequest: class {
+      open(method, url) { this.url = url; }
+      send() {
+        fetches.push(this.url);
+        // failFetch：前 N 次取字节故意回 500。用来证明「失败没有被当成结论记住」——
+        // 缓存只能记成功，否则一次网络抖动就等于整页永久拒绝适配。
+        this.status = fetches.length <= failFetch ? 500 : 200;
+        this.response = new ArrayBuffer(8);
+        this.onload();
+      }
+    },
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     URL, console
   };
@@ -120,5 +134,5 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     };
     poll();
   });
-  return { ask, plays, pauses, calls, player, requests, queries, listeners, outbox };
+  return { ask, plays, pauses, calls, player, requests, fetches, queries, listeners, outbox };
 }
