@@ -33,6 +33,10 @@ function createDom() {
     return out;
   };
 
+  // 真 DOM 的 style 是 CSSStyleDeclaration：没设过的属性读出来是空字符串。这里用 Proxy 照做，
+  // 否则「从没写过 top」在假 DOM 里是 undefined，会把「关闭时被清空」与「本来就没写」混成一件事。
+  const makeStyle = () => new Proxy({}, { get: (bag, key) => (key in bag ? bag[key] : '') });
+
   // `ul > li` 与浏览器一致：子树里任何一个 ul 的直接 li 子节点都算命中（含嵌套子菜单里的）。
   const select = (node, sel) => {
     if (sel === ':scope > ul') return node.childNodes.filter(kid => matches(kid, 'ul'));
@@ -50,7 +54,7 @@ function createDom() {
       tagName: String(tag).toUpperCase(),
       childNodes: [],
       attributes: [],
-      style: {},
+      style: makeStyle(),
       listeners: {},
       parent: null,
       focused: false,
@@ -85,7 +89,7 @@ function createDom() {
       cloneNode(deep) {
         const copy = element(this.tagName.toLowerCase());
         for (const attr of this.attributes) copy.attributes.push({ name: attr.name, value: attr.value });
-        copy.style = { ...this.style };
+        for (const [name, value] of Object.entries(this.style)) copy.style[name] = value;
         // 真 DOM 的 cloneNode 不复制事件监听：这里也不复制，否则「克隆不会带回宿主行为」就成了假象。
         if (deep) for (const kid of this.childNodes) {
           const clone = kid.nodeType === 3 ? makeText(kid.textContent) : kid.cloneNode(true);
@@ -114,9 +118,26 @@ function createDom() {
   }
 
   const body = element('body');
-  const document = { body, createElement: tag => element(tag), createTextNode: makeText };
+  // 视口：menu-lists.mjs 从 document.defaultView 取 window.innerHeight（真浏览器里就是这个页面的 window），
+  // 这里给一个假的，省得为了量视口去改工厂签名。
+  const view = { innerHeight: 900 };
+  const document = { body, defaultView: view, createElement: tag => element(tag), createTextNode: makeText };
   const mount = node => { node.parent = body; body.childNodes.push(node); return node; };
-  return { document, element, mount };
+  return { document, element, mount, view };
+}
+
+// 假 DOM 没有排版：元素默认连 getBoundingClientRect 都没有（模块量不到就不许动样式）。
+// 要几何的用例用 stubRect 装一块会跟着内联样式动的矩形：位置随 style.top 平移，高度被 style.max-height 压住，
+// 与浏览器里这两条声明的作用一致。于是「上移之后底边还在不在视口里」是量出来的，不是把期望值抄一遍。
+function stubRect(el, box) {
+  el.getBoundingClientRect = () => {
+    const shift = Number.parseFloat(el.style.top) || 0;
+    const cap = Number.parseFloat(el.style.maxHeight);
+    const height = Number.isFinite(cap) ? Math.min(box.height, cap) : box.height;
+    const top = box.top + shift;
+    return { top, bottom: top + height, height, left: box.left, right: box.right, width: box.width };
+  };
+  return el;
 }
 
 // 直接子项（不用 `ul > li`，因为那条选择器会把嵌套子菜单里的 li 也算进来）。
@@ -211,6 +232,98 @@ test('the submenu is closed until the parent is entered and the parent stays put
 
   added.dispatch('mouseleave', {});
   assert.equal(submenu.style.display, 'none');
+});
+
+// ---- 票 #34（7x2）：子菜单不许从视口底边漏出去 ----
+// 宿主 CSS 只给 .submenu 做了横向翻转（`.context-menu.submenu-left .submenu{left:auto;right:100%}`），
+// 纵向一个兜底都没有。宿主的子菜单挂在第一项上，很少靠到底边；我们的挂在最后一项，靠底边时必然漏出去。
+// 补的只是纵向的位置，而且只写在我们自己的节点上：横向照旧交给宿主，所以下面每一条都盯着 left/right 为空。
+const EDGE_PX = 8;
+
+test('a submenu hanging 120px below the viewport is lifted back inside it', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  // 靠近屏幕底部的歌：子菜单顶边 700、高 320，底边 1020，比 900 的视口多出 120。
+  stubRect(submenu, { top: 700, height: 320, left: 0, right: 200, width: 200 });
+
+  added.dispatch('mouseenter', {});
+
+  const rect = submenu.getBoundingClientRect();
+  assert.match(String(submenu.style.top), /^-\d+(\.\d+)?px$/, '底边漏在视口外时必须整体上移（内联 top 为负），实际：' + submenu.style.top);
+  assert.ok(rect.bottom <= dom.view.innerHeight - EDGE_PX, '上移后底边仍在视口外：bottom=' + rect.bottom);
+  assert.ok(rect.top >= EDGE_PX, '上移不能反过来把顶边顶出视口上沿：top=' + rect.top);
+  assert.equal(submenu.style.maxHeight, '', '只上移就装得下，不该顺手收高度');
+  assert.equal(submenu.style.left, '', '横向翻转是宿主 .submenu-left 的活，不许重复实现');
+  assert.equal(submenu.style.right, '', '横向翻转是宿主 .submenu-left 的活，不许重复实现');
+  assert.equal(String(submenu.style.top).includes('important'), false, '内联样式本来就优先于类选择器，不用 !important');
+});
+
+test('a submenu that already fits keeps no inline offset at all', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  // 空间绰绰有余：顶边 200、高 320，底边 520。
+  stubRect(submenu, { top: 200, height: 320, left: 0, right: 200, width: 200 });
+  assert.equal(submenu.getBoundingClientRect().bottom, 520, '夹具自检：这一块确实没超出视口');
+
+  added.dispatch('mouseenter', {});
+
+  assert.equal(submenu.style.top, '', '空间足够时不许无条件偏移');
+  assert.equal(submenu.style.maxHeight, '', '空间足够时不该收高度');
+});
+
+test('closing clears the inline fit so the next open measures from zero again', () => {
+  const dom = createDom();
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  stubRect(submenu, { top: 700, height: 320, left: 0, right: 200, width: 200 });
+
+  added.dispatch('mouseenter', {});
+  // 超出量 1020 - (900 - 8) = 128，所以正好上移 128。
+  assert.equal(submenu.style.top, '-128px', '上移量应当等于超出量，实际：' + submenu.style.top);
+
+  added.dispatch('mouseleave', {});
+  assert.equal(submenu.style.display, 'none');
+  assert.equal(submenu.style.top, '', '关闭时必须清掉内联 top，下一次从零开始量');
+  assert.equal(submenu.style.maxHeight, '', '关闭时必须清掉内联 max-height');
+
+  added.dispatch('mouseenter', {});
+  assert.equal(submenu.style.top, '-128px', '再次打开不许在上一次的偏移上叠加');
+  assert.ok(submenu.getBoundingClientRect().bottom <= dom.view.innerHeight - EDGE_PX, '再次打开仍要落在视口里');
+});
+
+test('a submenu taller than the room above it is pinned to the top edge and capped, not pushed off-screen', () => {
+  const dom = createDom();
+  dom.view.innerHeight = 300; // 窗口很矮：900 → 300，320 高的子菜单怎么上移都装不下
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  stubRect(submenu, { top: 200, height: 320, left: 0, right: 200, width: 200 });
+
+  added.dispatch('mouseenter', {});
+
+  const rect = submenu.getBoundingClientRect();
+  assert.ok(Number.parseFloat(submenu.style.top) < 0, '仍然要往上移，实际：' + submenu.style.top);
+  assert.equal(rect.top, EDGE_PX, '上移会把顶边顶出上沿，必须夹回 8px，实际：top=' + rect.top);
+  assert.equal(submenu.style.maxHeight, (300 - 2 * EDGE_PX) + 'px', '可用高度 = 视口高 - 上下各 8px');
+  assert.ok(rect.bottom <= 300 - EDGE_PX, '收高度后底边仍在视口外：bottom=' + rect.bottom);
+  assert.equal(submenu.style.overflow, '', '滚动交给宿主已有的 overflow:auto，不自己实现');
 });
 
 test('menu arrow keys never reach the document-level player shortcut listener', () => {
