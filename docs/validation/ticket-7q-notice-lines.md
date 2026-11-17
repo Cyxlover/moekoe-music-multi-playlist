@@ -95,7 +95,7 @@ if (requested && requested.kind === 'play') {
 
 ## 3 六条测试的红 → 绿
 
-新增/改写的用例全部在 `prototypes/version-adapter/test/isolated-panel.test.mjs`（助手 `hintOf`/`outputOf` 在 `:1305-1306`）。
+新增/改写的用例全部在 `prototypes/version-adapter/test/isolated-panel.test.mjs`（助手 `hintOf`/`outputOf` 在 `:1320-1321`，第二轮夹具改动把它们从 `:1305-1306` 往下推了 15 行）。
 
 | # | 用例（含行号） | 先红？ | 红原文 |
 | --- | --- | --- | --- |
@@ -129,7 +129,7 @@ if (requested && requested.kind === 'play') {
 | --- | --- | --- | --- |
 | ⑦ | `a bridge that never answers a play says so on both lines instead of going silent`（`:1530`） | **红** | `AssertionError [ERR_ASSERTION]: 桥不应答必须给用户一句话，而不是把结果行留成空` / `false !== true` / `at TestContext.<anonymous> (...test/isolated-panel.test.mjs:1542:10)` |
 
-红是提交 `03504a4` 之后、修复 `35df86d` 之前的运行：`tests 52 / pass 51 / fail 1`，是断言失败而不是语法错。绿：修复后 `tests 52 / pass 52 / fail 0`。
+红是提交 `03504a4` 之后、修复 `35df86d` 之前的运行：`tests 52 / pass 51 / fail 1`，是断言失败而不是语法错。绿：修复后 `tests 52 / pass 52 / fail 0`。红原文里的 `:1542:10` 是 `03504a4` 当时的行号；该用例后来补了两行（点歌前的存档快照），现行 HEAD 里同一条断言在 `:1544`。
 
 怎么在夹具里造出「桥超时」而不用真等六秒：`panel({ dropPlay: true })` 让 `answer()` 跳过这一条 `play` 请求（请求被吞、不记 `plays`、永不 responde）；`runTimers()` 又故意只跑 `ms < 5000` 的定时器（`BRIDGE_TIMEOUT_MS = 5000`），所以另加 `runBridgeTimeouts()` 显式跑掉已经排到 5s 的那一个。整条用例约 10ms。
 
