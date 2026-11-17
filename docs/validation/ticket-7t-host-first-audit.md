@@ -60,9 +60,9 @@
 
 ### 2.9 播放失败判定
 
-- **宿主自己怎么做**：（待填）
-- **我们现在怎么做**：（待填）
-- **判定**：（待填）
+- **宿主自己怎么做**：判定发生在 `SongQueue` 内部，逐档音质循环里三种「这一档不行」——`if(t.status!==1){_=t;continue}`（`@414860`）、`if(t.extName==``mp4``)` 转下一档音质（`@414890`）、`if(!t.url||!t.url[0]){_=t;continue}`（`@414970`）——循环走完仍无可用结果就是整首失败：`if(!_||_.status!==1)return console.error(``[SongQueue] 获取音乐URL失败:``,_)`（`@415297`，判据 `_.status!==1` 的起点在 `@415250`），随后 `_.status==3` 写「暂无版权」（`@415370`），队列为空返回 `{error:!0}`、非空返回 `{error:!0,shouldPlayNext:!0}`（`@415519`）由宿主自己 3 秒后切下一首。风控/登录失效是抛异常不是返回：`e.response?.data?.error?.includes(``验证``)||e.response?.data?.status==2` 时 `throw`（`@414633`、`@415056`、`@416590` 三处）。`PlayerControl` 侧只转述：`console.log(``[PlayerControl] 歌曲无法播放``)`（`@543080`/`@553672`/`@555040`/`@555658`）。换句话说，宿主**只用返回值里的 `error`/`shouldPlayNext` 表达失败**，不提供「这次到底有没有出声」的信号。
+- **我们现在怎么做**：两层都不复制宿主的音质/风控判断。①读宿主的返回值：`capability-main.js:347` `if (outcome && outcome.error === true) return { ok: false, kind: 'host-failed', … }`；②只认可观察的落点：`capability-main.js:349-350`（`landed.source !== 'local' || landed.hash !== chosen.hash` → `not-started`）、`:360-361`（云盘同款）；③云盘额外拿账号代次对账 `capability-main.js:359` + `adapter.mjs:103-105` 的 `isSameAccount`（`adapter.mjs:101-102` 记着「宿主没有为云盘分支做 stale 守卫」）；④面板侧再用出声证据确认 `isolated.js:208-232` 的 `confirmStarted`（`playing===true` 且播放位置严格递增、跨度 ≥600 ms），文案表 `isolated.js:191-196`；本地另有 `adapter.mjs:93-99` 的 `localPlayGuard` 先拦「解析不出文件」那条会毁掉当前播放的宿主路径。
+- **判定**：**保留自建**。宿主 `PlayerControl.expose` 只有 11 个键、其中没有任何失败或进度信号，成功与失败只能从返回值 + 落点 + 进度间接观察；我们写的不是「另一套音质/风控规则」，而是宿主缺的那一层观察证据，删掉就等于回到「调用返回了就当放出来了」。
 
 ## 3. 需要另开子票的条目
 
