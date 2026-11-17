@@ -317,6 +317,33 @@ test('a list pushed past the item limit is refused by the store instead of silen
   await lists.close();
 });
 
+test('a first import larger than the item limit is stored or explicitly truncated, never silently dropped', async () => {
+  const worker = await workerStore();
+  const queue = Array.from({ length: 800 }, (_value, index) => song(`Q${index}`));
+  const host = hostStub({ queue });
+  const lists = accountLists(host, { store: worker.port });
+  const ready = await lists.ready();
+  await lists.settled();
+
+  // 宿主队列里真的有 800 首，导入后列表 1 不能一条都没有。
+  const counts = lists.counts();
+  assert.notEqual(counts[0], 0, '队列有 800 首时，首次导入后列表 1 不能是空的');
+
+  // 「看起来存了但其实没存」是这条测试唯一不允许的结局：结论必须与存储里的一致。
+  const stored = worker.stored()?.accounts?.['900000001']?.lists?.[0]?.items ?? [];
+  assert.equal(stored.length, counts[0], '内存里的条数与存储里的条数必须一致，不许悄悄存不下来');
+  assert.equal(lists.status().ok, true, `首次导入的保存必须成功或明确报错，实际：${lists.status().error}`);
+
+  // 若确实装不下而截断，必须明确告知被截断了多少首。
+  if (counts[0] < queue.length) {
+    const imported = ready.imported ?? {};
+    assert.equal(imported.truncated, queue.length - counts[0], '截断必须回报被丢掉的首数');
+    assert.match(String(imported.hint), /800/);
+    assert.match(String(imported.hint), new RegExp(String(counts[0])));
+  }
+  await lists.close();
+});
+
 test('an in-memory session keeps the older behaviour when no store is injected', () => {
   const host = hostStub({ queue: songs('A') });
   const lists = accountLists(host);
