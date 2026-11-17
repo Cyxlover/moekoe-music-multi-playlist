@@ -4,7 +4,7 @@
 
 本轮只验证 #17（7h）与 #18（7i）的修复，不代表全规格验收通过。
 
-状态：**完成**（A 基线 ✅ / B 安装 ✅ / C #17-A Esc ✅（正常路径；同路径上的时序缺陷见 C.6，已开 #21，修复中）/ D #17-B 拒绝文案 ✅ / E #17-C 文档一致 ✅ / F #18 半断网 ✅ / G #18 联网 ✅ / H 还原 ✅）。逐节结论见文末「本轮判定汇总」。
+状态：**完成**（A 基线 ✅ / B 安装 ✅ / C #17-A Esc ✅（正常路径；同路径上的时序缺陷见 C.6，已开 #21，修复中）/ D #17-B 拒绝文案 ✅ / E #17-C 文档一致 ✅ / F #18 半断网 ✅ / G #18 联网 ✅ / H 还原 ✅ / I 宿主封面基准（事实已定，封面修复未验证：数据限制）/ J `/images` 通道实测 ❌ 拿不到 / K `/audio` 与 `/search` 取样：`/audio` 无封面字段、`/search` 仅「歌名+歌手」入参可命中 / L `/privilege/lite` 按 hash 取封面 ✅ 能 / M 补测：① `output`/`hint` 时序 ✅ 通过、② #22 封面仍为占位图（`current_song` 无 `img` 键，已撤回 I 节「数据限制」结论，数据侧待 #27 验证）、③ `singername` 与 `current_song.author` 一致）。逐节结论见文末「本轮判定汇总」。
 
 ## A. 环境与基线
 
@@ -691,6 +691,473 @@ $.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].name  �
 | 插件存储写回 `state-before-k.json` 并逐键证明 | **通过** | H.3：规范哈希回到 `1DF3E2C0…`，唯一键 same=true，`lists`/`current`/`browsing`/`records[0]` 全部回基线 |
 | 列出没能还原的项 | **已列出** | H.4：宿主 `current_song` 指针、`player_progress`、`data-ready` 快照、「音频加载失败」弹窗，逐条给了原因与影响 |
 
+## I. 宿主自身播放条封面基准（补测，只读）
+
+起因：真机用户看到插件点播后播放条是**灰色音符占位**（`<i class="fas fa-music">`）而不是专辑封面。本节只做一件事——用**宿主自己的界面**播同一首歌，看宿主自己有没有封面，从而把「封面缺失」归因到插件传参还是归因到宿主队列数据。全程只读 + 一次受信点击，不写宿主、不改插件代码。
+
+**基线口径（先说明，避免与 A–H 混读）**：本节补测是在客户端已经升级到 7p 那一版新包之后做的，因此存储基线是 **7p 的 `ABA7F9C0405DD0DF9DD693D6445982E4864B69C510950E89FAADD0C4E1FA5474` / 64138 B**（列表名为「老歌 491 / 列表 2 0 / 列表 3 16 / 列表 4 0 / 列表 5 0」），**不是** A–H 用的 7k 基线 `1DF3E2C0…` / 61987 B。队列仍是同一份 491 首。本节所有「零写入」都以 `ABA7F9C0…` 为参照，不要与 H.1 那张速查表混为一谈。
+
+### I.1 宿主队列条目的封面三态计数【真】
+
+| 项 | 计数 |
+| --- | --- |
+| 队列条目数 | **491** |
+| 键并集 | `hash` / `id` / `name` / `author` / `img` / `timeLength`（**没有 `cover` 键**） |
+| `img` 非空 | **0** |
+| `cover` 非空 | **0** |
+| 两者都空 | **491** |
+| 「有封面的对照条目」 | **不存在**（`entries.filter(e => img 非空)` 返回空，说明不是逐条数据差异，而是整份队列都没有封面值） |
+
+目标曲「你到底爱谁」索引 **420**（`id` 421）：
+
+```json
+{"hash":"FC2FBAE20F74C10E3326E2F5DC823678","id":421,"name":"你到底爱谁","author":"刘嘉亮","img":"","timeLength":0}
+```
+
+`img` 是**空字符串**，没有 `cover` 键，`timeLength` 为 `0`。
+
+### I.2 `localStorage['MusicQueue']` 的真实内容【真】
+
+这张表是为了回答「宿主的 `addSongToQueue` 明明会写 `img`，为什么真机 491 条全空」——答案是：**持久化里本来就是空**，不是插件把它读丢了。
+
+| 项 | 值 |
+| --- | --- |
+| 原始字符串长度 | 点播那一刻（492 条）`rawLen = 53324`；还原回 491 条后 `rawLen = 52411` |
+| 顶层键 | 只有 `["queue"]` |
+| `queue` 数组长度 | 与实时队列一致（492 / 491） |
+| 第一条（`伤心太平洋` / 任贤齐 / `CF652DD52EF0AC8B4449CB39FF04A7DD` / `id` 1） | 键 `hash,id,name,author,img,timeLength`；`img` = **`<empty>`**；`cover` = **`<absent>`**；`timeLength` = `0` |
+| 「你到底爱谁」条（`FC2FBAE2…` / `id` 421） | 同上：`img` = **`<empty>`**、`cover` = **`<absent>`**、`timeLength` = `0` |
+
+即：`img` 是**存在但为空字符串**（不是 `undefined`、不是缺键），`cover` 在持久化里**根本不存在**。
+
+### I.3 `$pinia._s` 全量键名【真】
+
+| store | `$state` 顶层键 |
+| --- | --- |
+| `MoeData` | `UserInfo`, `Config`, `Device` |
+| `MusicQueue` | `queue` |
+| `listen-time` | （空数组） |
+
+共 **3 个** store，**没有**歌单 / 歌曲详情 / 搜索缓存一类的 store。也就是说宿主里没有一份「歌单页那首歌对象带封面」的缓存可供只读取用——插件能读到的宿主数据，就只有上面这份 491 条、`img` 全空的队列。
+
+### I.4 宿主自己播同一首歌：**有封面**【真】
+
+操作：走**宿主自己的搜索结果页**（`#/search?q=刘嘉亮`，「单曲」区块 `.search-results .result-item`），用 CDP `Input.dispatchMouseEvent`（`mouseMoved` → `mousePressed` → `mouseReleased`，`button:"left"`、`clickCount:1`，坐标由 `getBoundingClientRect()` 算出中心 **(768, 456)**，未硬编码）受信点击「你到底爱谁」那一行（w 1160 × h 71，命中自身）。
+
+| 时刻 | 观察 |
+| --- | --- |
+| +1200 ms | `player_progress = 0.438957`（真开播） |
+| 同时 | `localStorage['current_song']`：`name="你到底爱谁"`、`author="刘嘉亮"`、**`img="http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg"`**、`timeLength=256`；`document.title="你到底爱谁 - 刘嘉亮"` |
+| 同时 | `.player-bar .album-art` 内有**真实 `<img>`**：同一 `src`，`naturalWidth/naturalHeight = 480/480`，`complete:true`；`innerHTML` 以 `<img data-v-ea52d387="" src="…55268.jpg" alt="Album Art">` 开头 |
+
+截图：`C:\Users\USER\.codex\scratch\moekoe-7p-shots\i-host-player-bar.png`（1920×1140，215291 B，SHA-256 `3ED022E209FCCFA20A8C53A178F1AE5755F80CEE7760A98FF89B39F1ECDCFA36`）——画面底部播放条左侧是刘嘉亮专辑封面缩略图，**不是**音符占位。
+
+**宿主自己点播会追加一条带封面的新条目**：
+
+| 项 | 值 |
+| --- | --- |
+| 队列长度 | 491 → **492** |
+| 新条目 | `idx` 421、`id` 492、`hash` **`53F8DEBD7DFE97259DDCA71504689EAE`**、`img` = 上面那个 480 封面 URL、`timeLength` = 256 |
+| 原条目 | `id` 421 / `hash` `FC2FBAE2…` 仍是 `img:""`，**两条并存** |
+| `withImg` 计数 | 0 → **1** |
+
+### I.5 为什么会有两条 hash：`FileHash` 与 `HQFileHash`【源码 + 在线数据】
+
+宿主搜索页用的是 `Hx('/search?keywords=…&page=…&pagesize=…&type=…')`（`app.asar` 偏移 42816067 附近），其映射为：
+
+```js
+_(e?.HQFileHash || e?.SQFileHash || e?.FileHash,
+  e?.OriSongName,
+  e?.Image?.replace('{size}', 480) || './assets/images/ico.png',
+  e?.SingerName)
+```
+
+即宿主自己点播时：**hash 取 `HQFileHash||SQFileHash||FileHash`，封面取 `Image.replace('{size}',480)`，歌手取 `SingerName`**。实测该搜索结果行：
+
+| 字段 | 值 |
+| --- | --- |
+| `FileHash` | `FC2FBAE20F74C10E3326E2F5DC823678`（= 队列原条目与插件存储里那条的 hash） |
+| `HQFileHash` | `53F8DEBD7DFE97259DDCA71504689EAE`（= 宿主新追加条目的 hash） |
+| `SQFileHash` | `89E0532140116B3A38CB85E016F28642` |
+| `ResFileHash` | `FDC821EA0AF0E69AD24DCF0AAF434B20` |
+| `Image` | `http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg`（页面内用 `new Image()` 实测 `loaded:true, 480×480`） |
+| `Duration` | `256` |
+
+再对照 `addSongToQueue` 的宿主实现（`app.asar` 偏移约 43296313，`async (a, o, s, c, l = !0, u = '', d = [])`）：**第 3 参 `s` 就是封面、第 4 参 `c` 就是歌手**，函数体里有 `n.value.author = c; n.value.img = s;` 并写入 `{ name: o, img: s, author: c, … }` 入队；同一函数里还有 `ipcRenderer.send('set-tray-title', o + ' - ' + c)`（托盘标题只吃 name 与 author，与封面无关）。
+
+### I.6 插件侧读的正是这份空数据【源码】
+
+`prototypes/version-adapter/mv3-writable/capability-main.js`：
+
+| 行 | 事实 |
+| --- | --- |
+| `:254-259` | `coverOf`：`img` 非空优先，其次 `cover.replace('{size}',480)`，两者都空回 `undefined` |
+| `:263-275` | `metadata(host, hash)`：先扫 `host.rawQueue()` 里 hash 命中的条目，再试同 hash 的 `currentSong`，各字段独立降级 |
+| `:319` / `:331` | `addSongToQueue(target.hash, target.name, meta.img, meta.author)` —— 第 3 参位置 = 封面，传参位置正确 |
+| `:356-357` | 云盘 `addCloudMusicToQueue(hash, name, meta.author, meta.timeLength, meta.img)`，位置同样正确 |
+
+插件**不联网取元数据**，只从宿主已有数据里只读取（这是 #22 的既定设计，见 I.8）。而宿主已有数据就是 I.1/I.2 那份 `img` 全空的队列，所以 `coverOf` 恒返回 `undefined`，宿主收到 `undefined` 后走它自己的默认分支 → 播放条渲染音符占位。
+
+### I.7 本节结论（只写事实）
+
+1. **宿主自己播这首「你到底爱谁」时有封面**：`current_song.img` 拿到了 480 规格的真实封面 URL，播放条里是真实 `<img>`（480×480，`complete:true`），截图在案。
+2. **插件点播时播放条是音符占位**，原因是宿主队列条目本身 `img` 为空（491/491），不是插件把已有封面丢掉了，也不是传参位置错——`capability-main.js:319` 的第 3 参就是封面位。
+3. **同一条队列里没有任何一条带封面**，所以「逐条数据差异」这种解释不成立；宿主队列的 `img`/`timeLength` 是**整份为空**。宿主自己点播之所以有封面，是它在搜索页当场用**在线接口**的 `Image` 字段补上的，并且另外追加了一条带封面的新条目（`HQFileHash`）。
+4. 插件若要给这类歌补封面，只能改成「点播时联网取 `Image`」——那是**新增网络依赖**的产品决策，超出 #22「绝不编占位符、不为显示去写宿主」的既定范围。本轮只记录事实，**不改代码**。
+
+### I.8 顺手记下的探测事实（只读，供后续裁定参考）
+
+| 项 | 结果 |
+| --- | --- |
+| `window.kugouapi` 在页面 MAIN 世界 | **可用**（`'kugouapi' in window === true`；`electronAPI` 上没有 `kugouapi`） |
+| `kugouapi.request('/search?keywords=…&page=1&pagesize=10&type=song', {})` | `200`，`body.data.lists[]` 带 `Image`（`{size}` 模板）、`FileHash`/`HQFileHash`/`SQFileHash`/`ResFileHash`/`Duration` |
+| 参数写法 | **必须写成 query string**。写成 payload 对象（`request('/search', {keywords,page,pagesize})`）时后端忽略关键词、返回无关列表 |
+| `/song/detail` | `404` |
+| `/song/climax` | `200`，但无封面字段 |
+
+### I.9 还原【真】
+
+| 项 | 还原后 | 基线 |
+| --- | --- | --- |
+| 队列长度 | **491** | 491 |
+| 逐行 SHA-256 | **`29514B4C1DE3B630466C4348855082D8DC16BCD5E3BFA5C40A1476C1D7BA33C5`** | 同值（`sameAsBaseline:true`，`diffCount:0`） |
+| 宿主追加的那条 `53F8DEBD…` | **已不存在**（`has53:false`） | — |
+| `withImg` | 回到 **0** | 0 |
+| `localStorage['MusicQueue']` `rawLen` | 52411（491 条） | — |
+| 插件存储规范哈希 | **`ABA7F9C0405DD0DF9DD693D6445982E4864B69C510950E89FAADD0C4E1FA5474` / 64138 B**（`i-storage-sha` 与还原后 `i-final` 两次独立读数一致） | 同值（本节零写入） |
+| 播放 | `PlayerControl.exposed.pause()` → `{"ok":true}`，当前曲停在「单车 / 陈奕迅」，`progress 193.794665` | 未还原（同 H.4） |
+
+证据 dump：`C:\Users\USER\.codex\scratch\moekoe-7p-dumps\i-cover-baseline.json`（1694 B，SHA-256 `4C856003A4BDDED68EC63DDA011C6F7B39791B350F7F43C17A621CE9F95F4011`），含点播那一刻的 `queueLen 492`、`withImgCount 1`、`entry421`/`entry492` 三态、`currentSong` 键、`barImg`、`lsMusicQueue.rawLen`、`piniaNames`。
+
+### I.10 本节判定
+
+| 项 | 判定 | 依据 |
+| --- | --- | --- |
+| 宿主自己播「你到底爱谁」是否有封面 | **有【真】** | I.4：`current_song.img` = 480 URL，播放条真实 `<img>` 480×480、`complete:true`，截图 `i-host-player-bar.png` |
+| 插件点播无封面是否因「没传对」 | **否【真+源码】** | I.1/I.2 队列 491 条 `img` 全空、无 `cover` 键；I.6 `capability-main.js:254-275` 只读宿主已有数据，`:319` 传参位置正确 |
+| 是否有可读的「带封面的宿主缓存」 | **没有【真】** | I.3：`$pinia._s` 只有 3 个 store，无歌单/歌曲详情/搜索缓存 |
+| 封面修复本身 | **未验证（数据限制）** | 本机 491 条队列 `img`/`cover` 全空，无论如何点播都取不到封面；只能证实「宿主自己有封面、插件取不到」这一事实，不能验证「插件有封面数据时会正确传」 |
+
+> **M.2 更正（后补，优先于上表最后一行）**：上表「491 条队列 `img`/`cover` 全空」这一前提**不成立** —— 那批空串是我们自己在前几轮用 `MusicQueue.setQueue` 还原队列时写进去的，不是宿主自然状态。M.2 在真机（未做过 `setQueue` 的会话）上重新取证：插件点播后 `current_song` **根本没有 `img` 键**（值 `undefined`，不是空串），播放条仍是占位图。因此「封面修复本身」的判定改为「**本版包实测仍为占位图；数据侧原因待 #27 验证**」，I.7 第 3 条「宿主队列整份为空」一句同样作废，其余 I 节事实（宿主自己播有封面、`$pinia._s` 无缓存、`coverOf` 传参位置正确）不受影响。
+
+## J. `/images` 通道实测（只读网络请求）
+
+I 节确认了「宿主队列条目没有封面数据」这一事实，本节回答下一个问题：**能不能从宿主的图片接口直接把封面查出来**，从而绕开队列数据的空白。
+
+前置（【源码】，只读 asar）：宿主没有 `/song/detail`；`kugoumusicapi` 里有 `module/images.js`，宿主自己只在歌词背景用过它；preload 用 `contextBridge.exposeInMainWorld` 把 `kugouapi.request` 暴露到页面 MAIN 世界，主进程侧 `coventPath` 把 `/images?…` 映射到 images 模块，源码上**没有权限校验**。该模块的请求构造（asar 偏移约 20782012）为：
+
+```js
+// 片段：module/images.js
+const data = (params?.hash || '').split(',').map(s => ({ album_id: 0, hash: s, album_audio_id: 0 }));
+const paramsMap = { album_image_type: '-3', appid, clientver, author_image_type: '3,4,5',
+                    count: params?.count || 5, data, isCdn: 1, publish_time: 1 };
+// GET https://expendablekmr.kugou.com/container/v2/image?<query>  （encryptType: 'android'，带 signature）
+```
+
+即**真实入参是 `hash`（逗号分隔字符串）+ 可选 `album_id` / `album_audio_id` / `count`**，而不是调用方自己拼 `data` 数组。
+
+### J.1 实测调用与返回（真实客户端页面世界，`awaitPromise: true`）
+
+被测 hash：`FC2FBAE20F74C10E3326E2F5DC823678`（「你到底爱谁」，前面 I.5 已确认它在搜索结果里的 `Image` 字段有 480 规格封面）。
+
+| # | 参数形状 | 耗时 | `status` | `body` |
+| --- | --- | --- | --- | --- |
+| 1 | 票面给的 payload 形状：`{ data:[{hash}], album_image_type:-3, author_image_type:'3,4,5', count:5, isCdn:1 }` | **320 ms** | `200` | `{"status":1,"error_code":0,"errcode":0,"errmsg":"","data":[{"author":[],"album":[]}]}` |
+| 2 | 查询串形状：`/images?data=<urlencoded JSON>&album_image_type=-3&author_image_type=3,4,5&count=5&isCdn=1` | **139 ms** | `200` | 同上，`data:[{author:[],album:[]}]` |
+| 3 | 按源码真实形状：`{ hash: '<HASH>', count: 5 }` | **226 ms** | `200` | 同上，全空 |
+| 4 | 再补 `album_audio_id`（`128020464`，= 搜索结果 `MixSongID`） | **178 ms** | `200` | 同上，全空 |
+| 5 | 再补 `album_id`（`2512786`，= 搜索结果 `AlbumID`）+ `album_audio_id` | **154 ms** | `200` | 同上，全空 |
+| 6 | **不存在的 hash**（`AAAAAAAABBBBBBBBCCCCCCCCDDDDDDDD`） | **43 ms** | `200` | **完全相同的空结构** `data:[{author:[],album:[]}]` |
+
+关键点：`status: 1`、`error_code: 0`、`errmsg: ""` —— 服务端**报成功**，但 `data[0].album` 与 `data[0].author` 都是**空数组**；而且**真 hash 与编造的假 hash 返回逐字节相同**（都是空数组，只有耗时不同：43 ms vs 139–320 ms）。返回里**没有任何图片 URL**，因此也谈不上尺寸占位符形式。
+
+搜索侧的对照（同一页面世界，`/search` 一次）：
+
+| 字段 | 值 |
+| --- | --- |
+| `FileHash` | `FC2FBAE20F74C10E3326E2F5DC823678` |
+| `AlbumID` | `2512786` |
+| `MixSongID` | `128020464` |
+| `AlbumName` | `你到底爱谁 (台湾版)` |
+| `Image` | `http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg`（`{size}` 形式模板） |
+| `Duration` | `256` |
+
+即：**封面 URL 在 `/search` 里有（`Image` 字段，`{size}` 占位），在 `/images` 里查不到**。
+
+### J.2 可用性判定
+
+| 判定项 | 结论 |
+| --- | --- |
+| 能否从 `/images` 拿到封面 URL | **拿不到**（6 种参数形状全部返回空 `album`/`author` 数组） |
+| 是否需要额外字段 | **即便补上 `album_id` + `album_audio_id` 仍为空**，说明缺的不是这两个字段；可能还缺 `signature`/`appid` 之外的服务端上下文，或该接口对本账号/本区域不再返回数据 |
+| 能否用它做「取不到时的降级判断」 | **不能**：真 hash 与编造 hash 返回**完全相同**的 `{"status":1,...,"data":[{"author":[],"album":[]}]}`，既没有错误码也没有空数组以外的信号，无法区分「这条没封面」和「整个接口没数据」 |
+| 对插件是否有用 | **没有可用价值**（本轮实测结论） |
+
+### J.3 补充：真正可用的封面来源是 `/search` 的 `Image` 字段
+
+| 项 | 结果 |
+| --- | --- |
+| `window.kugouapi` 在页面 MAIN 世界 | 可用（`'kugouapi' in window === true`；`electronAPI` 上没有 `kugouapi`） |
+| `request('/search?keywords=…&page=1&pagesize=10&type=song', {})` | `200`，`body.data.lists[]` 每行带 `Image`（`{size}` 模板）、`FileHash`/`HQFileHash`/`SQFileHash`/`ResFileHash`/`Duration`/`AlbumID`/`MixSongID` |
+| 参数写法 | **必须写进 query string**；写成 payload 对象（`request('/search', {keywords,page,pagesize})`）时后端忽略关键词、返回无关列表 |
+| `/song/detail` | `404` |
+| `/song/climax` | `200`，但无封面字段 |
+
+### J.4 本节判定
+
+| 项 | 判定 | 依据 |
+| --- | --- | --- |
+| `/images` 能拿到封面 URL | **不通过（拿不到）** | J.1 六种形状全部空数组；`:status 1 / error_code 0` 但 `data[0].album`/`author` 为空 |
+| 假 hash 返回什么（决定降级策略） | **与真 hash 完全相同**（`status:1` + 空数组），只有耗时差（43 ms vs 139–320 ms） | J.1 第 6 行 |
+| 是否存在可替代的封面来源 | **有：`/search` 的 `Image` 字段**（`{size}` 模板，实测该 URL 在页面里 `new Image()` 加载成功、480×480） | J.3 |
+
+**结论一句话**：`/images` 通道在本机实测**拿不到封面**，且对「取不到」没有任何可判别的信号，因此不能作为降级依据；要补封面只能走 `/search` 的 `Image` 字段，而那是**新增联网依赖**的产品决策，本轮只记录事实、不改代码。
+
+## K. `/audio` 与 `/search` 两条通道取样（只读网络请求）
+
+J 节证明 `/images` 拿不到封面。本节把另外两条候选通道各取样一次，**只记事实**（调用原文、返回摘要、耗时、能否用作「按 hash 取封面」的来源），不给方案建议。基线口径同 I.1 的说明（客户端已是 7p 新包，存储基线 `ABA7F9C0…` / 64138 B）。
+
+两节的调用都在真实客户端的页面 MAIN 世界（自建 CDP 脚本 `C:\Users\USER\.codex\scratch\moekoe-7p-tools\k-audio2.mjs` / `k-search.mjs` / `k-search2.mjs` / `k-search3.mjs` / `k-search4.mjs`，经 `http://127.0.0.1:9333` 连真实客户端，`Runtime.evaluate` + `awaitPromise: true`，调用 `window.kugouapi.request(url, {})`）；除这些只读网络请求外不读写任何客户端状态。全部取样结束后复取一次插件存储规范哈希，仍是 `ABA7F9C0405DD0DF9DD693D6445982E4864B69C510950E89FAADD0C4E1FA5474` / 64138 B（与基线相同）。
+
+### K.1 `/audio`：能按 hash 取到音频族元数据，但**没有任何封面字段**
+
+【源码】`kugoumusicapi/module/audio.js`；asar 内文档段写明「获取音乐相关信息」，「必选参数 `hash`：歌曲 hash，可以传多个，每个以逗号分开」。宿主自己的代码里**不调用**这个接口（在 asar 里搜 `/audio?hash` 只命中文档段，无调用点）。
+
+| # | 调用原文 | 耗时 | `status` | `body.status` | `error_code` | `data` 长度 | `data[0]` 顶层键数 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `request('/audio?hash=FC2FBAE20F74C10E3326E2F5DC823678', {})`（`FileHash`，队列里那条） | **130 ms** | `200` | `1` | `0` | 1 | **37** |
+| 2 | `request('/audio?hash=53F8DEBD7DFE97259DDCA71504689EAE', {})`（`HQFileHash`，宿主自己点播时新建的那条） | **51 ms** | `200` | `1` | `0` | 1 | **37** |
+
+`data[0]` 的 37 个键（两次完全相同）：
+
+```
+is_recommend, remark, timelength, audio_type, timelength_ape, bitrate_super, audio_group_id,
+filesize_high, filesize, audio_name, filesize_flac, is_publish, filesize_128, hash_flac,
+bitrate_high, audio_id, filesize_ape, hash, bitrate, filesize_320, hash_320, timelength_128,
+hash_ape, timelength_super, timelength_flac, bitrate_flac, filesize_super, hash_super,
+audio_group, timelength_320, extname_super, heat, language, hash_128, hash_high,
+timelength_high, bitrate_ape
+```
+
+按名字筛「像封面/歌手的键」（正则 `img|cover|image|album|pic|photo|singer|author`）命中 **0 个**：既没有 `img`/`cover`/`sizable_cover`/`album_image`，也**没有独立歌手字段**——歌手只出现在 `audio_name:"刘嘉亮 - 你到底爱谁"` 这一个人名字符串里（`"` + 歌手 + `" - "` + 歌名）。
+
+两个不同的 hash 返回**同一条记录**，即该接口按**音频族归并**：
+
+| 字段 | 值 |
+| --- | --- |
+| `hash` / `hash_128` | `FC2FBAE20F74C10E3326E2F5DC823678` |
+| `hash_320` | `53F8DEBD7DFE97259DDCA71504689EAE` |
+| `hash_high` | `FDC821EA0AF0E69AD24DCF0AAF434B20` |
+| `hash_flac` | `89E0532140116B3A38CB85E016F28642` |
+| `audio_id` | `182062` |
+| `timelength` | `256888`（毫秒） |
+| `audio_name` | `刘嘉亮 - 你到底爱谁` |
+
+### K.2 `/search`：封面 URL 在 `Image` 字段，但入参必须是「歌名 + 歌手」
+
+【源码】宿主搜索页的请求形态（asar 偏移 42816193）：`Hx('/search?keywords=' + encodeURIComponent(关键词) + '&page=' + page + '&pagesize=' + pagesize + '&type=' + type)`，`type` 默认单曲。asar 内文档段列的参数是 `keywords`（必选）、`page`、`pagesize`、`type`（`song`/`special`/`lyric`/`album`/`author`/`mv`）——**没有以 hash 为入参的搜索参数**。
+
+| # | 查询 | 耗时 | `error_code` | 返回条数（`total`） | 命中目标 hash 的行索引 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `keywords=你到底爱谁 刘嘉亮`（歌名 + 真实歌手） | **177 ms** | `0` | 10（`total 347`） | **`[0]`**（第 1 条就命中） |
+| 2 | `keywords=你到底爱谁 陈奕迅`（**歌手写错**：这首的实际歌手是刘嘉亮） | **351 ms** | `0` | 10 | **`[]`** |
+| 3 | `keywords=FC2FBAE20F74C10E3326E2F5DC823678`（把 hash 当关键词） | **235 ms** | `0` | **0** | **`[]`** |
+| 4 | 复核第 1 条（取 `Image`/`AlbumImage` 与图片可加载性） | 545 ms | `0` | 10 | `[0]` |
+
+第 2 行返回的是 `富士山下 / 陈奕迅`、`最佳损友 / 陈奕迅`、`十年 / 陈奕迅`——**歌手写错时返回的是完全不相干的歌**，且照样 `error_code: 0`。第 3 行说明**不能拿 hash 当关键词搜**（0 条）。
+
+命中行（第 1 条）的字段（`data.lists[0]`，共 **106** 个键）：
+
+| 字段 | 值 |
+| --- | --- |
+| `FileHash` | `FC2FBAE20F74C10E3326E2F5DC823678`（= 队列原条目的 `hash`） |
+| `HQFileHash` | `53F8DEBD7DFE97259DDCA71504689EAE`（= 宿主自己点播时新建条目的 `hash`） |
+| `SQFileHash` | `89E0532140116B3A38CB85E016F28642` |
+| `MixSongID` | `128020464` |
+| `AlbumID` | `2512786` |
+| `SongName` / `OriSongName` | `你到底爱谁` / `你到底爱谁` |
+| `SingerName` | `刘嘉亮` |
+| `Duration` | `256`（秒） |
+| `Image` | `http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg` |
+| `AlbumImage` | `""`（空字符串） |
+
+图片可加载性（页面里 `new Image()` 实测）：`Image` 换成 `{size}=480` 后 `onload` 成功、`naturalWidth × naturalHeight = 480 × 480`；`AlbumImage` 是空串，没有可测的 URL。
+
+### K.3 判定：能否用作「按 hash 取封面」的来源
+
+| 通道 | 结论 | 依据 |
+| --- | --- | --- |
+| `/images` | **不能** | J.1：六种参数形状全部空数组，真 hash 与编造 hash 逐字节相同 |
+| `/audio` | **不能** | K.1：37 个键里没有任何封面字段，也没有独立歌手字段；两个 hash 返回同一条记录（按音频族归并） |
+| `/search` | **有条件能** | K.2 第 1 行：入参是「歌名 + 歌手」时，返回行的 `FileHash`/`HQFileHash`/`SQFileHash` 可与目标 hash 精确比对，命中行的 `Image` 是 `{size}` 模板且 480 规格实测可加载；第 2 行歌手写错 → 命中 0 条且返回不相干的歌但仍 `error_code: 0`；第 3 行把 hash 当关键词 → 0 条 |
+
+**本节只写事实**：J/K 三条通道里，`/images` 与 `/audio` 都拿不到封面；唯一带封面 URL 的是 `/search` 的 `Image` 字段，它的入参必须是「歌名 + 歌手」，且调用方必须逐条回比 `FileHash`/`HQFileHash`/`SQFileHash` 才能确认命中——命中与未命中都返回 `error_code: 0`，`status` 无法区分。**本节取样时还没有试过 `/privilege/lite`；L 节补测后修正为「存在只用 hash 取封面的通道」**（见 L.3）。
+
+## L. `/privilege/lite` 按 hash 取封面实测（只读网络请求）
+
+本节由主代理在**同一台真实客户端**上用 `C:\Users\USER\.codex\scratch\moekoe-7p-tools\l-privilege.mjs` 实测（13:55–13:57），脚本经 `http://127.0.0.1:9333` 连该客户端页面 MAIN 世界、`Runtime.evaluate` + `awaitPromise: true`。除网络请求外不读写任何客户端状态。
+
+### L.1 成功形态
+
+| 请求 hash | 耗时 | `status` | `body.status` | `error_code` | `body.data` 长度 | `data[0].hash` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `FC2FBAE20F74C10E3326E2F5DC823678`（队列里那条 `FileHash`） | **166 ms** | `200` | `1` | `0` | 1 | **原样回显**请求的 hash |
+| `53F8DEBD7DFE97259DDCA71504689EAE`（`HQFileHash`） | **53 ms** | `200` | `1` | `0` | 1 | **原样回显**请求的 hash |
+
+`data[0]` 的顶层键名（两次相同，共 42 个）：
+
+```
+type, id, album_id, recommend_album_id, album_audio_id, hash, name, singername, albumname,
+level, quality, expire, publish, is_publish, old_hide, privilege, status, fail_process,
+pay_type, price, pkg_price, topic_url, topic_remark, info, discount, start_time, end_time,
+cd_url, cid, old_cpy, rebuy_pay_type, is_search_top, pay_block_text, is_separate,
+buy_count, buy_count_vip, buy_count_kubi, buy_count_audios, trans_param, _msg, _errno,
+relate_goods
+```
+
+`data[0].info` 的键名（共 8 个）：`duration, filesize, bitrate, extname, flag, image, imgsize, intro`。
+
+**封面在 `data[0].info.image`**，是一个 `{size}` 模板：
+
+| 字段 | 两个 hash 的值 |
+| --- | --- |
+| `info.image` | `http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg`（**两次完全相同**） |
+| `info.image` 的 `{size}` 换成 480 | `http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg` |
+| 该 480 URL 在页面里 `new Image()` | **加载成功，`naturalWidth × naturalHeight = 480 × 480`** |
+
+同一条记录里另有：`singername:"刘嘉亮"`、`albumname:"你到底爱谁 (台湾版)"`、`album_audio_id: 128020464`、`album_id:"0"`（`album_id` 这里是字符串 `"0"`，不是搜索结果里的 `2512786`）。
+
+### L.2 三个坑（都已实测）
+
+| 坑 | 实测现象 |
+| --- | --- |
+| **参数必须写进 query string** | `request('/privilege/lite', { hash: 'FC2FBAE2…' })`（payload 形式）→ **`status 502`、`body.status 0`、`error_code -1`、`data` 为 null**，耗时 12 ms；改成 `/privilege/lite?hash=…` + 空对象立即正常 |
+| **假 hash 也报成功** | 编造的 hash 同样返回 `status 200` / `body.status 1` / `data` 长度 1（耗时 **3245 ms**，比真 hash 慢一个量级）；只有**空 hash** 才 `502`。因此**不能靠 `status` 判命中，必须看 `info.image` 是否为空** |
+| **慢响应可达 3.2 s** | 正常 53–166 ms，异常路径 3245 ms；调用方需要自带超时，不能假定「秒回」 |
+
+### L.3 判定
+
+| 判定项 | 结论 |
+| --- | --- |
+| 能否**只用 hash** 拿到封面 URL | **能**（`/privilege/lite?hash=<HASH>` 单请求，封面在 `data[0].info.image`，`{size}` 模板） |
+| `{size}` 换 480 后能否加载 | **能**：480×480、`onload` 成功 |
+| 同一个封面族的不同 hash | 两个 hash（`FileHash` / `HQFileHash`）返回**同一条**记录、同一张封面 |
+
+### L.4 【源码】宿主自己怎么用这条接口（回答「是不是只有未登录才请求」）
+
+只读 asar：
+
+- `privilegeSong: async e => await Hx('/privilege/lite', { hash: e })`（偏移约 42510600）；**唯一调用点**是 `url-params` IPC 处理器（偏移约 42640267）：`ut.privilegeSong(t.hash).then(e => { if (e.status == 1) { let t = e.data[0]; ft(t.hash, t.albumname, Nb(t.info.image, 480), t.singername) } })` —— 即「从 URL 参数启动播放」时用它一次性拿到 hash、专辑名、**封面**、歌手。
+- `addSongToQueue` 里（偏移约 42507176 附近）确实有 `g = !!(typeof Hh == 'function' ? Hh() : { isAuthenticated: !1 }).isAuthenticated`，`Hh` 是 Pinia 的 `MoeData` store、getter 为 `isAuthenticated: e => !!e.UserInfo && !!e.UserInfo`。**分支方向与「只有未登录才请求」相反**：`if (g) { … if (y.length === 0) { let e = await Hx('/privilege/lite', { hash: a }); … y = Rw(e); let t = Number(e?.data?.[0]?.album_audio_id); … } }`，而 `else`（**未登录**）走的是 `f.free_part = 1; _ = await Hx('/song/url', f)`，**不碰** `/privilege/lite`。即：**登录态才请求 `/privilege/lite`，未登录不请求**。
+- 该分支里 `/privilege/lite` 的用途是**取音质档位与 `album_audio_id`**（`Rw(e)` 从 `data[].quality`/`level`/`relate_goods` 汇总），封面三字段在这条路径里没有使用；同一条记录被复用于「URL 启动播放」时才读 `info.image`。
+- 宿主源码里的对象写法 `Hx('/privilege/lite', { hash: e })` 最终仍是 query string：`Hx(e, t)` 转手成 `Bx(e, { params: t })`（偏移约 42451008），参数对象被序列化进 URL —— 这也解释了为什么直接传 payload 会 502。
+
+**本节判定一句话**：`/privilege/lite?hash=…` 在本机**能只用 hash 拿到封面 URL**（`data[0].info.image`，`{size}` 换 480 实测 480×480 可加载，耗时 53–166 ms）；但它对**假 hash 也返回 200/status 1**，所以「命中」只能靠 `info.image` 是否为空来判，且必须自带超时（异常路径 3.2 s）。是否采用属产品决策，本轮只记录事实。
+
+## M. 补测：#20 `output`/`hint` 时序、#22 封面现状、`singername` 一致性
+
+### M.0 前置：本节换成了含 #25 的包（必须记明）
+
+客户端原本装的是 7p 那一版（`isolated.js` 45167 B，SHA-256 `B6EF108E…`）。#25 的两处改动（`output` 成功即清空、`playProblem` 只在播放尝试结果出现时替换）只存在于集成树 `2562b13` 的包里，所以在测 M.1 之前先换包：
+
+| 步骤 | 实测 |
+| --- | --- |
+| 冷备旧六文件 | `C:\Users\USER\.codex\scratch\moekoe-mt-backup\`，`MANIFEST-sha256.txt` 六行，清单 SHA-256 `397CC223BB357A6DE8E118439C08C8D97C5BEC9548976BB5EBAB60574EEA7305` |
+| `Ctrl+Q` 退出 | 3 s 后 `MoeKoe Music` 进程 **0**；日志 `10874–10876`：`卸载插件: 多播放列表` / `卸载插件: MoeKoe Music 累计听歌时长插件` / `插件 IPC 处理程序已注销` |
+| 覆盖六文件 | 逐文件与 ZIP 相等（`zipMatch=True` ×6），目录仍 6 个文件；**只有 `isolated.js` 变化**：45167 `B6EF108E…` → **50461 `8B5928227391EE42977F177FB3059535E710480B31BF5CF67B448E32D26A0C77`** |
+| 重启 | `--remote-debugging-port=9333`，新主进程 **PID 43556**，共 5 进程，CDP `page` 目标正常 |
+| 宿主日志 | `10877: [2026-11-17 14:12:43.318] [info]  插件 IPC 处理程序已注册`、**`10878: [2026-11-17 14:12:43.335] [info]  成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`**、`10879: [2026-11-17 14:12:43.336] [info]  成功加载插件: MoeKoe Music 累计听歌时长插件 (donpolckidgcgofhpjbponocihjbiioa)` |
+| 包来源 | `C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip`，**66521 B**，SHA-256 `2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`；六条目 `git hash-object` 与集成树 `2562b13` 的 blob 逐一相等（`isolated.js` = `004f71815ea98118187322cb1c7811c78d173425`） |
+| 升级后状态 | 队列 491 首，`queue-before-m.txt` SHA-256 `B380D5350E4D2D1178E9A47D74BF6C2029CBAB6E076304A1AE16695AF6904793`（与基线逐字节相同）；插件存储规范哈希 `ABA7F9C0…` / 64138 B（升级本身零写入） |
+
+A–L 各节的结论都是在**旧包（7p 版）**上测的；M 节三条全部在这一版新包上测。
+
+### M.1 ① `output` 与 `hint` 的真实时序【真】
+
+测量脚本 `m1c-race.mjs` / `m1d-lifecycle.mjs`（scratch，非产品代码），原始输出 `m1c-race.json` / `m1d-lifecycle.json`。
+
+**制造一次真播放失败**（断网与断言在同一条 CDP 连接）：
+
+1. 联网点面板「老歌」第 300 行「烟花易冷」；
+2. 轮询 `current_song`，一旦切到该曲（`player_progress` 从 `60.3398` 掉到 `0` 的那一拍）立刻 `Network.emulateNetworkConditions{offline:true}`；
+3. 之后 `progress` 全程 `"0"`，**+6623 ms** 面板出现 `播放失败：宿主没有真正开始播放：播放位置没有推进`，而此时 `.moekoe-panel__output` **是空的** —— 播放失败只写 `hint`，不写 `output`。
+
+另一条失败路径（离线时宿主 `addSongToQueue` 自身挂起，插件桥 5 s 超时）：`hint` = `播放失败：与页面通信超时，请刷新页面后重试`，`output` = `操作失败：与页面通信超时，请刷新页面后重试`（同一原因、两种前缀，不是同一句话）。
+
+时序表（`m1d-lifecycle.json` 的 `steps`）：
+
+| 时刻 | 动作 | `hint`（children[1]） | `output`（children[7]） |
+| --- | --- | --- | --- |
+| T0 | 起点（上一步遗留的桥超时失败） | `播放失败：与页面通信超时，请刷新页面后重试` | `操作失败：与页面通信超时，请刷新页面后重试` |
+| T1 | 清空「新名称」后点「重命名当前浏览的列表」（**失败**命令） | **不变**：`播放失败：与页面通信超时…` | `列表名称无效：拒绝保存` |
+| T2 | 点「刷新」（**成功**普通命令） | **不变**：`播放失败：与页面通信超时…` | **`''`（清空）** |
+| T2+1.8 s / +3.3 s | 继续观察 | 不变 | 仍 `''` |
+| T3 | 点第 305 行「大城小爱」并真开播（`progress` 0 → 0.751789 → 1.275302） | **`''`**（被下一次播放的结果替换） | `''` |
+
+结论（**① 通过【真】**）：
+
+- 成功命令后 `output` 清空：T2 起三次采样全为 `''`；
+- 成功普通命令**没有**抹掉 `hint` 里的播放失败：T2 至 T2+3.3 s 一直是那一句；
+- `hint` 只在**成功播放**之后才变化（T3 变空）；
+- 失败命令只改 `output`、不动 `hint`（T1）；
+- 两行从未显示同一句话（失败侧前缀分别是「操作失败：/列表名称无效：」与「播放失败：」），符合 #25 的行职责划分。
+
+### M.2 ② #22 封面现状（只取证，不修）【真】
+
+入口：面板「老歌」点「大城小爱」（队列内 hash `774694637E522A7608DC8211A8332B7E`，作者 `王力宏`），真开播（`player_progress` 0 → 0.751789 → 1.275302 → 收尾 136.846138）。脚本 `m1d-lifecycle.mjs` 的点播步 + `m-final-cover.mjs`，原始输出 `m-final-cover.json`。
+
+| 观测点 | 实测值 |
+| --- | --- |
+| `localStorage['current_song']` 键集合（12 个） | `id, hash, playHash, resolvedQuality, qualityLabel, qualityOptions, mixsongid, name, author, timeLength, url, loudnessNormalization` |
+| 其中有没有 `img` 键 | **没有**（`'img' in o === false`，读出来是 `undefined`，**不是空串**） |
+| `.player-bar .album-art` 内 `<img>` 数量 | **0**（`artImgs: []`） |
+| `.album-art` innerHTML | 只有 `<i class="fas fa-music"></i>` + `<span class="album-art-hover-indicator">` → **音符占位** |
+| 其余元数据 | `document.title = 大城小爱 - 王力宏`、`.song-title = 大城小爱`、`.artist = 王力宏`、`timeLength = 224`、`playHash = 1C826AC2E3E9B35AD87B5AEE99BC06B6` |
+| 同 hash 的队列条目 | `{hash, name: 大城小爱, author: 王力宏, img: "", timeLength: 0}` |
+
+队列条目里 `img` 是空串、`current_song` 里**连键都没有**：说明新包 `metadata()` 在没有封面时传的是 `undefined`（旧版传 `''`），宿主 `addSongToQueue(hash, name, img, author)` 把它原样写进 `current_song`，`JSON.stringify` 时整个键消失。
+
+**撤回 I 节的「数据限制」结论**：I 节写的「491 条队列 `img` 全空 → 插件取不到封面 → 属数据限制」，其前提（491 条全空）是我们自己用 `MusicQueue.setQueue` 还原队列时写进去的空串造成的，不是宿主自然状态。因此：
+
+- I.7 第 3 条「宿主队列整份为空」作废；
+- I.10 最后一行与汇总表 I 行改为「**本版包实测仍为占位图；数据侧原因待 #27 验证**」；
+- I 节其余事实保留：宿主**自己**从搜索结果页点播同一首时会新建一条带 `img` 的队列条目并真渲染 480×480 封面（I.2/I.4、截图 `i-host-player-bar.png`），`$pinia._s` 只有 3 个 store、无封面缓存（I.3），`capability-main.js:254-275` 的 `coverOf`/`metadata` 与 `:319` 的传参位置都正确（I.6）。
+
+本节的用途：这就是 #27（在 `metadata()` 里补 `/privilege/lite` 的 `info.image`）修完之后的**对照基线** —— 修好后同一首歌的 `.album-art` 应出现 `<img>`、`current_song` 应出现 `img` 键。
+
+### M.3 ③ `/privilege/lite` 的 `singername` 与 `current_song.author` 是否一致【真】
+
+调用（页面 MAIN 世界 `window.kugouapi.request`，同一条 CDP 连接，114 ms）：
+
+```js
+await window.kugouapi.request('/privilege/lite?hash=774694637E522A7608DC8211A8332B7E', {})
+```
+
+返回：`status 200` / `body.status 1` / `error_code 0`；`data[0].hash` 原样回显请求值；`singername: "王力宏"`；`albumname: "盖世英雄 (日本版)"`；`album_audio_id: 27177956`；`info.image: "http://imge.kugou.com/stdmusic/{size}/20200620/20200620085235849588.jpg"`。
+
+同一时刻 `localStorage['current_song']`：`name: 大城小爱`、`author: 王力宏`。
+
+**一致**：`singername === current_song.author`（`"王力宏" === "王力宏"`）。I 节那首（`FC2FBAE20F74C10E3326E2F5DC823678` / 你到底爱谁）同样一致（`singername = 刘嘉亮 = current_song.author`）。也就是说，若 #27 据 `info.image` 补封面，歌手字段不会引入新的不一致 —— 它本来就已经是同一个值。
+
+### M.4 还原、未还原项与观测限制
+
+**铁律遵守情况**：全程**没有**点「播放全部」、**没有**调用 `MusicQueue.setQueue`、**没有**改写 `localStorage['MusicQueue']`（队列只读）。
+
+| 项 | 结果 |
+| --- | --- |
+| 队列（基线 `queue-before-m.txt`） | 收尾 `queue-after-m.txt` **491 行**、SHA-256 `B380D5350E4D2D1178E9A47D74BF6C2029CBAB6E076304A1AE16695AF6904793`，与基线**逐字节相同**，`Compare-Object` 差异 **0** |
+| 为什么队列不用还原 | 本轮点的每一首本来就在那 491 首里，宿主没有追加新条目（长度始终 491），所以**不需要**任何队列写操作 |
+| 插件存储 | `ABA7F9C0…`（起点）→ `86E7BECC…`（「相见恨晚」开播写入 `records[0]`）→ `3940AE2F…`（多次点歌后）→ **`p-restore.mjs --storage-only` 写回 `ABA7F9C0405DD0DF9DD693D6445982E4864B69C510950E89FAADD0C4E1FA5474` / 64138 B**，`keyDiffs: []` |
+| 存储逐键 | `lists [491,0,16,0,0]`、`names [老歌, 列表 2, 列表 3, 列表 4, 列表 5]`、`current 0`、`browsing 0`、`records [你的背包 8D288C36…, null, 向日葵的微笑 1033C3B1…, null, null]` —— 前后完全一致 |
+| 播放 | 收尾 `PlayerControl.exposed.pause()` → `{"ok":true}`；`queueLen` 仍 491 |
+| 未还原（宿主持有，同 H.4/I.9） | `current_song` 指针停在「大城小爱 / 王力宏」、`localStorage['player_progress']` 非基线值、`aside` 的 `data-ready` 仍是启动快照（要重启才刷新） |
+
+**观测限制（不计为「通过」）**：
+
+1. ② 只覆盖「点在线队列歌」这一条路径，未覆盖云盘/本地来源；封面现状只实测 1 首（另引 I 节的 1 首），取样数量不足以断言「所有在线歌都无封面」。
+2. ③ 只取样 1 次（另引 I 节同类结果），没有做批量一致性统计。
+3. ①的「播放失败」是用「切曲瞬间断网」构造出来的（真实断网、真实播放器，但断网时机由脚本判定），不是等一首歌自然失败。
+
 ## 操作坑清单（下一轮真机复验请先读这一段）
 
 1. **CDP 的 `Network.emulateNetworkConditions` 跟会话绑定。** `cdp.mjs offline on` 那种「置完就退出进程」的做法根本不断网：连接一断模拟条件即复位，退出后 `fetch` 仍是 HTTP 200、`Image` 仍能 load、`navigator.onLine` 仍是 `true`。断网必须与后续操作、断言在**同一条 CDP 连接**里完成（见 `f-offline.mjs`），并在断网后、点击前、点击后各验证一次三条信号（图片 error / `navigator.onLine=false` / `fetch` 抛 `Failed to fetch`）。
@@ -701,10 +1168,14 @@ $.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].name  �
 6. **规范哈希不要用 PowerShell `ConvertTo-Json` 中转。** 它会把中文转成 `\uXXXX` 并改变嵌套序列化，同一份存储会算出 `FD2FB094…` / 69923 字节的假值（真值 `1DF3E2C0…` / 61987）。一律用 `canon.mjs` 直接对 JSON 文件做键排序后哈希。
 7. **宿主 UI 里没有字面「播放全部」。** 触发整体替换的入口是详情页 `div.actions` 的 `播放`（`button.primary-btn`）。写成「播放全部已验证」会让后续票面判断失真。
 8. **不要拿 `aside` 的 `data-ready` 判断「插件是否刚写过存储」**：真正判零写入只能比规范哈希（本轮所有「零写入」断言都是这么做的）。
+9. **`/images` 接口会把「查不到」伪装成成功。** 真 hash 与编造的假 hash 返回**逐字节相同**的 `{"status":1,"error_code":0,"data":[{"author":[],"album":[]}]}`（见 J.1），只看 `status` 会误判为「调用成功」。判「有没有封面」必须看 `data[0].album.length`，不能看 `status`。同理，`kugouapi.request` 的参数**必须写进 query string**（`request('/search', {keywords,…})` 这种 payload 写法会被后端忽略、返回无关列表）。
+10. **`/audio` 里没有封面，`/search` 也不能拿 hash 当关键词。** `/audio?hash=…` 返回 37 个键全是音频文件信息（`hash_128`/`hash_320`/`hash_high`/`hash_flac`/`filesize_*`/`timelength_*` 等），**没有 `img`/`cover`/`album_image`，也没有独立歌手字段**（歌手只在 `audio_name:"歌手 - 歌名"` 里，见 K.1）；`/search?keywords=<hash>` 返回 **0 条**（K.2 第 3 行）。`/search` 的入参必须是「歌名 + 歌手」：歌手写错照样 `error_code: 0` 并返回完全不相干的歌（第 2 行返回 `富士山下`/`最佳损友`/`十年`），所以命中与否**只能靠回比 `FileHash`/`HQFileHash`/`SQFileHash`**，不能靠 `status` 或返回条数。
+11. **`/privilege/lite` 三件事：query string、假 hash 也成功、慢。** ① 参数必须写进 query string（`/privilege/lite?hash=…` + 空对象）；payload 形式 `request('/privilege/lite', {hash})` 直接 **502 / `error_code -1`**。② **编造的 hash 也返回 `status 200` / `body.status 1` / `data` 长度 1**（耗时 3245 ms），只有空 hash 才 502 —— 判命中只能看 `data[0].info.image` 是否为空。③ 正常 53–166 ms，异常路径 3245 ms，必须自带超时。
+12. **离线点歌有两种失败形态，别混为一谈。** ①「切曲瞬间断网」：宿主已经切到该曲，`progress` 卡在 `"0"`，插件的确认器在 5.6 s 预算后给 `播放失败：宿主没有真正开始播放：播放位置没有推进`；②「一开始就断网」：宿主的 `addSongToQueue` 自身在解析地址时挂起，插件桥 5 s 超时后给 `播放失败：与页面通信超时，请刷新页面后重试`，此时 `output` 同时出现 `操作失败：与页面通信超时…`，命令链会一直挂着，后续点击的「刷新」要等它返回才执行。想复现「播放位置没有推进」，必须在**当前曲刚切换的那一拍**断网（M.1）。
 
 ## 本轮判定汇总
 
-节号与正文一致（A–H）。
+节号与正文一致（A–M）。
 
 | 节 | 票面 | 判定 | 一句话结论 |
 | --- | --- | --- | --- |
@@ -717,6 +1188,11 @@ $.moekoe-multi-playlist:lists.accounts.[REDACTED_ACCOUNT_ID].records[0].name  �
 | F | #18 半断网点歌 | **通过【真】** | CDP 真断网（三条信号全中）后点歌，8.6 s 观察窗内存储规范哈希 `BF267348…` 前后完全相同（0 条差异）、`records`/`items`/`current` 逐字节未变、宿主队列未变；+7.2 s 面板出现 `播放失败：宿主没有真正开始播放：播放位置没有推进`，全程无「已播放」字样 |
 | G | #18 恢复联网后真开播才写记录 | **通过【真】** | 两次独立测量：位置首次 > 0 在 +886 ms / +865 ms，`records[0]` 首次写入在 +1323 ms / +1286 ms（晚 **437 ms / 421 ms**），`progress=0` 期间零写入；写入值 = 该曲真实 hash；`items`/`current`/`browsing` 无差异 |
 | H | 还原队列与存储 | **通过【真】** | 队列 22 → 491，`queue-after-restore.txt` SHA-256 `B380D535…` 与基线**逐字节相同**（491 行 0 差异）；存储 `clear()+set()` 后规范哈希回到 `1DF3E2C0…`、唯一键 same=true、`lists[0]=491`、`records[0]=8FB2573A 心要让你听见`；未还原项 4 条已在 H.4 逐条列明 |
+| I | 宿主自身播放条封面基准（补测） | **事实已定；封面修复见 M.2（数据限制结论已撤回）** | 宿主自己从搜索页播「你到底爱谁」**有封面**（`current_song.img` 480 URL、播放条真实 `<img>` 480×480）；而宿主队列 491 条 `img` **全空**、无 `cover` 键，`localStorage['MusicQueue']` 同样为空，`$pinia._s` 只有 3 个 store 无封面缓存 → 插件 `coverOf`（`capability-main.js:254-259`）取不到；**「491 条全空」这个前提已由 M.2 撤回**（那批空串是我们自己 `setQueue` 还原时写进去的），实际状态见 M 行 |
+| J | `/images` 通道实测（只读网络） | **不通过（拿不到）** | 六种参数形状（含源码真实形状 `{hash,count}`、补 `album_id`+`album_audio_id`）全部返回 `{"status":1,"error_code":0,"data":[{"author":[],"album":[]}]}`，耗时 139–320 ms；**编造假 hash 返回逐字节相同**（43 ms）→ 无可用封面 URL、也无法区分「这条没封面」与「接口没数据」；可用的封面来源只有 `/search` 的 `Image` 字段（`{size}` 模板，实测 480×480 可加载），属新增联网依赖的产品决策 |
+| K | `/audio` 与 `/search` 取样（只读网络） | **事实已定：两条通道各自的能力边界** | `/audio?hash=…` 两次取样（130 ms / 51 ms，均 `200/1/0`）均为 37 个键的音频文件信息，**无任何封面字段、无独立歌手字段**，且两个 hash 返回同一条记录（按音频族归并）；`/search` 仅在「歌名 + 歌手」入参下命中（177 ms，`FileHash`/`HQFileHash` 与目标 hash 精确相等，`Image` 为 `{size}` 模板、480 规格可加载），歌手写错（陈奕迅，351 ms）返回不相干的歌但 `error_code: 0`、命中 0 条，把 hash 当关键词（235 ms）返回 0 条 |
+| L | `/privilege/lite` 按 hash 取封面（只读网络） | **能（只用 hash 即可）** | `?hash=<HASH>` 两次：166 ms / 53 ms，均 `200`/`body.status 1`/`error_code 0`/`data` 长度 1，`hash` 原样回显；封面在 `data[0].info.image` = `http://imge.kugou.com/stdmusic/{size}/20250125/20250125121812555268.jpg`，`{size}` 换 480 实测 **480×480 加载成功**，两个 hash 同一张；坑：payload 形式 502、假 hash 也返回 `200/status 1`（3.2 s，只能用 `info.image` 判命中）、正常耗时 53–166 ms |
+| M | #20 `output`/`hint` 时序、#22 封面现状、`singername` 一致性（补测，含换包） | **① 通过【真】；② 事实已定（本版仍占位）；③ 一致【真】** | ① 成功命令后 `output` 清空（+0.6/+1.8/+3.3 s 三次采样全 `'`）、`hint` 仍留 `播放失败：…`，成功播放后 `hint` 才变空，失败命令只改 `output`；② 点队列里「大城小爱」真开播后 `current_song` **无 `img` 键**（`undefined`，非空串）、`.album-art` 无 `<img>`（音符占位），已据此撤回 I 节「数据限制」结论，作为 #27 修复后的对照基线；③ `/privilege/lite?hash=774694637E…`（114 ms）`singername:"王力宏"` == `current_song.author:"王力宏"`；队列全程只读、收尾 491 行逐字节同基线，存储已写回 `ABA7F9C0…` / 64138 B（`keyDiffs: []`） |
 
 一句话总评：**除 C.6（同一条取消路径上的时序缺陷，已开 #21 修复中）外，本轮票面各项全部通过。**
 **观测手段限制（不是「通过」，是「本轮证不了」）**：
