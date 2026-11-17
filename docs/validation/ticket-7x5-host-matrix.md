@@ -1,0 +1,73 @@
+# ticket-7x5 真机矩阵：宿主功能面 × 插件交互（第一阶段 14 格）
+
+本矩阵在真实客户端（moekoemusic 1.7.2，Chromium/Electron 42.11.18）上跑，逐格记录触发方式、看到的现象、判定与证据。
+判定四档：**通过** / **缺陷** / **部分** / **无法观测**（写清观测手段限制与原因）。
+
+## 0. 环境与包版本
+
+- 本矩阵对应 **`#27` 之后、`#29` 之前** 的包（含 #27 封面取图、含已取消的启动预热；不含 #29 / #31 / #33–#36）。
+- 装包：`%APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\`，六文件与 `moekoe-multi-playlist-1.0.0.zip`（82943 B / SHA-256 `29790c38c1038fb3995f9145f41ca7188ff50146d5e966693fcd6a7b2d0be684`）逐文件相等：
+  - `capability-main.js` 40997 `7CEDD42F4C52EDFB088ACBEE3C8E1A3689F87CABC0786FB97BD50E4F522B0A98`
+  - `isolated.js` 52051 `142272087E7D89E2592C5318D46917D6B68406E05C7C3D32CDA3B7D49A5F08C7`
+  - `lists-bundle.js` 89462 `2FB5FB9FA4B3BAAFE2865084CF9E32344A412A3FF0A65BF72A859DABCE4611DF`
+  - `manifest.json` 783 `FB53BDD25529E644A4E5DF18D5CD9F25F466B28B0144A521CA9DC26E63BC1766`
+  - `panel.css` 12037 `1E9AE40661565165760B518C5B4A1279CAD364DE29A00A8CB2DB85ACB9BEA4DB`
+  - `worker.js` 36947 `EA6BE2321E84378BD37EB9585EB34AE4BC4103D6F3C3942AAB0323DD93A80645`
+- 客户端：`E:\酷狗音乐概念版\MoeKoe Music\MoeKoe Music.exe --remote-debugging-port=9333`，pid 67312（本轮全程未重启、未换包）。
+- 页面上下文：视口 1536×912、dpr 1.25；主页面 target `file:///E:/…/app.asar/dist/index.html#/`（两个 `isDefault` 的 `file://` 上下文按 `auxData.frameId === target.id` 选）。
+- 账号 `[REDACTED_ACCOUNT_ID]`；插件存储两键：`moekoe-multi-playlist:covers`（334 条）、`moekoe-multi-playlist:lists`。
+- 本轮所有脚本：`C:\Users\USER\.codex\scratch\moekoe-7x5-tools\`（`ops.mjs` 公共库 + 每格一个 `eN-*.mjs`）；截图 `C:\Users\USER\.codex\scratch\moekoe-7x5-shots\`；原始数据 `C:\Users\USER\.codex\scratch\moekoe-7x5-dumps\`。
+
+## 1. 基线（18:02 采，本轮所有前后对比都按这条）
+
+- 宿主队列：**332 行 / 21791 B / SHA-256 `CFD41E8109353232EAA97519FBB9770A68E9D22D0BDD9D84E2011DB26640F58D`**（不含尾换行 `BA494812CF4557F2D57B70BE671BF6F6CFEB451840DEA8940E90C5DDDAFE94F2`）。
+- `img` 三态：非空 **332** / 空串 **0** / 缺键 **0**（全部 `http://imge.kugou.com/stdmusic/480/…`）。
+- 队列条目键集只有 `id, hash, name, img, author, timeLength`（**没有 `source`**）；首条 `{id 1, EE6BB25B70E2324D967D0E25DCFF6400, 有一种爱叫做放手, 阿木, timeLength 261877}`，末条 `{id 332, 2B81268537999C2684BF8457B57696ED, 回家, 王杰}`。
+- 插件存储：整库规范哈希 `EC6D6B072F9175321C56C5B913037F0E086069961563142C462ECE96139B7884` / 109585 B；`covers` 334 条；`lists` 规范哈希 `09EA6FF5D9A6FC99E6C9F2B6706A8CBE1438F3CBAE999B6AD349EB658DC8002F`，列表 `[老歌 409, 列表 2 30, 列表 3 16, 列表 4 0, 列表 5 0]`，`current 0`、`browsing 3`。
+- 点任何「播放 / 播放全部」之前的只读留档（不算写）：
+  - `moekoe-7x5-dumps\queue-before-playall.json`：332 条**全部键**的完整 dump
+  - `moekoe-7x5-dumps\musicqueue-storage-before-playall.json`：`localStorage['MusicQueue']` 原文（59693 字符）
+
+## 2. 附：「332 条全部带 480 封面」说明什么（因果，不只是现象）
+
+本轮接手的这台客户端，队列 332 条**每一条** `img` 都是 `http://imge.kugou.com/stdmusic/480/…`，空串 0 条、缺键 0 条。这与 7g/7k 两轮记录的「491 条 `img` 全空串」正好相反。
+
+因果要说清：
+
+- **宿主的整队替换路径会写 `img`**。第 6 节的 E4 抓到宿主换队列的原始过程（332 → 60 → 94），换完的 94 条**每条都带非空 `img`**，说明 `img` 是宿主自己在建队时按 API 返回的 `image` 写进去的，插件不参与。
+- **7g/7k 那批「491 条全空串」是我们自己的污染**：那两轮为了还原状态直接调了 `MusicQueue.setQueue` 重建队列，重建时传进去的条目没有 `img`（或传了空串），于是整队被写成 `img: ""`。宿主自己的入口（详情页「播放」、右键加入、下一首）不会产生这种结果。
+- 因此「队列 `img` 全空」**不能**当作「宿主不写封面」的证据，只能当作「有代码用不带 `img` 的条目重建过队列」的证据；这也是本轮纪律里「绝不写宿主队列」的直接理由。
+
+## 3. E4 歌单详情页「播放」——队列被整份替换的原始过程（缺陷）
+
+**怎么触发**：首页卡片 → 歌单详情页（`#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`，页面写「歌曲列表（94）」）→ 点 `button.primary-btn`（文案「播放」，坐标 (451,290)，`elementFromPoint` 命中 `BUTTON`/「播放」）。
+
+**看到什么**（100 ms 一拍、共 372 拍，点击在 t=16833 ms 发出）：
+
+| 时刻 | `host.queue.length` | `localStorage['MusicQueue'].queue.length` | 首条 | 末条 | img 非空 |
+| --- | --- | --- | --- | --- | --- |
+| t=16755（前拍） | 332 | 332 | 有一种爱叫做放手 / 阿木 | 回家 / 王杰 | 332 |
+| **t=16847** | **60** | **60** | 富饶之地 / 华旦 | 九眼抛石绳 | 60 |
+| **t=17111** | **94** | **94** | 富饶之地 / 华旦 | 恋人 / 白玉扎西 | 94 |
+| 20 s 后（稳定） | 94 | 94 | 同上 | 同上 | 94 |
+
+- 队列指纹：点前 332 行 / 21791 B / `CFD41E81…`；点后 **94 行 / 5866 B / `41090ED8DFCD0270903E4722051FE7DC3DF6867A644AE2E1B12EFB0FEBC3C922`**，`img` 三态 94 / 0 / 0。
+- `host.queue.length` 与 `localStorage['MusicQueue'].queue.length` 在**全部 372 拍里都相等**（去重后的长度组合只有 `332/332`、`60/60`、`94/94` 三种），本轮没看到 store 与 localStorage 分叉。
+- 宿主是**分批建队**的：先 60 条、再补到 94 条，两批之间 264 ms。
+
+**缺陷（D1）：「宿主队列已整体替换」提示会冻在部分队列上，且永不过期**
+
+- 面板 `aside[data-moekoe-writable].dataset.adopt` 此刻仍是 `{active:true, count:59, key:[…59 条…], counts:[409,30,16,0,0]}`。
+- 这 59 条 key 与**当时 332 条队列的前 59 条逐条相等（顺序一致，是严格前缀）**：`prefixMatch=true`、`offerInQueue=59`、队列去重后唯一 key 仍是 332（不是 59），说明 59 不是「去重后的队列」，而是**某一次观测到的部分队列**。
+- 该提示从 18:02 一直挂到 18:40，中间队列被换过两次（→60、→94），提示文字始终是「选一个列表，**用这 59 首**整份覆盖它；其余列表不会变」，见截图 `e4c-after-20s.png`（页面「歌曲列表（94）」、播放条在放「没有翻山之前」，右侧浮层仍写 59）。
+- 危害：用户照此点「同步到这个列表」，会用一份**早已不存在的 59 首队列**覆盖掉选定列表，且面板显示的仍是「已同步 59 首」。
+- 疑似成因：`lists-bundle.js:1262-1267` 只在观测到队列变化时置 `pendingAdopt`，`offerView()`（`lists-bundle.js:1205-1220`）里 `count` 来自 `session.adoptionPlan()` 的一次性计划快照；队列后续增长（60→94、→332）不重算也不撤销，`key` 仍指旧队列，`adoptQueue` 只在用户点确认时才按 `queueKey(entries) !== key` 报「队列已变化：拒绝同步」。也就是说：拒绝保护在确认那一步是对的，但**提示本身不刷新、不消失**。
+
+**同一格的两条旁证**：
+
+- 在「怀旧老歌300首大全｜8090后的青春记忆」（歌曲列表 333 首）页点「播放」两次，队列指纹**逐字节无变化**（`CFD41E81…` 前后相同）。原因是当时队列已经是这张歌单的内容（首条 `EE6BB25B…` 与前 59 条前缀都对得上）：宿主换队后内容等价，指纹不变。**不能**据此认为「点播放不换队」。
+- 第一次点的是坐标 (408,271)，`elementFromPoint` 落在 `div.actions` 而不是按钮，属于**坐标过期**（同一路由两次进入，头部折叠状态不同 → 按钮在 (408,271) 或 (451,290)）。结论：点播按钮必须每次现算 `getBoundingClientRect`，不能复用上一轮的坐标。
+
+**判定：缺陷**（断言「宿主队列已整体替换后，面板提示的条数与当前队列一致」不成立）。
+**证据**：`moekoe-7x5-dumps\e4c-playlist-play.json`（372 拍原始样本 + transitions）、`moekoe-7x5-shots\e4c-before-click.png`、`e4c-just-after-click.png`、`e4c-after-20s.png`。
+**队列处置**：本次替换是**宿主动作，插件未回写**；恢复需用户自行操作（本轮按要求不做任何恢复/回写）。
