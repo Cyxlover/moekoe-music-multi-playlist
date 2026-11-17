@@ -101,5 +101,55 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 | 格 | 对应票 | 状态 |
 | --- | --- | --- |
 | A：宿主切歌后插件面板跟随（≤2 s 出现新曲行，hash 与 `current_song` 一致，`lists`/队列不变） | #33 | **本轮未做** |
-| B：贴底行右键、子菜单上移、末项可见可点（submenuRect + 5 个 `li` rect + 逐项 `elementFromPoint` + 实点末项） | #34 | **本轮未做** |
+| B：贴底行右键、子菜单上移、末项可见可点（submenuRect + 5 个 `li` rect + 逐项 `elementFromPoint` + 实点末项） | #34 | 已做，**缺陷**（见下节「B 格」） |
 | D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | **本轮未做** |
+
+## B 格（#34 子菜单贴底上移）：缺陷——插件项自己先落到视口外
+
+票：#34。判据（`ticket-7x5-real-matrix.md` 第 7 节）：`submenuRect.bottom <= innerHeight`，且子菜单**每一项** `elementFromPoint` 都命中自己，且实点末项真的落地。
+
+### 环境
+
+- 页面：`#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`（**雪藏秘境：藏歌之声**，94 首，虚拟滚动 `vue-recycle-scroller`）
+- `scrollTop = 3036 / max 4336`（已滚到底部附近），`innerHeight = 912`，`devicePixelRatio = 1.25`
+- 客户端：pid 55984，91552 包（同 §0）
+
+### 触发
+
+虚拟列表的 `.vue-recycle-scroller__item-view` 的 rect **不可靠**（未渲染的行会给出 `top: -2258` 这类负值），因此改用 `document.elementFromPoint` 从 `y = 825` 向下扫描到 `y = 200`（步长 5，`x = 300`），向上找 `.track-title-container`，取 `width > 200 && height >= 20 && rect.bottom < 830`（830 = 播放条上沿）的行里**最靠下**的一个。
+
+- 选中的行：**英雄回来的岁月**，`track-title-container` rect `[805, 828]`（`left 238`、`width 483`）
+- 右键点：`(298, 817)`
+
+### 看到什么
+
+1. **第一次右键**：宿主菜单出现，`menuRect = [746, 904]`（高 158），`hostItems = ["添加到歌单", "播放MV", "分享", "添加到下一首"]`，**没有插件项**（`hasPlugin = false`）。
+2. 左键点空白关掉菜单、再右键一次（重试）：这次插件项出现，但 `menuRect = [746, 943]`（高 **198**，被追加的插件项把菜单撑高、底部直接超出视口），插件项 rect = **`[903, 942]`**（`left 299`、`width 164`、`height 39`），中心点 `py = 922`。
+3. `py = 922 > innerHeight = 912` → 中心点根本不在视口内，`elementFromPoint` 取不到该 `li` ⇒ **hover 落不到插件项上 ⇒ `mouseenter` 不派发 ⇒ 子菜单一直 `display: none`**。
+4. 子菜单实测：`submenuRect = { top: 0, bottom: 0, height: 0, left: 0, width: 0 }`，`computedStyle.display = "none"`、`inlineTop = ""`（上移逻辑一次都没跑过）。
+5. 子菜单 5 个 `li[data-moekoe-list]`（老歌 / 列表 2 / 列表 3 / 列表 4 / 列表 5）的 rect 全是 `0, 0, 0, 0`，逐项 `elementFromPoint(中心)` 全部命中 **`HEADER.app-header`**，`li.contains(hit) === false`：**5 项全部没命中自己**（5 / 5）。
+
+### 后果链（本次实测的完整因果）
+
+插件项中心落在视口外 → `elementFromPoint` 取不到该 `li` → 鼠标无法 hover 到它 → `mouseenter` 不派发 → 子菜单保持 `display: none` → 5 个子项 rect 全 0、全部不可点。
+
+即：`#34` 的子菜单上移只作用于**子菜单自身**，没有作用于**宿主菜单本体与插件项**；当插件项自身先落到视口底外（本例 `903..942`）时，上移方案完全没有机会执行。
+
+### 判定与去向
+
+- **本格判定：【缺陷】**。已开票 **#44（7x7）贴底右键时插件项本身落到视口外，子菜单随之不可达**，修复不在本票范围。
+- **① 本格没有拿到「子菜单上移生效」的正面证据**：这次探测里子菜单从未展开，`inlineTop` 为空，所以 `#34` 的真机结论在这里只能是「**未验到**」，不能写成「通过」。
+- **② 顺带复现了「首次右键无插件项」**：`hasPlugin = false`（宿主 4 项、无 `li[data-moekoe-online-menu]`），左键关菜单后重试才出现——供 `#41` 的 D 格参考。
+
+### 观测限制
+
+- 本格的几何数据来自**一次失败的探测**（子菜单从未展开），所以 `submenuRect` 全 0，不能用来评价上移逻辑本身的对错。
+- `b-submenu.json` 里保留了一条更早的失败记录 `error: "no visible items after scroll"`（当时按 `item-view` rect 找行，虚拟列表未渲染给不出可见行），见该文件 `history` 字段。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\b-submenu.json` | 8349 | `80598B46282465F0AEC6AA5870B52F87BD9CF7E8B44BBAA39D27CE8692D3458A` |
+
+本格**没有截图**（按指令只做几何探测）；`b-submenu.json` 内含扫描命中列表（前 12 条）、两次右键的 `menuRect`、`hostItems`、`pluginRect`、`pluginProbe`、`submenuRect`、`submenuStyle`、5 个子项的逐项 rect 与命中结果。
