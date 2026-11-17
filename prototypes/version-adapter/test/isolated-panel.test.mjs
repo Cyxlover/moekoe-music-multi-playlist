@@ -198,7 +198,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // test/menu-lists.test.mjs 用真模块钉住；这一层要观察的是 menuTick 什么时候算数、
   // 什么时候必须把迟到的应答丢掉，所以只留 isolated.js 用到的那几个方法。
   const menuShows = [];
-  const createOnlineMenu = () => {
+  // #43 故事 36：菜单替身还要接住 isolated.js 交进来的两个回调（onPick / onDecide），
+  // 否则「真的点菜单里的列表 N」这条最真实的添加入口在隔离测试里根本走不到。
+  let menuHandlers = null;
+  const createOnlineMenu = handlers => {
+    menuHandlers = handlers || null;
     let current = null;
     return {
       show(root, lists, context) {
@@ -400,6 +404,13 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     menuRoot: () => menuRootNode,
     // #41：每一次真的往菜单里注入都留一条记录（挂到哪个节点、绑的是哪首歌、五个列表名）。
     menuShows: () => menuShows,
+    // #43 故事 36：真的点菜单里的一项。与真菜单同一条路径 —— 把这一次展示绑定的
+    // bound（hash/name/lease）原样交给 onPick，而不是测试自己另造一个身份。
+    pickMenu(index) {
+      const show = menuShows[menuShows.length - 1];
+      if (!menuHandlers || !show || !show.context) return Promise.resolve(null);
+      return menuHandlers.onPick(index, { hash: show.context.hash, name: show.context.name, lease: show.lease });
+    },
     // 面板写进 dataset.menu 的那份菜单取证：活跃与否、当前绑的是哪首歌、有没有拿不到上下文。
     menuView: () => { try { return JSON.parse(box.dataset.menu); } catch { return null; } },
     contextCalls: () => contextCalls.length,
@@ -1743,7 +1754,28 @@ test('an empty-list hint is still a successful command, so it clears the previou
   assert.equal(Array.isArray(painted.lists), true, '空列表提示走的也是成功路径');
   assert.deepEqual(painted.effect, { kind: 'hint', hint: '列表为空' }, '这一次的效果是 hint，不是失败');
   assert.equal(hintOf(ui.box).includes('已取消同步'), false, '成功命令（哪怕是 hint）都要清掉上一轮的回执');
+  // #43 故事 13：改前这里只断言状态行为空 —— 可「整个面板一个字都没有」正是规格说反的做法，
+  // 于是就把 bug 固化成了期望。状态行仍按职责表留空（它只说持久事实），但结果行必须说话。
   assert.equal(hintOf(ui.box), '');
+  assert.equal(outputOf(ui.box).includes('空'), true, '空列表要在结果行说一句中文');
+});
+
+// #43 故事 13：点空列表的「从上次歌曲播放」不能一点声音都没有。
+// 它本来就是一次成功命令（会话层回 effect.kind === 'hint'），所以回执写在结果行 ——
+// 「最近一次命令的直接结果」这一处；存活规则直接沿用 #25 的「下一条成功命令清掉」，不另造一套。
+test('an empty list says so in the output row, and the next successful command clears it', async () => {
+  const ui = await panel({ seed: adoptSeedWithEmptyFourth(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
+  await named(listRows(ui.box)[3], '从上次歌曲播放', 'button')[0].click(); await ui.flush();
+  const notice = outputOf(ui.box);
+  assert.equal(notice.includes('空'), true, '空列表要在结果行说一句中文');
+  assert.equal(notice.includes('{'), false, '结果行不许是一段 JSON');
+  assert.equal(notice.includes('}'), false);
+  assert.equal(notice.includes('"'), false);
+  assert.deepEqual(view(ui.box).effect, { kind: 'hint', hint: '列表为空' }, '这一轮的效果就是「列表为空」');
+  // 再点一个非空列表：浏览同样是一次成功命令，上一条回执就该过期。
+  await named(listRows(ui.box)[0], '列表 1', 'button')[0].click(); await ui.flush();
+  assert.equal(view(ui.box).browsing, 0);
+  assert.equal(outputOf(ui.box), '', '下一条成功命令之后，空列表那句提示要消失');
 });
 
 // ---- 本票（#25 / 7q）：两行文字的职责 ----
