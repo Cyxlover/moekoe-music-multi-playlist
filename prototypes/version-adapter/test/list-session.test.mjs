@@ -334,9 +334,9 @@ test('a first import larger than the item limit is stored or explicitly truncate
   assert.equal(stored.length, counts[0], '内存里的条数与存储里的条数必须一致，不许悄悄存不下来');
   assert.equal(lists.status().ok, true, `首次导入的保存必须成功或明确报错，实际：${lists.status().error}`);
 
-  // 若确实装不下而截断，必须明确告知被截断了多少首。
+  // 若确实装不下而截断，必须明确告知被截断了多少首（面板读的就是 firstImport）。
   if (counts[0] < queue.length) {
-    const imported = ready.imported ?? {};
+    const imported = ready.firstImport ?? {};
     assert.equal(imported.truncated, queue.length - counts[0], '截断必须回报被丢掉的首数');
     assert.match(String(imported.hint), /800/);
     assert.match(String(imported.hint), new RegExp(String(counts[0])));
