@@ -448,7 +448,9 @@ test('a song the host changes by itself moves the playing row, without a refresh
   // 不乐观更新：宿主换歌不是一次播放尝试，既没有 play 也没有 pause，更不写播放记录。
   assert.deepEqual(ui.plays, [], '宿主自己换歌不是插件的播放调用');
   assert.deepEqual(ui.pauses, []);
-  assert.deepEqual(ui.doc().accounts['900000001'].records[1], undefined, '没有产生播放记录');
+  // 记录槽本来就是 null（每列表一格）；宿主换歌之后它必须还是 null —— 只有我们自己点歌、
+  // 并且确认到真的出声之后才会写记录。
+  assert.equal(ui.doc().accounts['900000001'].records[1], null, '没有产生播放记录');
 });
 
 // 反向：`current` 没变就什么都不许画。paint() 整块重建（500 首 ≥1500 节点），
