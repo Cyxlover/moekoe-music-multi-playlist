@@ -35,7 +35,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
@@ -49,6 +49,16 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 所以这两项必须可改；初始值仍然是参数，声明处与原来一样只读。
   let refuseSaveNow = refuseSave;
   let playFailure = failPlay;
+  // #25（7q）补：桥把这一条 play 请求整个吞掉（不应答、也不记进 plays）。
+  // 真机上的形状是 MAIN 桥不在、页面正忙、或者扩展刚重载而页面没刷新 —— 请求发出去就没了，
+  // 只能等 capability() 自己的 5s 超时把它 reject 掉。
+  let dropPlayNow = dropPlay;
+  // 同一套「被吞掉」的手法也要能用在非播放动作上：刷新/换列表走的是 snapshot，
+  // 它同样只有 5s 超时能兜住，而且它不构成一次播放尝试，状态行必须原样不动。
+  let dropActionNow = dropAction;
+  // 启动阶段整个起不来：列表模块本身抛异常（不是 open() 返回 ok:false），
+  // 这条路径下 start() 直接 reject，面板连挂都没挂上。
+  let breakListsNow = breakLists;
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
   // 宿主报告的 playing 与播放位置（audio.currentTime，秒）。能力层只从宿主持久化的位置读这一处
@@ -105,12 +115,14 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 真页面的 document 会派发 keydown（宿主 PlayerControl 就是在 document 上、冒泡阶段注册的），
   // 假 document 也必须有自己的监听表和 activeElement，否则「Esc 挂在 document 上」这条要么
   // 无论有没有实现都测不出来，要么只能靠真机（#17）。
+  // 面板挂上没挂上：mount() 的唯一外部可见效果就是往 body 里 append 一次面板本体。
+  const appended = [];
   const document = {
     activeElement: null,
     listeners: [],
     querySelector: () => null,
     createElement: tag => { const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
-    body: { append() {} },
+    body: { append(node) { appended.push(node); } },
     addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
     removeEventListener(name, fn, capture) {
       const at = document.listeners.findIndex(item => item.name === name && item.fn === fn && item.capture === (capture === true));
@@ -125,7 +137,14 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
     setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
-    clearTimeout: id => { timers.delete(id); }, __moekoeLists: { createLists }
+    clearTimeout: id => { timers.delete(id); },
+    __moekoeLists: {
+      // breakLists：让列表模块自己抛，模拟 start() 整个 reject（不是 open() 回 ok:false）。
+      createLists: (...args) => {
+        if (breakListsNow) throw new Error('列表模块没有起来：宿主环境缺失');
+        return createLists(...args);
+      }
+    }
   });
 
   // MAIN 能力层只回答 snapshot/play/pause，并把真实播放记录下来。
@@ -164,6 +183,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const respond = item => send(item.message, build(item.message));
   const answer = () => {
     for (const item of requests.splice(0, requests.length)) {
+      // 桥丢了这一条：请求被吞掉，永远等不到应答，最终只由 capability() 的 5s 超时兜住。
+      const dropped = (dropPlayNow && item.message.action === 'play') || (dropActionNow && item.message.action === dropActionNow);
+      if (dropped) continue;
       // 扣住的是**这一刻算出来的**应答：送达可以晚，内容不许跟着后来改的队列变。
       if (holdSnapshots && item.message.action === 'snapshot') { heldSnapshots.push({ message: item.message, result: build(item.message) }); continue; }
       respond(item);
@@ -185,6 +207,20 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // #25（7q）：同一场测试里先造失败、再造成功，才能证明「失败提示活过了成功命令」。
     setRefuseSave: on => { refuseSaveNow = on === true; },
     setFailPlay: error => { playFailure = error ?? null; },
+    // #25（7q）补：让桥从下一条 play 请求开始吞掉它，以及把已经排到 5s 的桥超时真的跑掉。
+    // runTimers() 故意跳过 ms >= 5000 的定时器（推进它等于伪造「桥没应答」），
+    // 所以只有造桥超时的用例显式走这一步 —— 配合 setDropPlay，请求确实一条都没回来。
+    setDropPlay: on => { dropPlayNow = on === true; },
+    // 同一套手法用在别的动作上：dropAction 为 null 时什么都不丢。
+    setDropAction: action => { dropActionNow = action ?? null; },
+    // 启动阶段整个起不来（列表模块抛异常），面板与结果行必须仍然出现。
+    setBreakLists: on => { breakListsNow = on === true; },
+    appended,
+    runBridgeTimeouts: () => {
+      for (const [timerKey, item] of [...timers.entries()]) {
+        if (item.ms >= BRIDGE_TIMEOUT_MS) { timers.delete(timerKey); item.fn(); }
+      }
+    },
     // 假 document 的监听表与 activeElement：document 级键盘行为（#17）只在这里看得见。
     dom: document,
     // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
@@ -1505,4 +1541,103 @@ test('the output row explains a refusal in readable Chinese', async () => {
   for (const bad of ['{', '}', '拒绝同步']) {
     assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
   }
+});
+
+// #25（7q）补：桥根本不应答时，失败必须看得见。
+// 此前 command() 的 catch 只写 box.dataset.view 就 return：不写结果行、不重画、也不更新
+// playProblem。于是用户点了歌，5 秒超时之后面板上**什么都没变** —— 结果行被成功路径清成空、
+// hint 停在上一条内容、高亮不动。这正好是本票要消灭的那类「失败了却什么都不说」。
+// 5s 的等待在夹具里由可推进的假时钟承担（runBridgeTimeouts），不真的 sleep 六秒。
+test('a bridge that never answers a play says so on both lines instead of going silent', async () => {
+  const seed = playFailureSeed();
+  const ui = await panel({
+    seed,
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } }
+  });
+  ui.setDropPlay(true);
+  // 存档的「改前」快照：一次没送达的播放绝不许动它（规格 16/18）。
+  const before = structuredClone(ui.doc());
+  await named(songRows(ui.box)[1], '• B', 'button')[0].click(); await ui.flush();
+  // 桥还没超时：这一轮命令还在等，结果行不该先编出什么来。
+  assert.equal(outputOf(ui.box), '', '桥还没超时之前，结果行不该先写点什么');
+  ui.runBridgeTimeouts(); await ui.flush();
+  const text = outputOf(ui.box);
+  assert.equal(text.startsWith('操作失败：'), true, '桥不应答必须给用户一句话，而不是把结果行留成空');
+  assert.equal(text.includes('与页面通信超时'), true, '超时要说明是「与页面通信」超时，并给出下一步：' + JSON.stringify(text));
+  for (const bad of ['{', '}', '"']) {
+    assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
+  }
+  assert.equal(hintOf(ui.box).includes('播放失败：'), true, '这是一次播放尝试，状态行也要说实话：' + JSON.stringify(hintOf(ui.box)));
+  const failed = view(ui.box);
+  assert.equal(failed.ok, false, 'dataset.view 的既有形状（{ok:false,error}）不许改');
+  assert.equal(typeof failed.error, 'string');
+  // 一次没送达的播放，绝不能改动存档、也不能动宿主队列（规格 16/18）。
+  assert.deepEqual(ui.doc(), before, '播放没有真的发生，存档一个字节都不许变');
+  assert.deepEqual(ui.songs.map(song => song.hash), ['A', 'B'], '宿主队列一个字节都不许动');
+  assert.deepEqual(ui.plays, [], '桥把请求吞了，宿主根本没收到这次播放');
+});
+
+// 第三条「失败了却不说话」的路径：桥把**非播放**命令的那次读取吞掉。
+// command() 的 catch 里给 playProblem 赋值是有条件的（requested.kind === 'play'），
+// 所以这里同时验证两件事：结果行要说超时，状态行的「播放失败：…」一个字节都不许动。
+test('a non-play command that times out explains itself in the output row and leaves the failure line alone', async () => {
+  const ui = await panel({
+    seed: playFailureSeed(),
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } },
+    failPlay: { error: PLAY_FAILED }
+  });
+  await named(songRows(ui.box)[0], '• A', 'button')[0].click(); await ui.flush();
+  const failedText = '播放失败：' + PLAY_FAILED;
+  assert.equal(hintOf(ui.box), failedText, '先要真的失败一次，才谈得上「不许清掉」');
+  const before = structuredClone(ui.doc());
+  // 刷新是一条非播放命令，它要读 snapshot；桥这次把 snapshot 整个吞掉。
+  ui.setDropAction('snapshot');
+  await named(ui.box, '刷新', 'button')[0].click(); await ui.flush();
+  assert.equal(outputOf(ui.box), '', '桥还没超时之前，结果行不该先编出什么来');
+  ui.runBridgeTimeouts(); await ui.flush();
+  const text = outputOf(ui.box);
+  // 列表层把这次超时 catch 成了 {ok:false,error}，走的是「被拒」那一支，所以结果行是
+  // 一句可读中文，和别的被拒命令一样不带前缀（票面第二条测试的同一套判据）。
+  assert.equal(text.includes('与页面通信超时'), true, '非播放命令超时也要在结果行说话，并且翻成中文：' + JSON.stringify(text));
+  assert.equal(text.includes('bridge timeout'), false, '内部英文短语不许漏到面板上：' + JSON.stringify(text));
+  for (const bad of ['{', '}', '"']) {
+    assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
+  }
+  // 反向证据：这不是一次播放尝试，状态行的播放失败必须原样留着。
+  assert.equal(hintOf(ui.box), failedText, '非播放命令超时不许改写状态行上的「播放失败：…」');
+  const failed = view(ui.box);
+  assert.equal(failed.ok, false, 'dataset.view 的既有形状（{ok:false,error}）不许改');
+  assert.equal(typeof failed.error, 'string');
+  assert.deepEqual(ui.doc(), before, '命令没成功，存档一个字节都不许变');
+});
+
+// 第二条路径：start() 整个 reject（列表模块自己抛），面板连挂都没挂上。
+// 此前只写 dataset.ready —— 用户看到的是「界面上什么都没出现」，结果行也永远读不到。
+test('a start() that rejects still mounts the panel and says so in the output row', async () => {
+  const ui = await panel({ seed: playFailureSeed(), host: { queue: [], current: null }, breakLists: true });
+  const text = outputOf(ui.box);
+  assert.equal(text.startsWith('列表读取失败：'), true, '启动失败也要在结果行说一句人话：' + JSON.stringify(text));
+  assert.equal(text.includes('列表模块没有起来'), true, '要带上真正的原因：' + JSON.stringify(text));
+  for (const bad of ['{', '}', '"']) {
+    assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
+  }
+  assert.equal(ui.appended.includes(ui.box), true, '面板必须真的挂出来，否则这句话写在看不见的地方');
+  assert.equal(JSON.parse(ui.box.dataset.ready).ok, false, 'dataset.ready 的 {ok:false,error} 形状不许改');
+});
+
+// 第三条路径的另一种形状：连第一次读取（open 内部的 snapshot）都超时。
+// 列表层 catch 后把 message 原样塞进 result.error，于是这里拿到的是字符串 'bridge timeout'，
+// 修之前它会原样出现在结果行（英文、没有下一步）。
+test('a bridge that never answers the first read says so in Chinese, not "bridge timeout"', async () => {
+  const ui = await panel({
+    seed: playFailureSeed(),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } },
+    dropAction: 'snapshot'
+  });
+  ui.runBridgeTimeouts(); await ui.flush();
+  const text = outputOf(ui.box);
+  assert.equal(text.startsWith('列表读取失败：'), true, '第一次读取失败也要说一句人话：' + JSON.stringify(text));
+  assert.equal(text.includes('bridge timeout'), false, '内部英文短语不许漏到面板上：' + JSON.stringify(text));
+  assert.equal(text.includes('与页面通信超时'), true, '超时要翻成中文并给出下一步：' + JSON.stringify(text));
+  assert.equal(ui.appended.includes(ui.box), true, '面板必须挂出来');
 });

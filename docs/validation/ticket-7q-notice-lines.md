@@ -95,7 +95,7 @@ if (requested && requested.kind === 'play') {
 
 ## 3 六条测试的红 → 绿
 
-新增/改写的用例全部在 `prototypes/version-adapter/test/isolated-panel.test.mjs`（助手 `hintOf`/`outputOf` 在 `:1305-1306`）。
+新增/改写的用例全部在 `prototypes/version-adapter/test/isolated-panel.test.mjs`（助手 `hintOf`/`outputOf` 在 `:1320-1321`，第二轮夹具改动把它们从 `:1305-1306` 往下推了 15 行）。
 
 | # | 用例（含行号） | 先红？ | 红原文 |
 | --- | --- | --- | --- |
@@ -118,6 +118,22 @@ if (requested && requested.kind === 'play') {
 四条「无红」用例的反向证据由 §4 的补充变异补齐，而不是靠事后编造红字。
 
 绿证据：修复后 `node --test test/isolated-panel.test.mjs` → **tests 51 / pass 51 / fail 0 / skipped 0**（含 #18/#21/#23/#24 的全部既有用例）。
+
+### 3.1 补记（第二轮）：抛异常路径 —— 桥不应答时两行都得说话
+
+上面六条覆盖的是 `result.ok !== true`（`isolated.js:384`）与成功路径（`:396`）。合入后的代码审查指出还有第三条路没管：`command()` 的 `catch` 以前只写 `box.dataset.view` 就 `return`（不写结果行、不 `paint()`、不动 `playProblem`）。桥 5 秒不应答时（`capability()` 里 `reject(new Error('bridge timeout'))`，`isolated.js:142-150`），用户点歌后看到的是「点了歌，然后什么都没发生」：结果行被成功路径清成空、状态行停在上一条、高亮不动 —— 同一类「失败了却不说话」，只是走的是异常而不是 `ok:false`。
+
+改法（提交 `35df86d`，`isolated.js:436-451`）：catch 里补三件事 —— `output.textContent = '操作失败：' + reasonOf(error)`；真播放尝试时 `playProblem = reason`，让状态行也说「播放失败：…」；`if (view) paint()`。`reasonOf` 把 `bridge timeout` 翻成「与页面通信超时，请刷新页面后重试」，其它异常只取 `message` 并剥掉 `{`/`}`/`"`（不把异常对象或 JSON 塞给用户）。`box.dataset.view` 的 `{ok:false,error}` 形状一个字没改。`requested` 提到 `try` 外声明（`let requested = null;`），catch 才看得见这一轮想做什么。
+
+| # | 用例（含行号） | 先红？ | 红原文 |
+| --- | --- | --- | --- |
+| ⑦ | `a bridge that never answers a play says so on both lines instead of going silent`（`:1530`） | **红** | `AssertionError [ERR_ASSERTION]: 桥不应答必须给用户一句话，而不是把结果行留成空` / `false !== true` / `at TestContext.<anonymous> (...test/isolated-panel.test.mjs:1542:10)` |
+
+红是提交 `03504a4` 之后、修复 `35df86d` 之前的运行：`tests 52 / pass 51 / fail 1`，是断言失败而不是语法错。绿：修复后 `tests 52 / pass 52 / fail 0`。红原文里的 `:1542:10` 是 `03504a4` 当时的行号；该用例后来补了两行（点歌前的存档快照），现行 HEAD 里同一条断言在 `:1544`。
+
+怎么在夹具里造出「桥超时」而不用真等六秒：`panel({ dropPlay: true })` 让 `answer()` 跳过这一条 `play` 请求（请求被吞、不记 `plays`、永不 responde）；`runTimers()` 又故意只跑 `ms < 5000` 的定时器（`BRIDGE_TIMEOUT_MS = 5000`），所以另加 `runBridgeTimeouts()` 显式跑掉已经排到 5s 的那一个。整条用例约 10ms。
+
+用例断言不只看「有字」：超时前 `outputOf === ''`（不许提前编文案）；超时后 `outputOf` 以 `操作失败：` 开头、含「与页面通信超时」、不含 `{`/`}`/`"`；`hintOf` 含「播放失败：」；`view(ui.box).ok === false` 且 `error` 是字符串；存档与点歌前的快照 `deepEqual`（没送达的播放不许改存档）；`ui.plays` 为空。
 
 ## 4 变异实验
 
@@ -143,14 +159,34 @@ M2 没有连带打红 ④ —— 因为删掉更新块后 `playProblem` 恒为 `
 | E | 失败路径 `output.textContent = readable(result)` 改成 `JSON.stringify(result)` | ② + ① + 既有 `a refused adoption is explained in Chinese…` | 结果行要看见「宿主队列已变化」这句人话 / 被拒的当下结果行要显示可读原因 / 用户文案里不许出现 JSON |
 | F | `if (!keepAdopt) {` 改成 `if (true) {`（选取器回执立刻被清） | ⑥ + 7 条 #24/#21 既有用例 | 选取器刚给出的回执必须在自己那一轮里就在（#24 keepAdopt），`'' !== '已取消同步'` |
 
+### 4.3 第二轮（异常路径）的变异
+
+| 变异 | 内容 | 被打红的用例 | 断言原文 |
+| --- | --- | --- | --- |
+| M3 | 删掉 catch 里的 `output.textContent = '操作失败：' + reason;` | ⑦ | `桥不应答必须给用户一句话，而不是把结果行留成空` |
+| M4 | 删掉 catch 里的 `if (view) paint();` | ⑦ | `这是一次播放尝试，状态行也要说实话：""` |
+| M5 | 删掉 catch 里的 `if (requested && requested.kind === 'play') playProblem = reason;` | ⑦ | `这是一次播放尝试，状态行也要说实话：""` |
+
+三次都是 `tests 52 / pass 51 / fail 1`，只打红 ⑦ 一条，说明这三件事各自都被用例钉住了（去掉任何一件，用户看到的都会少一句话）。
+
+M4 第一次跑法有误，记下来免得复算的人困惑：`.Replace('if (view) paint();', '')` 在整份文件里命中**两处**（`result.ok !== true` 分支与 catch），连带打红 #24 的两条（`__hint 要写清一句话`、`被拒的当下要把话说清楚`），成了 `pass 49 / fail 3`。改用唯一锚点（连同上一行 `if (requested && …) playProblem = reason;` 一起匹配）只删 catch 那一次，才只剩 ⑦ 一条 —— 上表记的就是这次。
+
 ## 5 全量回归
 
 | 时点 | tests | pass | fail | skip | 命令 |
 | --- | --- | --- | --- | --- | --- |
 | 基线 `308f43f` | 324 | 311 | 0 | 13 | `npm run test:all` |
 | 本票 `7a518b7` | **329** | **316** | **0** | **13** | `npm run test:all`（前台，`duration_ms` 206603.4664） |
+| 本票第二轮 `35df86d` | **330** | **317** | **0** | **13** | `npm run test:all`（前台，`duration_ms` 190464.9005） |
+| 本票第四轮 `d095f58` | **333** | **320** | **0** | **13** | `npm run test:all`（前台，`duration_ms` 181803.9898） |
 
-差值 `+5 / +5 / 0 / 0`，来源单一：`test/isolated-panel.test.mjs` 从 **46** 条变 **51** 条。新增 6 条用例（①②④⑤⑥ 新增、③ 是就地改写旧假阳性守卫），删除 1 条（旧假阳性守卫本体）→ 净 +5。
+第四轮相对第二轮 `+3 / +3 / 0 / 0`，来源单一：`test/isolated-panel.test.mjs` 从 **52** 条变 **55** 条（§8 的三条异常路径用例）。
+
+第二轮相对第一轮 `+1 / +1 / 0 / 0`，来源单一：`test/isolated-panel.test.mjs` 从 **51** 条变 **52** 条（§3.1 的 ⑦）。
+
+第一轮的差值 `+5 / +5 / 0 / 0`，来源单一：`test/isolated-panel.test.mjs` 从 **46** 条变 **51** 条。新增 6 条用例（①②④⑤⑥ 新增、③ 是就地改写旧假阳性守卫），删除 1 条（旧假阳性守卫本体）→ 净 +5。
+
+相对基线 `308f43f`（324 / 311 / 0 / 13）总计 `+6 / +6 / 0 / 0`，与「新增 6 条、改写 1 条」对得上：51 条里含 6 条新增，52 条里再含 1 条新增；删除的那条旧守卫被 ③ 顶替，所以总数净增 6。
 
 删除那一笔的理由（票面要求逐条说明）：旧用例 `a play failure keeps the bottom hint line through the following successful command` 断言「第二条命令之后提示还在」，可第二条命令点的是**另一首歌且夹具仍让播放失败**，`view.effect.kind` 仍是 `'failed'`；它读的还是 `children[1]` 而非结果行。它证明的是「播放又失败一次，提示当然还在」，与标题声称的「成功命令之后」无关。改写后的 ③ 把第二条命令换成点「刷新」（该次 `view.effect === null`），并断言 `dataset.view.effect.kind !== 'failed'`。
 
@@ -163,11 +199,14 @@ M2 没有连带打红 ④ —— 因为删掉更新块后 `playProblem` 恒为 `
 | 包 | 字节 | SHA-256 |
 | --- | --- | --- |
 | 旧包（7p 后） | 64533 | `C9286AB540A5470FB0B14DC20438B82D4A4E656358C8C986252BAC2C96292E56` |
-| 新包（本票） | **65371** | **`080406F4D32DF224E752D1968671BEA8DE19695089109A16009CB92D589EF5B8`** |
+| 第一轮（`7a518b7`） | 65371 | `080406F4D32DF224E752D1968671BEA8DE19695089109A16009CB92D589EF5B8` |
+| **第二轮（`35df86d`）** | 66137 | `3FFAF91082711CB7BF1F3DB0D18522AB6493227AEDFA6F0551DAC71AC3693C6B` |
+| 第四轮（`d095f58`） | 66395 | `038B9B24CECA3E8D6885E17CD9F5E5578CB6FC8CF088DEC205CA4FE63151EAB1` |
+| **第五轮（`e66d2bd`，现行）** | **66521** | **`2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`** |
 
-- 旧包已归档：`C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7p-before-7q.zip`（64533 B，与上表同哈希）。
-- 构建：在 `prototypes/version-adapter` 下 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`。同一 HEAD 连跑两次，两次 SHA-256 相同（`080406F4…5B8`），构建可复现。
-- `node verify-package.mjs <zip>` → `"ok": true`，`"bytes": 65371`，`"errors": []`，`topDir: moekoe-multi-playlist`。
+- 旧包已归档：`C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7p-before-7q.zip`（64533 B，与上表同哈希）；第一轮 65371 B 归档为 `after-7q-merge-before-7q-round2.zip`，第二轮 66137 B 归档为 `after-7q-round3-before-7q-round4.zip`，第四轮 66395 B 归档为 `after-7q-round4-before-comment.zip`。
+- 构建：在 `prototypes/version-adapter` 下 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`。同一 HEAD 连跑两次，两次 SHA-256 相同（`2AAB7C5E…217C`），构建可复现。
+- `node verify-package.mjs <zip>` → `"ok": true`，`"bytes": 66521`，`"errors": []`，`topDir: moekoe-multi-playlist`。
 
 六条目逐字节对照（包内解压后的条目长度 **vs** `git cat-file blob HEAD:prototypes/version-adapter/mv3-writable/<file>`；长度取解压后字节数，不取工作树磁盘字节 —— 工作树是 CRLF，会比 blob 多出与行数相等的字节）：
 
@@ -177,12 +216,16 @@ M2 没有连带打红 ④ —— 因为删掉更新块后 `playProblem` 恒为 `
 | `panel.css` | 12037 | `dbc51102960e…` | `dbc51102960e…` | SAME |
 | `worker.js` | 24129 | `0a8f89c02d64…` | `0a8f89c02d64…` | SAME |
 | `lists-bundle.js` | 72476 | `d0c8808e8b6f…` | `d0c8808e8b6f…` | SAME |
-| `isolated.js` | 47577 | `3df382b1bb06…` | `3df382b1bb06…` | SAME |
+| `isolated.js` | 50461 | `004f71815ea9…` | `004f71815ea9…` | SAME |
 | `capability-main.js` | 28733 | `a8c7a003f4c8…` | `a8c7a003f4c8…` | SAME |
 
-（blob 值按 `sha1("blob <len>\0" + bytes)` 现算，与 `git rev-parse HEAD:<path>` 比对；六条全 SAME 说明包内字节就是提交里的字节。）
+（上表是第五轮 `e66d2bd` 的实测值：`isolated.js` 由第二轮的 49548 → 第四轮的 50213（`0517ab190280a6920d33f97af8d14bc05e5eea5d`）→ 第五轮的 50461（`004f71815ea98118187322cb1c7811c78d173425`，只多了两行注释），其余五条长度与 blob 一字未变 —— 第四、五轮只动了 `isolated.js`、测试文件与这份文档。）
 
-`panel.css` 与 `lists-bundle.js` 长度与 7p 时相同 —— 本票没有改它们，符合预期。
+第二轮的值（`isolated.js` 49548 / `ebd53471c3fefacce74a0bac864db5e99f50d686`，其余五条同上表）留在这里便于复算：第二轮只动了 `isolated.js` 与测试文件。
+
+`panel.css` 与 `lists-bundle.js` 长度与 7p 时相同 —— 本票没有改它们，符合预期。`manifest.json` / `worker.js` / `capability-main.js` 同理。
+
+一处容易踩的坑（第一轮实测）：用 PowerShell `git cat-file blob … | Set-Content -NoNewline -Encoding utf8` 落盘会加 BOM 并把 LF 变 CRLF，算出来的长度会凭空多出「行数 + 3」，看起来像包内字节和提交不一致。改用 `cmd /c "git cat-file blob … > file"` 走二进制重定向后，六条长度与 blob 完全相等、SHA-256 也相等。报字节数一律用**解压后的条目长度**（`verify-package.mjs` 输出的 `size`），不用工作树磁盘字节：工作树是 CRLF，`isolated.js` 磁盘 50358 B 而包内 49548 B，差 810 = 行数。
 
 ## 7 未验证边界与已知限制
 
@@ -191,3 +234,95 @@ M2 没有连带打红 ④ —— 因为删掉更新块后 `playProblem` 恒为 `
 3. 票面「同一句话不许同时在 `hint` 与 `output` 出现」与 #24 的既有断言（被拒当下 `hint` 必须含那句 `STALE_ADOPT`）直接冲突。本票**没有**执行这一条：`confirmAdopt` 的失败分支仍把同一句写进 `hint`（`adoptProblem`）与 `output`（`readable(result)`）。理由是 #24 的语义（状态行说清状态、选取器结果自己那一轮必须可读）与真机 D.1 的行为一致，改掉它属于跨票范围。见收尾报告第 8 项，交主代理裁决。
 4. 空列表 `resume`（`kind:'hint'`）不清 `playProblem` 是**有意**的，但这条只由 ③④ 的间接断言覆盖，没有专门的用例断言「空列表提示之后播放失败仍在」。若后续有人改 `resume` 的返回形状，这里最薄。
 5. 本票没有改 `panel.css`（§2.6），所以「结果行为空时不留白」依赖的是既有的 `:empty { display:none }`，未在真机复验其渲染。
+6. **第二轮补的异常路径同样是隔离验证**：`bridge timeout` 在夹具里是「把请求吞掉 + 手动跑掉 5s 定时器」造出来的，不是真的让桥卡住五秒。真机上桥超时的实际耗时、超时前那五秒里面板的中间态（结果行仍为空、状态行仍是上一条）没有截图为证。真机若在超时后立刻又发一次成功命令，两行会按本票规则各自更新 —— 这条顺序也没有真机证据。
+7. 本票前几轮**只报告不修**的其余「失败了却不说话」的路径 —— 其中前两条已在**第四轮修掉**（§8），列在这里保留原始判断依据：
+   - `:797` `void start().catch(error => { box.dataset.ready = … })` —— **已修**（§8.1 第 3 条）：`start()` 抛异常时只写 `dataset.ready`，用户看不到任何中文说明；如果抛在 `mount()` 之前，面板根本不出现。改法是把面板挂出来再写一句 `列表读取失败：…`。
+   - `:743` `output.textContent = JSON.stringify({ menu: … })` —— **已修**（§8.1 第 1 条）：在线菜单的异常路径把 JSON 写进结果行，违反「用户文案不许出现 `{`/`}`」；它会被下一条成功命令清掉，但清掉之前是不可读的。
+   - `:695` `catch {}`（`queueTick`）与 `:216` `catch { continue; }` —— 观测失败**有意**不打扰用户（注释写明「下一次 DOM 变化还会再试」）。这是设计选择，不是缺陷，**本票保留不改**：这两处是只读轮询，静默是对的。
+   - `:466-467` 探活失败只写 `box.dataset.probe` —— 调试用途，可接受，保留。
+
+## 8 第四轮：异常路径也说话（`bridge timeout` / 启动失败 / 菜单异常）
+
+### 8.1 三处缺口与改法
+
+第一至三轮只覆盖了「命令返回 `ok:false`」与「命令抛异常」两条路。第四轮补的是**异常被翻译成字符串**与**故障发生在命令之外**的两类：
+
+| # | 位置 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `isolated.js:743`（`menuTick` 的 `catch`） | `output.textContent = JSON.stringify({ menu: … })` | `output.textContent = '菜单操作失败：' + reasonOf(error)` |
+| 2 | `isolated.js:774`（`start()` 里永久失败分支） | `'列表读取失败：' + String(opened.error ?? '未知原因')` | `'列表读取失败：' + reasonOf(opened.error)` |
+| 3 | `isolated.js:797`（`start().catch`） | 只写 `box.dataset.ready`，不挂面板、不写结果行 | 先 `mount()`、再写 `'列表读取失败：' + reasonOf(error)`；`dataset.ready` 的 `{ok:false,error}` 形状不变 |
+| 4 | `isolated.js:360`（`readable`） | `String(result?.error ?? '未知原因')` | `reasonOf(result?.error)` |
+| 5 | `isolated.js:366-373`（`reasonOf`） | 只认 `error.message === 'bridge timeout'` | 先归一化成 `raw` 再比对，字符串与 `Error` 都翻成同一句中文；其余异常仍剥掉 `{}"` |
+
+第 4、5 条是第 3 条测试**实测出来**的，不是我预判的：`isolated-lists.mjs` 的 `refresh()`/`open()` 把桥超时 `catch` 成 `{ok:false, error:'bridge timeout'}`（字符串，不是 `Error`），于是它走的是 `result.ok !== true` 分支的 `readable()`，`reasonOf` 根本轮不到。第一次跑新用例时结果行上写的就是英文 `"bridge timeout"`（见 8.3 第一条红原文）。
+
+为什么 `reasonOf` 要归一化：`capability()` 的超时 `reject` 是 `Error('bridge timeout')`，列表层的 `failed()` 把 `message` 原样塞进 `result.error`。同一个故障在命令层是 `Error`、在结果层是字符串，翻译必须两种都认，否则英文会从这条缝漏出去。
+
+### 8.2 三条新用例与夹具改动
+
+`test/isolated-panel.test.mjs` 夹具新增（都是可选参数，缺省不改变任何既有用例的行为）：
+
+- `dropAction` / `setDropAction(action)`：把「桥吞掉某条请求」从 `play` 推广到任意动作。实现是 `const dropped = (dropPlayNow && item.message.action === 'play') || (dropActionNow && item.message.action === dropActionNow); if (dropped) continue;`，`dropPlay` 的原语义保持不变。
+- `breakLists` / `setBreakLists(on)`：让 `createLists` 自己抛（`列表模块没有起来：宿主环境缺失`），用来造「`start()` 直接 reject」而非「`open()` 回 `ok:false`」。
+- `appended`：假 `document.body.append` 从空函数改成记入数组 —— `mount()` 唯一的对外效果就是这一次 append，「面板到底挂出来没有」要能被断言。
+
+三条用例（全部在文件末尾）：
+
+| 编号 | 用例名 | 钉住的是什么 |
+| --- | --- | --- |
+| ⑧ | `a non-play command that times out explains itself in the output row and leaves the failure line alone` | 非播放命令被桥吞掉后，结果行说「与页面通信超时」；状态行的「播放失败：…」一个字节不许动 |
+| ⑨ | `a start() that rejects still mounts the panel and says so in the output row` | `start()` reject 时面板必须挂出来，结果行写「列表读取失败：<原因>」，`dataset.ready` 形状不变 |
+| ⑩ | `a bridge that never answers the first read says so in Chinese, not "bridge timeout"` | 首次读取（`open()` 里的 snapshot）超时，结果行必须是中文，不许漏 `bridge timeout` |
+
+### 8.3 红 → 绿原文
+
+红是**真跑出来的**：把 `isolated.js` 退回上一轮提交 `531c2c1` 的字节（其余文件不动），跑 `node --test test/isolated-panel.test.mjs` → `tests 55 / pass 52 / fail 3`，三条新用例各自红在自己的断言上：
+
+```
+✖ a non-play command that times out explains itself in the output row and leaves the failure line alone
+  AssertionError [ERR_ASSERTION]: 非播放命令超时也要在结果行说话，并且翻成中文："bridge timeout"
+
+✖ a start() that rejects still mounts the panel and says so in the output row
+  AssertionError [ERR_ASSERTION]: 启动失败也要在结果行说一句人话：""
+
+✖ a bridge that never answers the first read says so in Chinese, not "bridge timeout"
+  AssertionError [ERR_ASSERTION]: 内部英文短语不许漏到面板上："列表读取失败：bridge timeout"
+```
+
+三条红都把**实际值**打了出来（`"bridge timeout"`、`""`、`"列表读取失败：bridge timeout"`），不是「断言为假」这种没有信息量的失败，也不是语法错。换回修复后的文件再跑：`tests 55 / pass 55 / fail 0 / duration_ms 530.1821`。
+
+### 8.4 变异
+
+| 变异 | 内容 | 结果（每次 `tests 55`） |
+| --- | --- | --- |
+| M6 | 把 `readable` 换回 `String(result?.error ?? '未知原因')` | `pass 54 / fail 1`，只打红 ⑧：`非播放命令超时也要在结果行说话，并且翻成中文："bridge timeout"`（⑩ 不动，因为它走的是 `:774`，那条仍用 `reasonOf`） |
+| M7 | 在 `start().catch` 的第一行后加 `return;`（不再挂面板、不再写结果行） | `pass 54 / fail 1`，只打红 ⑨：`启动失败也要在结果行说一句人话：""` |
+| M8 | 把 `:774` 换回 `String(opened.error ?? '未知原因')` | `pass 54 / fail 1`，只打红 ⑩：`内部英文短语不许漏到面板上："列表读取失败：bridge timeout"` |
+| M9 | 删掉 catch 里的 `if (requested && requested.kind === 'play')` 条件（无条件写 `playProblem`） | **`pass 55 / fail 0`，一条都没红** —— 见下 |
+
+M9 是这次唯一「没被打红」的变异，必须如实记下来：今天进 `command()` 的 `catch` 的**唯一**路径是播放（`perform()` 里的 `capability('play')` 超时），所以 `requested.kind === 'play'` 恒为真，变异与否行为相同。它不是死代码（列表层将来若改成让异常穿透，或者别的命令开始直接调 `capability()`，它就会生效），但目前**没有用例能区分它**。⑧ 覆盖的是另一条路：被拒分支（`ok:false`）本就不碰 `playProblem`，所以 ⑧ 里的「状态行一个字节没动」并不能给这条守卫作证。这条守卫留着，但已知它是「无测试可证」的防御性代码。
+
+**已决议（主代理第四轮裁决）：保留该守卫，并在 `isolated.js:452-453` 加两行注释写明它是防御性的。** 删掉的理由不成立 —— 它挡的正是「列表层日后让非播放异常穿透」那一刻：若那时无条件写 `playProblem`，一次刷新超时就会替掉上一条真实的播放失败，等于把本票刚关掉的静默改口重新打开。注释内容为「今天进这里的只有播放超时，所以恒真、无用例可区分（#25 文档 §8.4 已记）／保留是因为列表层若将来让非播放异常穿透，这里就不能替上一次失败改口」。加注释只改字节、不改逻辑，`node --test test/isolated-panel.test.mjs` 复跑仍 **55/55**。
+
+### 8.5 为什么不给 `:743`（菜单异常）补夹具
+
+`menuTick` 的 `catch` 里的那句中文（§8.1 第 1 条）**没有测试覆盖**，主代理第四轮裁决不补，理由要写具体 —— 要在隔离环境里给它造红，需要同时凑齐四件事：
+
+1. 给夹具的 vm 上下文补 `createOnlineMenu` 桩（现在只给了 `__moekoeLists.createLists`，`menu` 恒为 `null`）；
+2. 让假 `document.querySelector('.context-menu')` 返回一个节点（现在恒返回 `null`，`menuTick` 在 `if (!root) return;` 早退）；
+3. 让 `capability('context')` 答出带 hash 的上下文，才能走到 `await capability('context')` 之后再失败；
+4. **驱动 `menuTick` 本身** —— 它由 `observer`（`MutationObserver` 回调）驱动，而夹具里的 `MutationObserver` 是空壳（`observe() {}`，只把回调记下来），这条 tick 在隔离测试里根本不会自己跑。
+
+四条加起来的维护成本（一条永久存在的「模拟宿主菜单」通道）大于收益（catch 里的一行文案）。所以本票记录为**已知缺口**，不补夹具；该行的正确性目前由代码审阅 + 与 `:774`/`readable` 共用同一个 `reasonOf` 保证。
+
+### 8.6 全量与生成物
+
+- `npm run test:all`（前台，`MOEKOE_TEST_ELECTRON=C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe`，`timeoutMs` 600000）：**`tests 333 / pass 320 / fail 0 / cancelled 0 / skipped 13 / todo 0 / duration_ms 181803.9898`**。前置仍是那次覆盖：`test/mv3-electron.cjs` → `moekoe-copied-runtime\resources\app\index.cjs`，两侧 `135544 B` / `C42407CCC43786A6799523C164CDF37AAF598C51C0136EADB34936F1C869D347`；`%TEMP%` 下 `moekoe-mv3-fixture-*` 计数 0。
+- 包：**66521 B / `2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`**（第五轮加注释后的现行包），连跑两次同哈希，`verify-package.mjs` → `ok:true / bytes 66521 / errors:[]`。第四轮的 66395 B（`038B9B24…EAB1`）归档为 `C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7q-round4-before-comment.zip`；第二轮 66137 B 归档为 `after-7q-round3-before-7q-round4.zip`。
+- 六条目：`isolated.js` **50461** B / blob `004f71815ea98118187322cb1c7811c78d173425`（= `git rev-parse HEAD:prototypes/version-adapter/mv3-writable/isolated.js`；比第四轮多 248 B，就是那两行注释），其余五条与 §6 表一致、全部 SAME。
+- **第五轮没有重跑 `test:all`**（主代理裁定可接受）：这一轮只加了注释与文档、没有改任何逻辑，`node --test test/isolated-panel.test.mjs` 复跑仍 **55/55**；`test:all` 的数字仍以第四轮的 `333 / 320 / 0 / 13` 为准（注释不改变行为）。
+
+### 8.7 与第一至三轮的关系
+
+第一至三轮的六条测试（①–⑥）与第二轮 ⑦ 全部仍绿，`#18`（真开播才报成功）、`#21`（作废键）、`#23`（即时高亮）、`#24`（`keepAdopt`）无一条被改动 —— 第四轮只碰 `command()` 之外的异常翻译与 `start()` 的兜底，`view` / `dataset.view` / `perform()` / `keepAdopt` 的语义一律未动。
