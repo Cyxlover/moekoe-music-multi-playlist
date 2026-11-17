@@ -64,10 +64,18 @@ function hostStub({ queue = [], accountId = '900000001', current = null } = {}) 
 const online = (hash, name = hash) => ({ source: 'online', id: hash, hash, name });
 const hostSongs = (...hashes) => hashes.map(hash => ({ hash, name: hash }));
 
+// #36：会话层只认同一个 queueKey 的第二次观测（间隔 ≥300 ms，与 #32 的去抖口径一致）。
+// 时钟从外面注入，测试推进这个数字，不真等；宿主的中间态（59 首）就是这样被挡住的。
+const clock = { at: 1000 };
+const advance = ms => { clock.at += ms; };
+// 稳定地看一眼：第一次只记候选，推进时钟后再看一次，这次才算数。
+const observe = async lists => { await lists.queueOffer(); advance(400); return lists.queueOffer(); };
+const makeLists = options => makeLists({ ...options, now: () => clock.at });
+
 test('the first enable files the host queue into list one and says how many it took', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   const opened = await lists.open();
   assert.equal(opened.ok, true);
   assert.deepEqual(opened.lists.map(list => list.count), [2, 0, 0, 0, 0]);
@@ -82,13 +90,13 @@ test('the first enable files the host queue into list one and says how many it t
 test('a reload finds the same lists and never imports the queue a second time', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const first = createLists({ capability: host.capability, worker: store.worker });
+  const first = makeLists({ capability: host.capability, worker: store.worker });
   await first.open();
   await first.rename(0, '通勤');
   await first.close();
 
   host.setQueue(hostSongs('A', 'B', 'C'));
-  const second = createLists({ capability: host.capability, worker: store.worker });
+  const second = makeLists({ capability: host.capability, worker: store.worker });
   const opened = await second.open();
   assert.deepEqual(opened.lists.map(list => list.count), [2, 0, 0, 0, 0]);
   assert.equal(opened.lists[0].name, '通勤');
@@ -100,7 +108,7 @@ test('a reload finds the same lists and never imports the queue a second time', 
 test('clicking a list name browses it without starting playback or changing the current list', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const browsed = await lists.browse(3);
   assert.equal(browsed.ok, true);
@@ -120,7 +128,7 @@ test('clicking a song hands back the song to start and only makes its list curre
   root.active = { accountId: '900000001', generation: 1 };
   const store = await workerStore({ seed: root });
   const host = hostStub({ queue: hostSongs('A') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   await lists.browse(2);
   const chosen = await lists.choose(1, online('Z'));
@@ -143,7 +151,7 @@ test('clicking a song hands back the song to start and only makes its list curre
 test('resume starts from the recorded song, else the first song, and only hints on an empty list', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B', 'C') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const first = await lists.resume(0);
   assert.deepEqual({ ...first.effect, token: undefined }, { kind: 'play', item: online('A'), token: undefined });
@@ -159,7 +167,7 @@ test('resume starts from the recorded song, else the first song, and only hints 
 test('a native start updates the record of the current list and leaves browsing alone', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B', 'C') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   await lists.browse(3);
   host.setCurrent({ hash: 'B', name: 'B' });
@@ -174,21 +182,21 @@ test('a native start updates the record of the current list and leaves browsing 
 test('each account keeps its own five lists and an account switch invalidates the old context', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   await lists.rename(0, '我的');
   await lists.close();
 
   host.switchTo('900000002');
   host.setQueue(hostSongs('D'));
-  const other = createLists({ capability: host.capability, worker: store.worker });
+  const other = makeLists({ capability: host.capability, worker: store.worker });
   const opened = await other.open();
   assert.deepEqual(opened.lists.map(list => list.count), [0, 0, 0, 0, 0], '新账号不继承别人的列表');
   await other.close();
 
   host.switchTo('900000001');
   host.setQueue(hostSongs('A'));
-  const back = createLists({ capability: host.capability, worker: store.worker });
+  const back = makeLists({ capability: host.capability, worker: store.worker });
   const reopened = await back.open();
   assert.equal(reopened.lists[0].name, '我的');
   assert.deepEqual(reopened.lists.map(list => list.count), [1, 0, 0, 0, 0]);
@@ -198,7 +206,7 @@ test('each account keeps its own five lists and an account switch invalidates th
 test('a save the worker refuses is shown on the panel instead of disappearing', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const broken = { action: 'save', accountId: '900000001', generation: 99, account: store.doc().accounts['900000001'] };
   const reply = await store.worker(broken);
@@ -225,7 +233,7 @@ test('the panel only ever sends actions the worker defines', async () => {
 test('a signed-out host enables no lists and writes nothing', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A'), accountId: null });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   const opened = await lists.open();
   // 未登录：列表功能不启用，面板拿不到列表，也不会去开账号分区。
   assert.equal(opened.ok, false);
@@ -238,7 +246,7 @@ test('a signed-out host enables no lists and writes nothing', async () => {
 test('a menu pick appends to a non-current list and leaves playback completely alone', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   const opened = await lists.open();
   assert.equal(opened.current, 0);
   const lease = lists.lease();
@@ -263,7 +271,7 @@ test('a menu pick appends to a non-current list and leaves playback completely a
 test('picking a song the target list already has only says so and moves nothing', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const lease = lists.lease();
   await lists.addTo(1, { hash: 'X', name: 'X' }, lease);
@@ -279,7 +287,7 @@ test('picking a song the target list already has only says so and moves nothing'
 test('a same-hash song from another source asks first and only writes the choice it is given', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const lease = lists.lease();
   await lists.addTo(3, { hash: 'X', name: 'X 在线' }, lease);
@@ -301,7 +309,7 @@ test('a same-hash song from another source asks first and only writes the choice
 test('a pick from a menu opened before an account switch is refused and writes nothing', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const staleLease = lists.lease();
   // 菜单还开着的时候换了账号，而且新账号的列表已经加载好了：
@@ -324,7 +332,7 @@ test('a pick from a menu opened before an account switch is refused and writes n
 test('clearing the current list stops the host first; clearing another list does not', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const lease = lists.lease();
   await lists.addTo(1, { hash: 'X', name: 'X' }, lease);
@@ -354,7 +362,7 @@ test('clearing the current list stops the host first; clearing another list does
 test('a clear that was never confirmed changes nothing', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   await lists.requestClear(0);
   const after = await lists.refresh();
@@ -372,7 +380,7 @@ const cloudSong = (hash, name = hash) => ({ hash, name, isCloud: true, url: 'blo
 test('a mixed host queue keeps each song own source and stores nothing but its identity', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   const opened = await lists.open();
   assert.deepEqual(opened.imported, { count: 3, skipped: 0 });
   const items = store.doc().accounts['900000001'].lists[0].items;
@@ -392,7 +400,7 @@ test('a mixed host queue keeps each song own source and stores nothing but its i
 test('the record is a local identity, so the same local song resumes after a reload', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
-  const first = createLists({ capability: host.capability, worker: store.worker });
+  const first = makeLists({ capability: host.capability, worker: store.worker });
   await first.open();
   const picked = await first.choose(0, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
   assert.equal(picked.effect.item.source, 'local');
@@ -404,7 +412,7 @@ test('the record is a local identity, so the same local song resumes after a rel
   await first.close();
 
   // 重载：新的面板实例读同一份存储，恢复用的是身份而不是下标。
-  const second = createLists({ capability: host.capability, worker: store.worker });
+  const second = makeLists({ capability: host.capability, worker: store.worker });
   await second.open();
   const resumed = await second.resume(0);
   assert.deepEqual(resumed.effect.item, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
@@ -416,7 +424,7 @@ test('the record is a cloud identity and a cloud entry resumes as the cloud entr
   const store = await workerStore();
   // 同 hash 的在线 A 与云盘 A 同时在队列里：记录只能落在用户点的那一个来源上。
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, cloudSong('A', '云盘 A'), cloudSong('CLOUD_X', '云盘 X')] });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const picked = await lists.choose(0, { source: 'cloud', id: 'A', hash: 'A', name: '云盘 A' });
   assert.equal(picked.effect.item.source, 'cloud');
@@ -435,7 +443,7 @@ test('the record is a cloud identity and a cloud entry resumes as the cloud entr
 test('a play that is never committed leaves the previous record in place (simulated failure: nothing calls commit)', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目')] });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   // 先真的播一首在线歌并提交记录。
   const first = await lists.choose(0, online('A'));
@@ -455,7 +463,7 @@ test('a play that is never committed leaves the previous record in place (simula
 test('a cloud play started on one account can never write its record into the next account', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, cloudSong('CLOUD_X', '云盘 X')] });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const chosen = await lists.choose(0, { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' });
   assert.equal(chosen.effect.kind, 'play');
@@ -483,7 +491,7 @@ test('adding an online song while a local song is current appends at the end and
   const store = await workerStore();
   const current = localSong('local_FIXTURE', '本地条目');
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, current], current: { hash: 'local_FIXTURE', name: '本地条目', isLocal: true } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   // 先让「当前曲是这一条本地歌」成为记录（宿主真的开播之后才提交）。
   const playing = await lists.choose(0, { source: 'local', id: 'local_FIXTURE', hash: 'local_FIXTURE', name: '本地条目' });
@@ -506,7 +514,7 @@ test('adding an online song while a local song is current appends at the end and
 test('reordering a mixed list keeps every source and the record', async () => {
   const store = await workerStore();
   const host = hostStub({ queue: [{ hash: 'A', name: 'A' }, localSong('local_FIXTURE', '本地条目'), cloudSong('CLOUD_X', '云盘 X')] });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const cloud = { source: 'cloud', id: 'CLOUD_X', hash: 'CLOUD_X', name: '云盘 X' };
   const picked = await lists.choose(0, cloud);
@@ -545,7 +553,7 @@ test('a restart restores names, songs, order, records, the current list and the 
   };
   const first = await workerStore({ seed: seed() });
   const hostOne = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
-  const listsOne = createLists({ capability: hostOne.capability, worker: first.worker });
+  const listsOne = makeLists({ capability: hostOne.capability, worker: first.worker });
   await listsOne.open();
   // 用户在面板上做的事：改名、浏览、点歌（真开播后提交）。
   await listsOne.rename(1, '通勤');
@@ -560,7 +568,7 @@ test('a restart restores names, songs, order, records, the current list and the 
   // 重启：同一份存储字节，新 Worker 实例、新会话。
   const second = await workerStore({ data: first.data });
   const hostTwo = hostStub({ queue: hostSongs('A'), current: { hash: 'A', name: 'A' } });
-  const listsTwo = createLists({ capability: hostTwo.capability, worker: second.worker });
+  const listsTwo = makeLists({ capability: hostTwo.capability, worker: second.worker });
   const opened = await listsTwo.open();
   assert.equal(opened.ok, true);
   assert.deepEqual(opened.lists.map(list => list.name), ['列表 1', '通勤', '列表 3', '夜跑', '列表 5'], '五个列表的名称都要回来');
@@ -580,7 +588,7 @@ test('a restart restores names, songs, order, records, the current list and the 
   assert.equal(opened.imported, null, '已经导入过就不再导入一次');
   // 同一账号重启不推进代次：旧页面留下的过期租约不会因为重启而“复活”。
   const third = await workerStore({ data: first.data });
-  const listsThree = createLists({ capability: hostTwo.capability, worker: third.worker });
+  const listsThree = makeLists({ capability: hostTwo.capability, worker: third.worker });
   const reopened = await listsThree.open();
   assert.equal(reopened.ok, true);
   assert.equal(second.doc().active.generation, 4, '同一账号重复打开不推进代次');
@@ -611,11 +619,11 @@ const counts = doc => doc.accounts['900000001'].lists.map(list => list.items.len
 test('a native play-all offers the picker and writes nothing before the user confirms', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const before = structuredClone(store.doc());
   host.setQueue(hostSongs('X', 'Y', 'Z'));
-  const offered = await lists.queueOffer();
+  const offered = await observe(lists);
   assert.equal(offered.ok, true);
   assert.equal(typeof offered.offer.key, 'string', '整体替换要给选取器一个队列指纹，供取消后不再重弹');
   assert.equal(offered.offer.count, 3, '选取器要说明会被覆盖成几首');
@@ -628,12 +636,12 @@ test('a native play-all offers the picker and writes nothing before the user con
 test('only the list the user picked is overwritten, and both cursors stay exactly where they were', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   await lists.browse(4);
-  const offered = await lists.queueOffer();
+  const offered = await observe(lists);
   host.setQueue(hostSongs('X', 'Y'));
-  const next = await lists.queueOffer();
+  const next = await observe(lists);
   assert.equal(offered.ok, true);
   assert.equal(typeof next.offer.key, 'string');
   const adopted = await lists.adoptQueue(2, next.offer.lease, next.offer.key);
@@ -654,12 +662,12 @@ test('only the list the user picked is overwritten, and both cursors stay exactl
 test('cancelling a replacement writes nothing and the same replacement is never asked twice', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const before = structuredClone(store.doc());
   host.setQueue(hostSongs('X', 'Y'));
-  const first = await lists.queueOffer();
-  const again = await lists.queueOffer();
+  const first = await observe(lists);
+  const again = await observe(lists);
   assert.equal(again.offer.key, first.offer.key, '用户还没回答时，同一次替换的选取器一直挂着，不会自己消失');
   const cancelled = await lists.dismissQueue(first.offer.key);
   // 和其它方法一样交回完整视图（面板把每次结果都当新 view 用，缺字段就画不出来）。
@@ -668,7 +676,7 @@ test('cancelling a replacement writes nothing and the same replacement is never 
   assert.equal(cancelled.offer, null, '收起之后没有待办');
   assert.deepEqual(cancelled.lists.map(list => list.count), [2, 1, 3, 1, 2], '取消不改任何列表');
   assert.deepEqual(store.doc(), before, '取消了就什么都不写：五个列表与记录逐字节不变');
-  const after = await lists.queueOffer();
+  const after = await observe(lists);
   assert.equal(after.offer, null, '用户取消过的这一次替换不许反复弹');
   await lists.close();
 });
@@ -687,11 +695,11 @@ test('a queue reply that lands after dismissQueue with the same key does not han
     if (hold && action === 'snapshot') return new Promise(resolve => heldSnapshots.push(() => resolve(host.capability(action, payload))));
     return host.capability(action, payload);
   };
-  const lists = createLists({ capability, worker: store.worker });
+  const lists = makeLists({ capability, worker: store.worker });
   await lists.open();
   const before = structuredClone(store.doc());
   host.setQueue(hostSongs('X', 'Y'));
-  const first = await lists.queueOffer();
+  const first = await observe(lists);
   assert.equal(typeof first.offer.key, 'string', '先有一份真替换挂着');
   // 用户按 Esc：面板立刻发 dismiss，收起又触发一次观测。两条都在飞。
   hold = true;
@@ -706,7 +714,7 @@ test('a queue reply that lands after dismissQueue with the same key does not han
   const late = await offering;
   assert.equal(dismissed.dismissed, true, '取消确实被记下来了');
   assert.equal(late.offer, null, '取消之后才落地的同一份 offer 不许重新挂回来');
-  const again = await lists.queueOffer();
+  const again = await observe(lists);
   assert.equal(again.offer, null, '同一次替换以后也不再问');
   assert.deepEqual(store.doc(), before, '取消的整条路径上一个字节都不写');
   await lists.close();
@@ -724,11 +732,11 @@ test('在同一次登录里反复观测不会抹掉「已取消」的记账，�
   const capability = (action, payload) => (hold && action === 'snapshot'
     ? new Promise(resolve => held.push(() => resolve(host.capability(action, payload))))
     : host.capability(action, payload));
-  const lists = createLists({ capability, worker: store.worker });
+  const lists = makeLists({ capability, worker: store.worker });
   await lists.open();
   const before = structuredClone(store.doc());
   host.setQueue(hostSongs('X', 'Y'));
-  const first = await lists.queueOffer();
+  const first = await observe(lists);
   assert.equal(typeof first.offer.key, 'string', '先有一份真替换挂着');
   hold = true;
   const dismissing = lists.dismissQueue(first.offer.key);
@@ -740,14 +748,14 @@ test('在同一次登录里反复观测不会抹掉「已取消」的记账，�
   await dismissing;
   assert.equal((await offering).offer, null, '取消之后才落地的同一份 offer 不许挂回来');
   // 同账号再观测两次：每次都走一遍 attach，但 cancelledKeys 不该被清掉。
-  assert.equal((await lists.queueOffer()).offer, null, '第二次观测也不许把作废的那份挂回来');
-  assert.equal((await lists.queueOffer()).offer, null, '第三次观测同理');
+  assert.equal((await observe(lists)).offer, null, '第二次观测也不许把作废的那份挂回来');
+  assert.equal((await observe(lists)).offer, null, '第三次观测同理');
   assert.deepEqual(store.doc(), before, '整条路径一个字节都不写');
   // 换账号：新账号的队列是另一回事，旧 key 压不住它 —— clear 只该在这个时机发生。
   host.switchTo('900000002');
-  assert.equal((await lists.queueOffer()).offer, null, '新账号的第一份队列只用来对齐，没有「变化」可问');
+  assert.equal((await observe(lists)).offer, null, '新账号的第一份队列只用来对齐，没有「变化」可问');
   host.setQueue(hostSongs('P', 'Q'));
-  const other = await lists.queueOffer();
+  const other = await observe(lists);
   assert.equal(typeof other.offer?.key, 'string', '换了账号，新队列仍然要问');
   assert.notEqual(other.offer.key, first.offer.key, '问的是新账号那份，不是被取消的那份');
   await lists.close();
@@ -755,11 +763,11 @@ test('在同一次登录里反复观测不会抹掉「已取消」的记账，�
 
 test('a queue that only gained one song never opens the picker', async () => {  const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   const before = structuredClone(store.doc());
   host.setQueue(hostSongs('A', 'B', 'C'));
-  const seen = await lists.queueOffer();
+  const seen = await observe(lists);
   assert.equal(seen.offer, null, '单曲插入不是整体替换：不弹、不问');
   assert.deepEqual(store.doc(), before, '单曲插入一个字节都不写');
   await lists.close();
@@ -768,16 +776,16 @@ test('a queue that only gained one song never opens the picker', async () => {  
 test('a play the plugin itself started never looks like a replacement', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B', 'C') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
-  const offerBefore = await lists.queueOffer();
+  const offerBefore = await observe(lists);
   assert.equal(offerBefore.offer, null, '刚打开时没有替换可问');
   const picked = await lists.choose(0, online('B'));
   assert.equal(picked.ok, true, '列表 1 里确实有这首');
   // 与 isolated.js 一样：真正开播是内容脚本拿 effect 去调能力层，本层只发令牌。
   await host.capability('play', picked.effect.item);
   await lists.commitPlayEffect(picked.effect.token);
-  const after = await lists.queueOffer();
+  const after = await observe(lists);
   assert.equal(after.offer, null, '插件自己发起的播放不许被误判成宿主换队列');
   assert.equal(host.plays.length, 1, '这一次播放确实发生了，不是「什么都没发生所以没弹」');
   await lists.close();
@@ -786,10 +794,10 @@ test('a play the plugin itself started never looks like a replacement', async ()
 test('a replacement seen before an account switch is dropped and its confirmation is refused', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   host.setQueue(hostSongs('X', 'Y'));
-  const offered = await lists.queueOffer();
+  const offered = await observe(lists);
   assert.equal(typeof offered.offer.key, 'string');
   const before = structuredClone(store.doc());
   host.switchTo('900000002');
@@ -805,10 +813,10 @@ test('a replacement seen before an account switch is dropped and its confirmatio
 test('a queue over the limit is offered with its count and can never be adopted whole', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   host.setQueue(Array.from({ length: 501 }, (_, index) => ({ hash: `m${index}`, name: `m${index}` })));
-  const offered = await lists.queueOffer();
+  const offered = await observe(lists);
   assert.deepEqual(offered.offer.tooMany, { count: 501, limit: 500 }, '选取器要照原话说明超过上限、无法同步');
   const refused = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
   assert.equal(refused.ok, true);
@@ -821,13 +829,13 @@ test('a queue over the limit is offered with its count and can never be adopted 
 test('a cross-source hash inside the new queue needs a source choice before anything is written', async () => {
   const store = await workerStore({ seed: adoptable() });
   const host = hostStub({ queue: hostSongs('A', 'B') });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
   await lists.open();
   host.setQueue([
     { hash: 'dup', name: '在线那首' },
     { hash: 'dup', fileid: 7, isCloud: true, name: '云盘那首' }
   ]);
-  const offered = await lists.queueOffer();
+  const offered = await observe(lists);
   assert.deepEqual(offered.offer.conflict, { hash: 'dup', sources: ['online', 'cloud'] }, '同 hash 跨来源不许静默合并');
   const unclear = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
   assert.equal(unclear.outcome.status, 'conflict');
@@ -854,7 +862,7 @@ test('observing the host queue never writes a record, however often it happens',
   root.active = { accountId: '900000001', generation: 2 };
   const store = await workerStore({ seed: root });
   const host = hostStub({ queue: hostSongs('A', 'B', 'D'), current: { hash: 'A', name: 'A' } });
-  const lists = createLists({ capability: host.capability, worker: store.worker });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
 
   const opened = await lists.open();
   assert.equal(opened.ok, true, '先要能打开');
@@ -864,10 +872,10 @@ test('observing the host queue never writes a record, however often it happens',
   const before = structuredClone(store.doc());
   const writesBefore = store.writes.length;
   host.setCurrent({ hash: 'D', name: 'D' });
-  const first = await lists.queueOffer();
+  const first = await observe(lists);
   host.setCurrent({ hash: 'B', name: 'B' });
-  const second = await lists.queueOffer();
-  await lists.queueOffer();
+  const second = await observe(lists);
+  await observe(lists);
 
   assert.equal(first.offer, null, '只是换曲，不是整份替换，不该弹选取器');
   assert.equal(second.offer, null, '第二次观测同样不弹');
@@ -880,5 +888,93 @@ test('observing the host queue never writes a record, however often it happens',
   assert.deepEqual(store.doc(), before, '观测前后五个列表、记录、游标逐字节相同');
   assert.equal(host.plays.length, 0, '观测也不许碰播放');
   assert.equal(host.pauses.length, 0, '观测也不许暂停宿主');
+  await lists.close();
+});
+
+
+// #36 的真机现场（E4 采样 372 拍）：点「播放全部」后宿主分两批换队列 332 → 60 → 94，
+// store 与 localStorage 同步变化。插件在「已换成 59、还没长满」那一刻拿到的是**前缀快照**
+// （59 条恰好是当时队列的前 59 条，顺序逐条相等），于是浮层把 59 当成了最终数量。
+// 这一条钉住：中间态一次都不许弹，最终弹的必须是 94。
+test('a queue that is still filling up never opens the picker, and the final count is the full one', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
+  const before = structuredClone(store.doc());
+  const writesBefore = store.writes.length;
+  await lists.open();
+
+  // 第一批：59 首（真机上被用户看到的那一份）。每次采样看到的都是新的 key，谁都不许弹。
+  host.setQueue(hostSongs(...Array.from({ length: 59 }, (_, index) => `s${index}`)));
+  const first = await lists.queueOffer();
+  assert.equal(first.offer, null, '队列还在长：59 首的中间态一次都不许弹');
+
+  // 第二批：60 首（真机上 264 ms 之后）。
+  advance(264);
+  host.setQueue(hostSongs(...Array.from({ length: 60 }, (_, index) => `s${index}`)));
+  const second = await lists.queueOffer();
+  assert.equal(second.offer, null, '60 首还是中间态，不许弹');
+
+  // 稳定下来的最终队列：94 首。
+  advance(300);
+  host.setQueue(hostSongs(...Array.from({ length: 94 }, (_, index) => `s${index}`)));
+  const third = await observe(lists);
+  assert.equal(third.offer === null ? null : third.offer.count, 94, '稳定之后弹的必须是完整的 94 首');
+  assert.equal(third.offer.tooMany, null);
+  assert.equal(third.offer.skipped, 0, '这不是条目被丢弃，是观测到了中间态');
+  assert.deepEqual(store.doc(), before, '只弹不写：确认之前一个字节都不许动');
+  assert.equal(store.writes.length, writesBefore, '只弹不写');
+
+  // 用户确认：写进去的必须是完整 94 首，而且只动被选中的那一个列表。
+  const adopted = await lists.adoptQueue(2, third.offer.lease, third.offer.key);
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.outcome.status, 'adopted');
+  assert.equal(adopted.outcome.count, 94);
+  assert.equal(store.doc().accounts['900000001'].lists[2].items.length, 94, '写进去的是完整队列');
+  assert.deepEqual(
+    store.doc().accounts['900000001'].lists.filter((_, index) => index !== 2).map(list => list.items.length),
+    [2, 1, 1, 2],
+    '只动被选中的那一个列表'
+  );
+  await lists.close();
+});
+
+// 同一次真机现场的另一半：浮层挂着（key 是 59 那份）时队列又变了。
+// 那条浮层从 18:02 一直挂到 18:40，中间队列被换成 60、94，提示文字却还是「用这 59 首」——
+// 用户照着点就会用一个早已不存在的队列覆盖列表。所以：旧数字立刻撤掉，旧 key 点确认必须被拒且零写入。
+test('a picker left open over a stale queue is withdrawn, and its key can no longer write anything', async () => {
+  const store = await workerStore({ seed: adoptable() });
+  const host = hostStub({ queue: hostSongs('A', 'B') });
+  const lists = makeLists({ capability: host.capability, worker: store.worker });
+  await lists.open();
+
+  const stale = Array.from({ length: 59 }, (_, index) => `s${index}`);
+  host.setQueue(hostSongs(...stale));
+  const offered = await observe(lists);
+  assert.equal(offered.offer.count, 59, '先要有一份真的浮层开着');
+  const staleKey = offered.offer.key;
+  const before = structuredClone(store.doc());
+  const writesBefore = store.writes.length;
+
+  // 队列继续长：浮层记的 key 已经对不上当前队列了。
+  advance(300);
+  host.setQueue(hostSongs(...Array.from({ length: 94 }, (_, index) => `s${index}`)));
+  const withdrawn = await lists.queueOffer();
+  assert.equal(withdrawn.offer, null, '队列已经变了：旧的 59 首浮层必须撤掉，不许挂在屏幕上');
+  assert.deepEqual(store.doc(), before, '撤掉浮层不改任何列表');
+  assert.equal(store.writes.length, writesBefore, '撤掉浮层不写存储');
+
+  // 拿着旧 key 直接点「同步到这个列表」：必须被拒，且一个字节都不许写。
+  const refused = await lists.adoptQueue(2, offered.offer.lease, staleKey);
+  assert.equal(refused.ok, false, '旧 key 不许写进去');
+  assert.equal(refused.kind, 'stale', '拒绝要带可判定的类别');
+  assert.equal(refused.error, '队列已变化：拒绝同步');
+  assert.deepEqual(store.doc(), before, '被拒之后目标列表零改动');
+  assert.equal(store.writes.length, writesBefore, '被拒之后零写入');
+
+  // 新队列稳定之后按新 key 重开：数字必须是完整的 94 首。
+  const reopened = await observe(lists);
+  assert.equal(reopened.offer === null ? null : reopened.offer.count, 94, '重开的浮层要用完整队列');
+  assert.notEqual(reopened.offer.key, staleKey, '重开的必须是新那份 key');
   await lists.close();
 });
