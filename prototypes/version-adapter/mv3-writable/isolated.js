@@ -709,7 +709,9 @@
     if (closed || !ui || !view || view.ok !== true) return;
     // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
     // 作废的那份留在 adoptOffer 上也绝不能把它永久短路（#21）。
-    if (adoptOffer && !isVoided(adoptOffer.key)) return;
+    // #36：浮层开着也要继续观测。宿主「播放全部」是分批入队的（真机 332→60→94），
+    // 停在屏幕上的 N 一旦过期就是在请用户确认一个不存在的队列，所以每轮观测都要把
+    // 新快照交给 openAdopt：key 变了就重建候选、就地重画，浮层保持开着（不打断用户）。
     if (queueTickBusy) { queueTickPending = true; return; }
     queueTickBusy = true;
     try {
@@ -720,6 +722,13 @@
         // 作废的那一份（#21）不算新事件：它的应答迟到落地时，面板上那句「已取消同步」必须留着。
         if (!isVoided(seen.offer.key)) { adoptProblem = ''; adoptNotice = ''; }
         openAdopt(seen.offer);
+      } else if (adoptOffer && !isVoided(adoptOffer.key)) {
+        // #36：队列已经不再是一份待确认的替换（例如用户刚同意、或宿主换了回来），
+        // 那就不能再让旧数字留在屏幕上——浮层必须跟着消失。
+        adoptOffer = null;
+        adoptPick = null;
+        adoptSource = null;
+        paintAdopt();
       }
     } catch {
       // 观测失败不打扰用户：下一次 DOM 变化还会再试。

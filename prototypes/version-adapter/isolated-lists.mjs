@@ -244,6 +244,12 @@ export function createLists({ capability, worker }) {
     try { seen = session.observeQueue(); } catch { return null; }
     // 取消作废过的那一份，哪怕应答迟到也不许再挂回来（#21）。
     if (pendingAdopt && isCancelled(pendingAdopt.key)) pendingAdopt = null;
+    // #36：浮层开着的时候，队列每变一次就把浮层上的那份换成当前这一份——数字与 key 一起走。
+    // 真机上「播放全部」是分批入队的（332→60→94），停在屏幕上的 59 一旦过期，就变成在请用户
+    // 确认一个已经不存在的队列。这里只更新已有的待办，绝不因此新建一个（单曲插入仍然不弹）。
+    if (pendingAdopt && seen.key !== pendingAdopt.key && !seen.asked && !isCancelled(seen.key)) {
+      pendingAdopt = { key: seen.key, lease: pendingAdopt.lease };
+    }
     if (seen.kind === 'replace' && !seen.asked && !isCancelled(seen.key)) {
       pendingAdopt = { key: seen.key, lease: currentLease() };
     } else if (seen.kind === 'replace' || seen.asked) {
