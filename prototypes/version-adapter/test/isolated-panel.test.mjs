@@ -1813,6 +1813,29 @@ test('browsing a list starts warming covers in the background, without a word in
   assert.equal(outputOf(ui.box), '', '预热是后台的事，不许写进结果行');
 });
 
+test('browsing lists asks for no covers at all: fetching happens only when a song is played', async () => {
+  // #31（7u）：用户决定取消后台预热。真机实测（#30）：打开一个 491 首、尚未预热的列表会连发
+  // 约 49 次 /privilege/lite、持续约 53 秒 —— 「只在播放时读取就行了」。
+  // 所以画列表、切列表、打开含本地歌的列表，**一条 cover 请求都不许发出去**，
+  // 缓存也不许因为「看了一眼列表」而多出记录，结果行更不能因此留话。
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  for (const hash of ['P1', 'P2', 'P3']) account.lists[1].items.push(online(hash));
+  account.lists[2].items.push(local('LOCAL_A', '本地 A'), online('P4'));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  // 画一次带三首在线歌的列表、画一次带本地歌的列表、再切回来：都是「看一眼」，不是「播放」。
+  for (const name of ['列表 2', '列表 3', '列表 1', '列表 2']) {
+    const [list] = named(ui.box, name);
+    await list.click(); await ui.flush();
+  }
+  assert.deepEqual(ui.coverCalls, [], '画列表/切列表一条取图请求都不许发');
+  assert.equal(ui.coverPosts(), 0, '连请求都不许发到 MAIN 那一侧');
+  assert.equal(ui.covers(), undefined, '没播放就不许有封面缓存写入');
+  assert.equal(outputOf(ui.box), '', '取图是播放路径上的事，不许写进结果行');
+});
+
 test('playing a local song never asks for a cover: that path has its own metadata', async () => {
   // 合并时被抓到的缺陷：本地歌也被送去 /privilege/lite 取封面。
   // 那条接口只认在线 hash；本地 hash 打过去多半回 200 + 空 image，会写脏 7 天负缓存，
