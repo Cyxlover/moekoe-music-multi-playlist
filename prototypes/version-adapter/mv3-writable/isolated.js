@@ -358,12 +358,25 @@
   // 免得把整个结果对象当成用户文案（#16 现场：output 里糊着一段 JSON，hint 一个字都没有）。
   const STALE_ADOPT = '宿主队列已变化，已取消本次同步；请重新选择列表';
   const readable = result => (result && result.kind === 'stale' ? STALE_ADOPT : String(result?.error ?? '未知原因'));
+  // #25（7q）补：抛异常这条路径也得说人话。桥 5 秒不应答（页面正忙、MAIN 桥丢了、扩展刚重载
+  // 还没刷页面）抛的是 `bridge timeout` —— 这六个英文单词对用户毫无意义，要换成能照做的句子。
+  // 其余异常只取 message：绝不把对象 stringify 出来（#16 现场：结果行糊着一段 JSON）。
+  // 顺带剥掉结构字符，保证结果行永远是给人看的一句话，不是一段数据。
+  const BRIDGE_TIMEOUT = 'bridge timeout';
+  const reasonOf = error => {
+    if (error && String(error.message || '') === BRIDGE_TIMEOUT) return '与页面通信超时，请刷新页面后重试';
+    const text = String((error && error.message) || error || '').replace(/[{}"]/g, '').trim();
+    return text || '未知原因';
+  };
   const command = (next, options) => {
     // #24（7o）：选取器自己的两条命令（Esc/取消的 dismissQueue、确认同步的 adoptQueue）带
     // keepAdopt —— 它们在同一轮里刚写下的结论正是这一轮要显示的东西，
     // 在这里清掉就等于抹掉 #21 的「已取消同步」和成功后的「已同步到某列表」。
     const keepAdopt = Boolean(options && options.keepAdopt);
     const run = queue.then(async () => {
+      // #25（7q）补：这一轮想要做的播放意图。要提到 try 外面，catch 里才知道
+      // 「刚才那一下是不是一次播放尝试」—— 是的话状态行也得跟着说实话。
+      let requested = null;
       try {
         const result = await next();
         if (result.ok !== true) {
@@ -373,7 +386,7 @@
           if (view) paint();
           return result;
         }
-        const requested = result.effect;
+        requested = result.effect;
         // #25（7q）：结果行（output）只说「最近一次命令的直接结果」。这一轮成功了，
         // 上一条命令留下的那句拒绝说明就过期了 —— 必须在这里显式清空。
         // 旧代码只在失败路径写 output、成功路径一辈子不碰它，于是真机上「右下角那行」
@@ -422,7 +435,17 @@
         return view;
       } catch (error) {
         const failure = { ok: false, error: String(error && error.message || error) };
+        // #25（7q）补：抛异常以前只写 dataset.view 就 return —— 不写结果行、不重画、
+        // 不动 playProblem。桥 5 秒不应答时，用户看到的是「点了歌，然后什么都没发生」：
+        // 结果行被成功路径清成空、状态行停在上一条内容、高亮不动。这就是本票要消灭的
+        // 「失败了却什么都不说」。dataset.view 的既有形状（{ok:false,error}）保持不变。
         box.dataset.view = JSON.stringify(failure);
+        const reason = reasonOf(error);
+        output.textContent = '操作失败：' + reason;
+        // 真的是一次播放尝试：状态行也要跟着说「播放失败：…」，不然只有底下那行在说话。
+        // 不是播放尝试（例如刷新时桥超时）就一个字都不动 playProblem —— 上一条失败仍然成立。
+        if (requested && requested.kind === 'play') playProblem = reason;
+        if (view) paint();
         return failure;
       }
     });
