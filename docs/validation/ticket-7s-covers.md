@@ -55,7 +55,7 @@
 | 1 点播无缓存在线歌 → 宿主播放条显示封面，`src` 是 `…/480/…` | `a fetched cover is stored in its own key and handed to the host`（`plays[0].img === COVER_URL`，且 `COVER_URL` 就是 `…/480/…`）；`a cached cover reaches the host without another fetch` | 【隔离】 |
 | 2 `info.image` 为空 → 占位、不串封面、只记负缓存一次 | `coverAnswer`：假 hash（200+空 image）→ `missing` 不是 `cover`（`test/cover-store.test.mjs`）；`an answer with an empty image is remembered as "no cover" and not asked again`（面板层：第二次点播不再请求） | 【规则】+【隔离】 |
 | 3 断网 → 播放照常成功、占位、不报错 | `coverAnswer` 的网络异常分支 → `failed`（不是 `missing`）；面板 `a cover that never answers (over the 600ms budget) still plays, quietly`（`plays` 照旧、`effect` 是 `{kind:'play'}`、结果行为空）；桥的 `kugouapi unavailable` / 抛错分支见 `test/cover-capability.test.mjs` | 【规则】+【隔离】 |
-| 4 取图 >600 ms → 播放照常、延迟增量 ≤600 ms、不写负缓存 | `a cover that never answers…`（`covers()` 仍是 `undefined`）；`取图要给 600ms 预算`（`timerScheduled` 里有 600）；预算常量变异见 §5 M3 | 【隔离】 |
+| 4 取图 >600 ms → 播放照常、**播放最多因此晚 600 ms（串行等待，不是并行的上限）**、不写负缓存 | `a cover that never answers…`（`covers()` 仍是 `undefined`）；`取图要给 600ms 预算`（`timerScheduled` 里有 600）；预算常量变异见 §5 M3 | 【隔离】 |
 | 5 同一首歌重复点播 → 不再发第二次请求 | `a cached cover reaches the host without another fetch`（`coverCalls` 为空）；`a negative cache entry suppresses the fetch entirely`（负缓存也不请求） | 【隔离】 |
 | 6 30 首无缓存列表 → 串行、≤每 350 ms 一条；切走即停 | `prewarming takes one cover at a time, 350ms apart, and never more than 50 a round`（峰值在途 1、350 ms 排过 ≥49 次、上限 50）；`switching lists stops the old prewarm round at once and starts the new one` | 【规则】 |
 | 7 全程零写宿主队列 / `localStorage['MusicQueue']` / 宿主 store | 桥用例断言取封面时**一次宿主入口都不碰**（`calls`/`plays` 为空）；面板用例断言 `doc().accounts[…].lists[1].items[0]` 仍只有 `['hash','id','name','source']` 四个字段 | 【隔离】+【源码】 |
@@ -99,8 +99,11 @@
 | --- | --- | --- | --- | --- | --- |
 | 基线 `9791935`（7q 收尾数字，引自 `ticket-7q-notice-lines.md`） | 333 | 320 | 0 | 13 | `npm run test:all` |
 | 本票 `2fc1fd3` | **363** | **350** | **0** | **13** | `npm run test:all`（前台，`duration_ms` 185176.815） |
+| 合并轮补修 `4e71b77` | **365** | **352** | **0** | **13** | `npm run test:all`（前台，`duration_ms` 181197.6493） |
 
-363 − 333 = 30 条新增，全部落在本票：`cover-store` 10、`cover-capability` 5、`writable-worker` +7、`isolated-panel` +6、`isolated-lists` +2。fail 0、skip 与基线相同（13 条是既有跳过）。
+363 − 333 = 30 条新增，全部落在本票：`cover-store` 10、`cover-capability` 5、`writable-worker` +7、`isolated-panel` +6、`isolated-lists` +2。补修那一轮 +2 条（§12 的两条来源用例）。fail 0、skip 与基线相同（13 条是既有跳过）。
+
+补修轮的运行前置与上一轮相同：两侧 shim SHA-256 均 `C42407CCC43786A6799523C164CDF37AAF598C51C0136EADB34936F1C869D347`；当时机器上有 5 个 `MoeKoe Music` 进程，但**全部来自 `E:\酷狗音乐概念版\MoeKoe Music\MoeKoe Music.exe`（用户自己的客户端），复制运行时下的进程数为 0**，所以共享复制运行时没有被占用；按纪律没有按名字/路径去结束任何进程。
 
 ## 7. 生成物与打包
 
@@ -111,14 +114,15 @@
 | `manifest.json` | 783 | `9e6894a09a7a9747deb7ffa3c6ee60eee182bbe0` | 同左 |
 | `panel.css` | 12037 | `dbc51102960e11badc156e5eed67ae515f4df22a` | 同左 |
 | `worker.js` | 36947 | `8c7db00e2c0e11fe521189735d5fb33f69b0e14e` | 同左 |
-| `lists-bundle.js` | 88760 | `0aee8d7c1b93ac8efa5f43e5d981e6e41e1f0bf7` | 同左 |
-| `isolated.js` | 52019 | `8227e97d06a6841102d25169c9f017877f1e7e2a` | 同左 |
+| `lists-bundle.js` | 89462 | `2cf82637129725944b21971442f2b97c3d976fc4` | 同左 |
+| `isolated.js` | 52051 | `d6f83edfdfe69fd04e3fbb52415fed333db03883` | 同左 |
 | `capability-main.js` | 40997 | `9353d498f57253d5516cf51176fcd1436aef541f` | 同左 |
 
 包：`C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip`
-- **82660 B**，ZIP SHA-256 `8a0447f3642a92e9f70be85177a8016fb1cdfd3cd48e5db7d1c54a78420cacf1`
-- `node verify-package.mjs <zip>` → `errors: []`
-- 改动前的旧包已留档：`C:\Users\USER\.codex\scratch\moekoe-package-archive\moekoe-multi-playlist-1.0.0.after-7q-before-7s.zip`（66521 B，SHA-256 `2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`）
+- **82943 B**，ZIP SHA-256 `29790c38c1038fb3995f9145f41ca7188ff50146d5e966693fcd6a7b2d0be684`
+- `node verify-package.mjs <zip>` → `ok: true`、`errors: []`
+- 合并轮补修前的包已留档：`C:\Users\USER\.codex\scratch\moekoe-package-archive\moekoe-multi-playlist-1.0.0.after-7s-before-sourcefix.zip`（82660 B，SHA-256 `8A0447F3642A92E9F70BE85177A8016FB1CDFD3CD48E5DB7D1C54A78420CACF1`）
+- 更早的、改动前的包：`…\moekoe-multi-playlist-1.0.0.after-7q-before-7s.zip`（66521 B，SHA-256 `2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`）
 
 ## 8. 没做 / 没改
 
@@ -145,6 +149,7 @@
 ## 11. 提交清单
 
 ```
+4e71b77 fix(7s): 本地与云盘歌不再拿去取封面
 2fc1fd3 test(7s): 把取图预算钉在 600ms
 168f2ea test(7s): 封面缓存、取图与后台预热用例
 5a74fea build(7s): 重建 lists-bundle 与 capability-main
@@ -156,3 +161,53 @@ f90ea08 feat(7s): 封面缓存的纯规则层
 ```
 
 （`0222d0e` 的标题里「面板」指的是隔离内容脚本这一层——它没有任何 UI，只有 `perform()` 前的取图与 `paint()` 末尾触发的预热。）
+
+## 12. 合并轮补修：本地与云盘歌不该取封面
+
+清点：这一节记的是**合并之后**才发现的缺陷（票已合并进 `5c9ce90`），按「不重开票、就在本分支继续」处理，补在 `4e71b77`。
+
+### 缺陷
+
+预热与播放路径都**没有按来源过滤**，本地歌与云盘歌也被拿去 `/privilege/lite` 取封面。
+
+### 证据
+
+合并代理用仓库外副本跑了探针：打开一个只有一首本地歌的列表，就得到 `coverCalls = [{ hash: 'LOCAL_A', name: '本地 A' }]`，缓存里还落下 `LOCAL_A` 一条记录。我自己复核的三处：
+
+- `isolated-lists.mjs` 里预热取条目时是 `session.items(...).map(item => ({ hash: item.hash, name: item.name }))`——**映射时把 `source` 丢了，循环里也就无从筛**；
+- 同一个文件里 `coverFor(hash, name)` 只有 `{hash, name}` 两个参数，**根本不知道来源**；
+- `isolated.js` 的 `perform()` 里 `const img = await coverOf(item)` 对三种来源都执行，**只在传参时筛** `item.source === 'online'`——等筛的时候图已经取完、缓存已经写下去了。
+
+后果三层：
+
+1. **播本地/云盘歌会白等**：缓存未命中就最多等到预算用完，然后这张图被丢弃。正是验收 4 想避免的「为一张图拖慢播放」，只是发生在另外两种来源上；而且这是**串行等待**，不是并行。
+2. **写脏负缓存**：真实环境里 `local_…` / 云盘 hash 打这条接口多半回 200 + 空 `image`，按判定规则就是「确实没有」→ 写 7 天负缓存。
+3. **挤掉在线歌的名额**：每轮预热的 50 个名额被这些永远不可能有封面的条目占掉，2000 条上限里的位置也被挤。
+
+### 修法
+
+**每条路径只在一个地方拦**，不两头都写：
+
+- 预热：映射时就 `filter(item => item.source === 'online')`（旧代码在这里就把 `source` 丢了，所以拦在映射处最自然）；
+- 播放：`coverFor(hash, name, source)` 第一行 `if (source !== 'online') return null;`，**不发请求、不等待**；`isolated.js` 把 `item.source` 传进来，并把原来那个「只在传参时筛」的 `...(img && item.source === 'online' ? { img } : {})` 简化成 `...(img ? { img } : {})`——判断只有一处，不会两边不一致。
+
+### 红 → 绿
+
+| 用例 | 先红？ | 红原文（摘） | 绿 |
+| --- | --- | --- | --- |
+| `prewarming skips songs that can never have a cover: local and cloud entries`（`test/isolated-lists.test.mjs`） | 是 | `AssertionError [ERR_ASSERTION]: 只有在线歌值得取封面，本地/云盘一条都不许问` / `actual: [ 'LOCAL_A', 'CLOUD_B', 'ONLINE_C' ]` / `expected: [ 'ONLINE_C' ]` | `isolated-lists` **tests 38 / pass 38** |
+| `playing a local song never asks for a cover: that path has its own metadata`（`test/isolated-panel.test.mjs`） | 是 | `AssertionError [ERR_ASSERTION]: 本地歌一次取图都不许发` / `actual: 1` / `expected: 0`（那一次正是打开列表触发的预热） | `isolated-panel` **tests 62 / pass 62** |
+
+两条合跑：**tests 100 / pass 100 / fail 0**。补修的断言同时钉住了「本地歌照常播放、`effect` 仍是 `{kind:'play'}`」与「缓存里没有 `LOCAL_A` / `CLOUD_B`」。
+
+### 一条要如实记下的自主扩张：负缓存判定比票面宽
+
+票面只授权「`data[0].info.image` 为空/缺失 → 负缓存」。实际实现里 `coverAnswer` 还把这些**也**判成 `missing`（从而写 7 天负缓存）：
+
+- `info` 字段整个缺失，或 `info: null`、`info` 不是对象；
+- `image` 不是字符串（数字、对象、数组）；
+- `image` 是非 http(s) 的 URL：`file://`、`data:`、`ftp:` 之类；
+- protocol-relative（`//host/x.jpg`）——没有 scheme，宿主 `<img src>` 在 `file://` 页面下会解析成 `file://host/x.jpg`，等于坏图；
+- 去掉 `{size}` 替换后长度超过 512 字符。
+
+**这些都不是网络失败，逻辑上当作「这首歌没有可用封面」是可接受的**；但它确实**超出了票面授权的范围**——票面写的是「`info.image` 为空」。写在这里是为了让后面的人知道：如果哪天想知道「服务器是不是给了个用不了的地址」，这些情形已经被并进「没有封面」里，从缓存看不出来。若要收回，只需把这几条从 `missing` 改成 `failed`（`test/cover-store.test.mjs` 里对应用例一起改）。
