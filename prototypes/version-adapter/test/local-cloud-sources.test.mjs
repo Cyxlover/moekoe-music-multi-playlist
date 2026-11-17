@@ -51,6 +51,33 @@ test('a song without any stable identity is refused instead of guessed', () => {
   assert.throws(() => describeSong({ isLocal: true, name: '只有名字' }), /缺少可靠来源身份/);
 });
 
+// #29（7t2）：本地来源的判定要补上宿主自己的那条兜底 —— hash 以 `local_` 开头也算本地。
+// 宿主 bundle 写的是 `!!e?.isLocal || String(e?.hash||'').startsWith('local_')`，
+// 只认 isLocal 会把「只带 local_ hash、没有标记」的本地队列条目当成在线歌。
+
+test('a queue entry whose hash starts with local_ counts as local even without the isLocal flag', () => {
+  assert.deepEqual(describeSong({ hash: 'local_x_1_2', name: 'x' }),
+    { source: 'local', id: 'local_x_1_2', hash: 'local_x_1_2', name: 'x' });
+});
+
+test('a local_ prefixed entry stays local after the host round-trip', () => {
+  const entry = describeSong({ hash: 'local_x_1_2', name: 'x' });
+  assert.equal(entry.source, 'local', '先确认原始判定是本地');
+  const again = describeSong(hostSong(entry));
+  assert.deepEqual(again, entry, '往返之后仍然是同一条本地描述');
+  assert.equal(again.source, 'local');
+});
+
+test('a 32-hex online hash is still online, not caught by the local_ prefix', () => {
+  // 在线歌的 hash 是 32 位十六进制（大写也照旧），永远不可能以 local_ 开头，
+  // 所以这条兜底不会把在线歌误判成本地。
+  assert.equal(describeSong({ hash: 'FC2FBAE2A1B2C3D4E5F60718293A4B5C' }).source, 'online');
+});
+
+test('a cloud entry is still cloud regardless of the local_ fallback', () => {
+  assert.equal(describeSong({ hash: 'abc123', isCloud: true }).source, 'cloud');
+});
+
 test('the persisted description round-trips through the host object and carries nothing else', () => {
   const cases = [
     [{ source: 'local', id: 'LOCAL_A', hash: 'LOCAL_A', name: 'local A' }, ['hash', 'isLocal', 'name']],
