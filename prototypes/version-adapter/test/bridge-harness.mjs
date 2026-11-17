@@ -18,12 +18,16 @@ export const bridgeTemplate = await fs.readFile(path.join(writable, 'capability-
 
 const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(byte, 16)));
 
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null } = {}) {
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, hash = '' } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
   const outbox = [];
   const listeners = {};
+  // 宿主结构被读了几次（connectHost 读 `[id="app"]` 就是在这里留下的痕迹）：
+  // #35 要证明「歌词窗口里 connectHost 一次都没被调用」，而 connectHost 在 IIFE 闭包里
+  // 换不掉，只能从它的**唯一入口**（document 查询）反推。
+  const queries = [];
   // 封面取图（票 #27）走 kugouapi.request，不碰宿主对象，所以单独记一份请求流水：
   // 既要断言「发了哪一个路由、第二个参数是 {}」，也要断言「这条路径一次宿主入口都没碰」。
   const requests = [];
@@ -77,15 +81,18 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     };
   }
   const document = {
-    location: { origin, protocol: 'http:', pathname: '/index.html' },
-    querySelectorAll: selector => selector === 'script[type="module"][src]'
-      ? [{ src: `${origin}/${BUILD.script}` }]
-      : [appRoot]
+    location: { origin, protocol: 'http:', pathname: '/index.html', hash },
+    querySelectorAll: selector => {
+      queries.push(selector);
+      return selector === 'script[type="module"][src]'
+        ? [{ src: `${origin}/${BUILD.script}` }]
+        : [appRoot];
+    }
   };
 
   const sandbox = {
     window, document,
-    location: { hostname: '127.0.0.1', protocol: 'http:', pathname: '/index.html', origin },
+    location: { hostname: '127.0.0.1', protocol: 'http:', pathname: '/index.html', origin, hash },
     // 桥每次动作都会先验前端指纹；验的是本机安装包里那个前端，夹具拿不到它的字节，
     // 所以让 digest 直接返回 BUILD.sha256 —— 被替换的只有「读文件算哈希」这一件事。
     crypto: { subtle: { digest: async () => hexBytes(BUILD.sha256).buffer } },
@@ -108,5 +115,5 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     };
     poll();
   });
-  return { ask, plays, pauses, calls, player, requests };
+  return { ask, plays, pauses, calls, player, requests, queries, listeners, outbox };
 }
