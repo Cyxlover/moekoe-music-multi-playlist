@@ -414,6 +414,12 @@
     const text = raw.replace(/[{}"]/g, '').trim();
     return text || '未知原因';
   };
+  // #43（故事 13）：会话层把 list-store 的「列表为空」（list-store.mjs:393）原样带上来到
+  // effect.hint，那是对内的短句，不是给用户看的整句。结果行只收中文人话，所以在这里翻。
+  // 只翻已知的那一条；将来多出别的 hint 就原样透传，绝不让结果行出现 JSON。
+  const hintText = hint => (hint === '列表为空'
+    ? '这个列表还是空的：先添加几首歌，再从这里恢复播放'
+    : String(hint || '这一轮没有可执行的动作'));
   // 面板状态的那份 JSON 只有一处写法（命令成功后写，跟随宿主换歌之后也写）：
   // 抄两份迟早会分叉，而它就是数据集里读面板状态的那一份。
   const publishView = () => {
@@ -463,6 +469,12 @@
           playProblem = effect && effect.kind === 'failed' ? String(effect.error ?? '未知原因') : '';
         }
         view = { ...result, effect };
+        // #43（故事 13）：空列表的「列表为空」也是这一条命令的直接结果 —— 它只是写在
+        // effect 里（isolated-lists 的 resume() 把 list-store 的 hint 原样带上来），
+        // 而结果行在上一行刚被清空，于是点空列表时面板一个字都不说。
+        // 这里把那一句翻成人话写回结果行：状态行一个字不动（它只说持久事实），
+        // 也不新造存活规则 —— 下一条成功命令照样把它清掉，与 #25 的规则同一条。
+        if (effect && effect.kind === 'hint') output.textContent = hintText(effect.hint);
         // #23（7n）：result 里的 currentSong 是命令**开始时** sync() 取到的快照，画的是点歌之前的那一首；
         // 而走到这里的 'play' 已经过了 confirmStarted（宿主真的出声了，规格 16/18）。
         // 此刻就把当前曲换成刚播的这一首，紧接着的 paint() 才能立刻把该行标成正在播放，
