@@ -508,16 +508,6 @@ export function accountLists(adapter, options = {}) {
       persist(account.id);
       return { index: pending.index, items: 0, record: null };
     },
-    clear(index, lease) {
-      const { account, doc } = selected();
-      assertLease(account, lease);
-      assertIndex(index);
-      doc.lists[index].items.length = 0;
-      doc.records[index] = null;
-      epochs[index] += 1;
-      persist(account.id);
-      return { items: 0, record: null };
-    },
     // ── 宿主队列整体替换（票 14）─────────────────────────────────────────────
     // 判定只用可观测状态：把宿主队列描述成条目数组，比较两次快照的身份与顺序（要求 2）。
     // 这里**不写任何列表**：只登记现状并给出「要不要问用户」的结论（要求 1）。

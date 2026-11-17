@@ -121,10 +121,6 @@ test('removing the recorded song falls back to the following song, else the prev
   assert.deepEqual(lists.remove(0, { hash: 'two' }, lists.lease()), { removed: 'two', record: 'three' });
   lists.note(0, { hash: 'three' }, lists.lease());
   assert.deepEqual(lists.remove(0, { hash: 'three' }, lists.lease()), { removed: 'three', record: 'one' });
-  lists.note(0, { hash: 'one' }, lists.lease());
-  assert.deepEqual(lists.clear(0, lists.lease()), { items: 0, record: null });
-  assert.deepEqual(lists.items(0), []);
-  assert.deepEqual(lists.restore(0), { kind: 'empty', hint: '列表为空' });
 });
 
 // 规格 13：追加不改目标记录；同来源已存在只提示不移动，当前曲不重播。
@@ -148,7 +144,6 @@ test('every list mutation rejects a stale account lease', () => {
     () => lists.note(0, { hash: 'one' }, stale),
     () => lists.move(0, { hash: 'one' }, 0, stale),
     () => lists.remove(0, { hash: 'one' }, stale),
-    () => lists.clear(0, stale),
   ]) assert.throws(run, /过期操作/);
   assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0]);
 });
