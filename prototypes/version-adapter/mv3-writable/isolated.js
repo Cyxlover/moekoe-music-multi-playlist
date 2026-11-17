@@ -236,11 +236,11 @@
     return { started: false, why: sawTarget ? (sawPlaying ? 'position' : 'playing') : 'current' };
   };
 
-  // 封面只经会话层取（它持有缓存镜像与预算）：会话层没起来时就是「没有封面」。
+  // 封面只经会话层取（它持有缓存镜像、预算与「只有在线歌才查」的判断）：会话层没起来时就是「没有封面」。
   // 这里**不吞**会话层内部的判断，只保证播放不会因为一张图而失败或变慢。
   const coverOf = async item => {
     if (!ui || typeof ui.cover !== 'function') return null;
-    try { return await ui.cover(item.hash, item.name); } catch { return null; }
+    try { return await ui.cover(item.hash, item.name, item.source); } catch { return null; }
   };
 
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
@@ -252,11 +252,11 @@
     const item = effect.item;
     // 封面（#27）：播放前查缓存、未命中才取，预算 600ms。取不到就是「没有封面」，
     // 这次播放照常进行，也不许把原因写进结果行（票面验收 4）。
+    // 本地/云盘歌在会话层就被拦成 null（那条接口只认在线 hash），所以这里只可能是在线歌的图。
     const img = await coverOf(item);
     const played = await capability('play', {
       source: item.source, id: item.id, hash: item.hash, name: item.name,
-      // 只有在线歌才带封面：本地/云盘的宿主入口各有自己的元数据来源，不在这条路径上。
-      ...(img && item.source === 'online' ? { img } : {})
+      ...(img ? { img } : {})
     });
     if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
     // 宿主收下了调用，但记录与当前列表只能在看见它真的出声之后才提交：

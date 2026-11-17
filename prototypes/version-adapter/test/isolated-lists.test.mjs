@@ -970,3 +970,37 @@ test('switching lists stops the old prewarm round at once and starts the new one
     await lists.close();
   } finally { clock.restore(); }
 });
+
+// 合并时被抓到的缺陷：预热把本地/云盘条目也拿去取封面。
+// 后果：白占每轮 50 个名额、白写 7 天负缓存、挤掉 2000 条上限里在线歌的位置。
+const local = (hash, name = hash) => ({ source: 'local', id: hash, hash, name });
+const cloud = (hash, name = hash) => ({ source: 'cloud', id: hash, hash, name });
+
+test('prewarming skips songs that can never have a cover: local and cloud entries', async () => {
+  const clock = fakeClock();
+  try {
+    const root = emptyRoot();
+    const account = accountFor(root, '900000001');
+    account.lists[1].items.push(local('LOCAL_A', '本地 A'), cloud('CLOUD_B', '云盘 B'), online('ONLINE_C'));
+    root.imported = { done: true, accountId: '900000001' };
+    root.active = { accountId: '900000001', generation: 1 };
+    const store = await workerStore({ seed: root });
+    const asked = [];
+    const host = hostStub({ queue: hostSongs('A') });
+    const capability = async (action, payload) => {
+      if (action !== 'cover') return host.capability(action, payload);
+      asked.push(payload.hash);
+      return { ok: true, hash: payload.hash, kind: 'missing' };
+    };
+    const lists = createLists({ capability, worker: store.worker });
+    await lists.open();
+    await lists.browse(1);
+    lists.prewarm();
+    await clock.step(20);
+    assert.deepEqual(asked, ['ONLINE_C'], '只有在线歌值得取封面，本地/云盘一条都不许问');
+    const covers = store.data['moekoe-multi-playlist:covers'];
+    assert.equal(covers?.LOCAL_A, undefined, '本地歌不许在缓存里留记录');
+    assert.equal(covers?.CLOUD_B, undefined, '云盘歌不许在缓存里留记录');
+    await lists.close();
+  } finally { clock.restore(); }
+});
