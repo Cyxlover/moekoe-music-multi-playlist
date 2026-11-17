@@ -201,11 +201,12 @@ M4 第一次跑法有误，记下来免得复算的人困惑：`.Replace('if (vi
 | 旧包（7p 后） | 64533 | `C9286AB540A5470FB0B14DC20438B82D4A4E656358C8C986252BAC2C96292E56` |
 | 第一轮（`7a518b7`） | 65371 | `080406F4D32DF224E752D1968671BEA8DE19695089109A16009CB92D589EF5B8` |
 | **第二轮（`35df86d`）** | 66137 | `3FFAF91082711CB7BF1F3DB0D18522AB6493227AEDFA6F0551DAC71AC3693C6B` |
-| **第四轮（`d095f58`，现行）** | **66395** | **`038B9B24CECA3E8D6885E17CD9F5E5578CB6FC8CF088DEC205CA4FE63151EAB1`** |
+| 第四轮（`d095f58`） | 66395 | `038B9B24CECA3E8D6885E17CD9F5E5578CB6FC8CF088DEC205CA4FE63151EAB1` |
+| **第五轮（`e66d2bd`，现行）** | **66521** | **`2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`** |
 
-- 旧包已归档：`C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7p-before-7q.zip`（64533 B，与上表同哈希）；第一轮 65371 B 归档为 `after-7q-merge-before-7q-round2.zip`，第二轮 66137 B 归档为 `after-7q-round3-before-7q-round4.zip`。
-- 构建：在 `prototypes/version-adapter` 下 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`。同一 HEAD 连跑两次，两次 SHA-256 相同（`038B9B24…EAB1`），构建可复现。
-- `node verify-package.mjs <zip>` → `"ok": true`，`"bytes": 66395`，`"errors": []`，`topDir: moekoe-multi-playlist`。
+- 旧包已归档：`C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7p-before-7q.zip`（64533 B，与上表同哈希）；第一轮 65371 B 归档为 `after-7q-merge-before-7q-round2.zip`，第二轮 66137 B 归档为 `after-7q-round3-before-7q-round4.zip`，第四轮 66395 B 归档为 `after-7q-round4-before-comment.zip`。
+- 构建：在 `prototypes/version-adapter` 下 `node build-package.mjs --out C:\Users\USER\.codex\scratch\moekoe-package`。同一 HEAD 连跑两次，两次 SHA-256 相同（`2AAB7C5E…217C`），构建可复现。
+- `node verify-package.mjs <zip>` → `"ok": true`，`"bytes": 66521`，`"errors": []`，`topDir: moekoe-multi-playlist`。
 
 六条目逐字节对照（包内解压后的条目长度 **vs** `git cat-file blob HEAD:prototypes/version-adapter/mv3-writable/<file>`；长度取解压后字节数，不取工作树磁盘字节 —— 工作树是 CRLF，会比 blob 多出与行数相等的字节）：
 
@@ -215,10 +216,10 @@ M4 第一次跑法有误，记下来免得复算的人困惑：`.Replace('if (vi
 | `panel.css` | 12037 | `dbc51102960e…` | `dbc51102960e…` | SAME |
 | `worker.js` | 24129 | `0a8f89c02d64…` | `0a8f89c02d64…` | SAME |
 | `lists-bundle.js` | 72476 | `d0c8808e8b6f…` | `d0c8808e8b6f…` | SAME |
-| `isolated.js` | 50213 | `0517ab190280…` | `0517ab190280…` | SAME |
+| `isolated.js` | 50461 | `004f71815ea9…` | `004f71815ea9…` | SAME |
 | `capability-main.js` | 28733 | `a8c7a003f4c8…` | `a8c7a003f4c8…` | SAME |
 
-（上表是第四轮 `d095f58` 的实测值：`isolated.js` 由第二轮的 49548 变为 50213（`0517ab190280a6920d33f97af8d14bc05e5eea5d`），其余五条长度与 blob 一字未变 —— 第四轮只动了 `isolated.js`、测试文件与这份文档。）
+（上表是第五轮 `e66d2bd` 的实测值：`isolated.js` 由第二轮的 49548 → 第四轮的 50213（`0517ab190280a6920d33f97af8d14bc05e5eea5d`）→ 第五轮的 50461（`004f71815ea98118187322cb1c7811c78d173425`，只多了两行注释），其余五条长度与 blob 一字未变 —— 第四、五轮只动了 `isolated.js`、测试文件与这份文档。）
 
 第二轮的值（`isolated.js` 49548 / `ebd53471c3fefacce74a0bac864db5e99f50d686`，其余五条同上表）留在这里便于复算：第二轮只动了 `isolated.js` 与测试文件。
 
@@ -302,12 +303,26 @@ M4 第一次跑法有误，记下来免得复算的人困惑：`.Replace('if (vi
 
 M9 是这次唯一「没被打红」的变异，必须如实记下来：今天进 `command()` 的 `catch` 的**唯一**路径是播放（`perform()` 里的 `capability('play')` 超时），所以 `requested.kind === 'play'` 恒为真，变异与否行为相同。它不是死代码（列表层将来若改成让异常穿透，或者别的命令开始直接调 `capability()`，它就会生效），但目前**没有用例能区分它**。⑧ 覆盖的是另一条路：被拒分支（`ok:false`）本就不碰 `playProblem`，所以 ⑧ 里的「状态行一个字节没动」并不能给这条守卫作证。这条守卫留着，但已知它是「无测试可证」的防御性代码。
 
-### 8.5 全量与生成物
+**已决议（主代理第四轮裁决）：保留该守卫，并在 `isolated.js:452-453` 加两行注释写明它是防御性的。** 删掉的理由不成立 —— 它挡的正是「列表层日后让非播放异常穿透」那一刻：若那时无条件写 `playProblem`，一次刷新超时就会替掉上一条真实的播放失败，等于把本票刚关掉的静默改口重新打开。注释内容为「今天进这里的只有播放超时，所以恒真、无用例可区分（#25 文档 §8.4 已记）／保留是因为列表层若将来让非播放异常穿透，这里就不能替上一次失败改口」。加注释只改字节、不改逻辑，`node --test test/isolated-panel.test.mjs` 复跑仍 **55/55**。
+
+### 8.5 为什么不给 `:743`（菜单异常）补夹具
+
+`menuTick` 的 `catch` 里的那句中文（§8.1 第 1 条）**没有测试覆盖**，主代理第四轮裁决不补，理由要写具体 —— 要在隔离环境里给它造红，需要同时凑齐四件事：
+
+1. 给夹具的 vm 上下文补 `createOnlineMenu` 桩（现在只给了 `__moekoeLists.createLists`，`menu` 恒为 `null`）；
+2. 让假 `document.querySelector('.context-menu')` 返回一个节点（现在恒返回 `null`，`menuTick` 在 `if (!root) return;` 早退）；
+3. 让 `capability('context')` 答出带 hash 的上下文，才能走到 `await capability('context')` 之后再失败；
+4. **驱动 `menuTick` 本身** —— 它由 `observer`（`MutationObserver` 回调）驱动，而夹具里的 `MutationObserver` 是空壳（`observe() {}`，只把回调记下来），这条 tick 在隔离测试里根本不会自己跑。
+
+四条加起来的维护成本（一条永久存在的「模拟宿主菜单」通道）大于收益（catch 里的一行文案）。所以本票记录为**已知缺口**，不补夹具；该行的正确性目前由代码审阅 + 与 `:774`/`readable` 共用同一个 `reasonOf` 保证。
+
+### 8.6 全量与生成物
 
 - `npm run test:all`（前台，`MOEKOE_TEST_ELECTRON=C:\Users\USER\.codex\scratch\moekoe-copied-runtime\MoeKoe Music.exe`，`timeoutMs` 600000）：**`tests 333 / pass 320 / fail 0 / cancelled 0 / skipped 13 / todo 0 / duration_ms 181803.9898`**。前置仍是那次覆盖：`test/mv3-electron.cjs` → `moekoe-copied-runtime\resources\app\index.cjs`，两侧 `135544 B` / `C42407CCC43786A6799523C164CDF37AAF598C51C0136EADB34936F1C869D347`；`%TEMP%` 下 `moekoe-mv3-fixture-*` 计数 0。
-- 包：**66395 B / `038B9B24CECA3E8D6885E17CD9F5E5578CB6FC8CF088DEC205CA4FE63151EAB1`**，连跑两次同哈希，`verify-package.mjs` → `ok:true / bytes 66395 / errors:[]`。第二轮包 66137 B 归档为 `C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7q-round3-before-7q-round4.zip`。
-- 六条目：`isolated.js` **50213** B / blob `0517ab190280…`（= `git rev-parse HEAD:prototypes/version-adapter/mv3-writable/isolated.js`），其余五条与 §6 表一致、全部 SAME。
+- 包：**66521 B / `2AAB7C5E26587C681D29D9DFDF12791311B7C69D17E9BD7826D54986B90A217C`**（第五轮加注释后的现行包），连跑两次同哈希，`verify-package.mjs` → `ok:true / bytes 66521 / errors:[]`。第四轮的 66395 B（`038B9B24…EAB1`）归档为 `C:\Users\USER\.codex\scratch\moekoe-package-archive\after-7q-round4-before-comment.zip`；第二轮 66137 B 归档为 `after-7q-round3-before-7q-round4.zip`。
+- 六条目：`isolated.js` **50461** B / blob `004f71815ea98118187322cb1c7811c78d173425`（= `git rev-parse HEAD:prototypes/version-adapter/mv3-writable/isolated.js`；比第四轮多 248 B，就是那两行注释），其余五条与 §6 表一致、全部 SAME。
+- **第五轮没有重跑 `test:all`**（主代理裁定可接受）：这一轮只加了注释与文档、没有改任何逻辑，`node --test test/isolated-panel.test.mjs` 复跑仍 **55/55**；`test:all` 的数字仍以第四轮的 `333 / 320 / 0 / 13` 为准（注释不改变行为）。
 
-### 8.6 与第一至三轮的关系
+### 8.7 与第一至三轮的关系
 
 第一至三轮的六条测试（①–⑥）与第二轮 ⑦ 全部仍绿，`#18`（真开播才报成功）、`#21`（作废键）、`#23`（即时高亮）、`#24`（`keepAdopt`）无一条被改动 —— 第四轮只碰 `command()` 之外的异常翻译与 `start()` 的兜底，`view` / `dataset.view` / `perform()` / `keepAdopt` 的语义一律未动。
