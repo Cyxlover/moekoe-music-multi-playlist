@@ -58,6 +58,8 @@ function createDom() {
       listeners: {},
       parent: null,
       focused: false,
+      // 假 DOM 不排版，也没有滚动容器：scrollTop 只是个数字，由用例自己按几何决定要不要动它。
+      scrollTop: 0,
       get textContent() { return this.childNodes.map(kid => kid.textContent).join(''); },
       set textContent(value) {
         this.childNodes = [];
@@ -86,6 +88,8 @@ function createDom() {
         this.childNodes.splice(at, 0, kid);
       },
       remove() { detach(this); },
+      // 真 DOM 的 contains 连自己也算在内（`node.contains(node) === true`）。#44 的命中用例要用它。
+      contains(node) { let cur = node; while (cur) { if (cur === this) return true; cur = cur.parent; } return false; },
       cloneNode(deep) {
         const copy = element(this.tagName.toLowerCase());
         for (const attr of this.attributes) copy.attributes.push({ name: attr.name, value: attr.value });
@@ -121,7 +125,29 @@ function createDom() {
   // 视口：menu-lists.mjs 从 document.defaultView 取 window.innerHeight（真浏览器里就是这个页面的 window），
   // 这里给一个假的，省得为了量视口去改工厂签名。
   const view = { innerHeight: 900 };
-  const document = { body, defaultView: view, createElement: tag => element(tag), createTextNode: makeText };
+  const document = {
+    body,
+    defaultView: view,
+    createElement: tag => element(tag),
+    createTextNode: makeText,
+    // 命中的定义与浏览器一致：点在谁身上返回谁（最深的那个）。只有装了矩形桩的元素才「有盒子」，
+    // 没装的那些在假 DOM 里等于没有排版，和真实浏览器里 display:none 的节点一样取不到。
+    elementFromPoint(x, y) {
+      let hit = null;
+      const walk = node => {
+        for (const kid of node.childNodes) {
+          if (kid.nodeType !== 1) continue;
+          if (typeof kid.getBoundingClientRect === 'function') {
+            const box = kid.getBoundingClientRect();
+            if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) hit = kid;
+          }
+          walk(kid);
+        }
+      };
+      walk(body);
+      return hit;
+    }
+  };
   const mount = node => { node.parent = body; body.childNodes.push(node); return node; };
   return { document, element, mount, view };
 }
@@ -129,15 +155,55 @@ function createDom() {
 // 假 DOM 没有排版：元素默认连 getBoundingClientRect 都没有（模块量不到就不许动样式）。
 // 要几何的用例用 stubRect 装一块会跟着内联样式动的矩形：位置随 style.top 平移，高度被 style.max-height 压住，
 // 与浏览器里这两条声明的作用一致。于是「上移之后底边还在不在视口里」是量出来的，不是把期望值抄一遍。
-function stubRect(el, box) {
+// root 给了就再跟着菜单本体的内联 top 与 scrollTop 走（子菜单挂在插件项里，插件项在菜单里）。
+function stubRect(el, box, root = null) {
   el.getBoundingClientRect = () => {
-    const shift = Number.parseFloat(el.style.top) || 0;
+    const own = Number.parseFloat(el.style.top) || 0;
+    const shift = root ? rootShift(root) : 0;
     const cap = Number.parseFloat(el.style.maxHeight);
     const height = Number.isFinite(cap) ? Math.min(box.height, cap) : box.height;
-    const top = box.top + shift;
+    const top = box.top + own + shift - (root?.scrollTop || 0);
     return { top, bottom: top + height, height, left: box.left, right: box.right, width: box.width };
   };
   return el;
+}
+
+// 菜单本体（宿主 .context-menu）的几何与子菜单不同：它的内联 top 是宿主的**绝对**定位值
+// （ContextMenu 的 p() 写 top:<clientY>px），不是相对锚点的偏移。桩照这个语义写：有内联 top 就以内联值为准。
+function stubMenuRect(el, box) {
+  el.__top0 = box.top;
+  el.getBoundingClientRect = () => {
+    const own = Number.parseFloat(el.style.top);
+    const top = Number.isFinite(own) ? own : box.top;
+    const cap = Number.parseFloat(el.style.maxHeight);
+    const height = Number.isFinite(cap) ? Math.min(box.height, cap) : box.height;
+    return { top, bottom: top + height, height, left: box.left, right: box.right, width: box.width };
+  };
+  return el;
+}
+
+const rootShift = root => {
+  const own = Number.parseFloat(root.style.top);
+  return Number.isFinite(own) ? own - root.__top0 : 0;
+};
+
+// 插件项跟着菜单本体走：菜单被上移多少、内部滚了多少，它都跟着 —— 真 DOM 里这是排版给的，不是模块写的。
+// offset 是插件项相对菜单顶边的偏移（真机现场：菜单顶 746、插件项顶 903，差 157）。
+function stubItemRect(el, { root, offset, height }) {
+  el.getBoundingClientRect = () => {
+    const top = (Number.isFinite(Number.parseFloat(root.style.top)) ? Number.parseFloat(root.style.top) : root.__top0)
+      + offset - (root.scrollTop || 0);
+    return { top, bottom: top + height, height, left: 0, right: 200, width: 200 };
+  };
+  return el;
+}
+
+// 真浏览器里节点一插进文档就有排版。假 DOM 没有，所以在 ul.append 这一刻补上：
+// 新插进来的插件项立刻量得到自己（这正是宿主 p() 夹不到它、而我们要夹的原因）。
+function layoutOnAppend(ul, setup) {
+  const append = ul.append.bind(ul);
+  ul.append = (...kids) => { append(...kids); for (const kid of kids) if (kid.nodeType === 1) setup(kid); };
+  return ul;
 }
 
 // 直接子项（不用 `ul > li`，因为那条选择器会把嵌套子菜单里的 li 也算进来）。
@@ -324,6 +390,139 @@ test('a submenu taller than the room above it is pinned to the top edge and capp
   assert.equal(submenu.style.maxHeight, (300 - 2 * EDGE_PX) + 'px', '可用高度 = 视口高 - 上下各 8px');
   assert.ok(rect.bottom <= 300 - EDGE_PX, '收高度后底边仍在视口外：bottom=' + rect.bottom);
   assert.equal(submenu.style.overflow, '', '滚动交给宿主已有的 overflow:auto，不自己实现');
+});
+
+// ---- 票 #44（7x7）：插件项自己先被宿主菜单带出视口 ----
+// 宿主只夹它自己创建时的尺寸（ContextMenu 的 p()，DA=8、OA=170）；插件项是之后追加进 ul 的，
+// 宿主不会再夹一次。真机现场：菜单 [746,943]（高 197）、插件项 [903,942]、innerHeight 912 ——
+// 插件项中心 922 在视口外，elementFromPoint 取不到它，mouseenter 不派发，子菜单根本没机会展开。
+// 所以夹取必须发生在「追加之后、插件项自己还不可达」这个时刻。
+const BOTTOM = { top: 746, height: 197, offset: 157, itemHeight: 39, innerHeight: 912 };
+
+function bottomMenu(dom, options = {}) {
+  const { top, height, offset, itemHeight, innerHeight } = { ...BOTTOM, ...options };
+  dom.view.innerHeight = innerHeight;
+  const menu = createOnlineMenu({ document: dom.document, onPick: async () => ({ ok: true }), onDecide: async () => ({ ok: true }) });
+  const host = hostMenu(dom);
+  dom.mount(host.root);
+  stubMenuRect(host.root, { top, height, left: 0, right: 200, width: 200 });
+  layoutOnAppend(host.ul, kid => {
+    if (kid.getAttribute(ITEM_ATTR) === null) return;
+    stubItemRect(kid, { root: host.root, offset, height: itemHeight });
+    if (options.submenu) stubRect(kid.querySelectorAll('ul')[0], options.submenu, host.root);
+    options.onItem?.(kid, host);
+  });
+  return { dom, menu, host };
+}
+
+test('the menu is lifted so the added item itself stays inside the viewport', () => {
+  const { dom, menu, host } = bottomMenu(createDom());
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const rect = added.getBoundingClientRect();
+  assert.ok(rect.bottom <= dom.view.innerHeight - EDGE_PX, '插件项底边仍在视口外：bottom=' + rect.bottom);
+  assert.ok(rect.top >= EDGE_PX, '插件项顶边不许被顶出上沿：top=' + rect.top);
+  // 现场数据核对：夹取前插件项是 [903,942]，中心 922 在 912 之外。
+  assert.ok(903 + 39 > dom.view.innerHeight, '夹具自检：不夹的话插件项确实在视口外');
+});
+
+test('the menu is lifted by exactly the overshoot', () => {
+  const { menu, host } = bottomMenu(createDom());
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const root = host.root.getBoundingClientRect();
+  assert.equal(root.bottom, 912 - EDGE_PX, '夹取后菜单底边必须正好落在 innerHeight - EDGE，误差 0');
+  assert.equal(host.root.style.top, '707px', '746 上移 39（= 943 − 904），内联 top 写绝对值');
+  assert.equal(host.root.style.maxHeight, '', '只上移就装得下，不该顺手收高度');
+  assert.equal(host.root.style.left, '', '横向不归我们管');
+});
+
+test('the added item is still hit-testable at its own centre after the clamp', () => {
+  const { dom, menu, host } = bottomMenu(createDom());
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const rect = added.getBoundingClientRect();
+  const y = (rect.top + rect.bottom) / 2;
+  const hit = dom.document.elementFromPoint((rect.left + rect.right) / 2, y);
+  assert.ok(y <= dom.view.innerHeight - EDGE_PX && y >= EDGE_PX, '插件项中心必须在视口内：y=' + y);
+  assert.ok(hit === added || added.contains(hit), 'elementFromPoint 取不到插件项，hover 与 mouseenter 都不会发生');
+});
+
+test('a menu taller than the viewport is pinned to the top edge and capped instead of pushed off', () => {
+  // 矮窗口：900 → 300，320 高的菜单怎么上移都装不下（现场同类问题的极端版）
+  const { menu, host } = bottomMenu(createDom(), { top: 200, height: 320, offset: 280, itemHeight: 40, innerHeight: 300 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const root = host.root.getBoundingClientRect();
+  assert.equal(host.root.style.top, '8px', '上移会把菜单顶边顶出上沿，必须夹回 EDGE');
+  assert.equal(host.root.style.maxHeight, (300 - 2 * EDGE_PX) + 'px', '可用高度 = 视口高 − 上下各 8px');
+  assert.equal(root.top, EDGE_PX, '夹取后顶边正好在上沿');
+  assert.ok(root.top >= EDGE_PX, '不许出现 top < EDGE');
+  assert.ok(root.bottom <= 300 - EDGE_PX, '收高度后底边仍在视口外：bottom=' + root.bottom);
+});
+
+test('hiding the menu clears the inline clamp completely', () => {
+  const { menu, host } = bottomMenu(createDom(), { top: 200, height: 320, offset: 280, itemHeight: 40, innerHeight: 300 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  assert.equal(host.root.style.top, '8px', '夹具自检：hide 之前确实写过内联样式');
+  assert.equal(host.root.style.maxHeight, '284px', '夹具自检：hide 之前确实收过高度');
+
+  menu.hide();
+
+  assert.equal(host.root.style.top, '', 'hide 之后必须是空串，不是 0px / auto');
+  assert.equal(host.root.style.maxHeight, '', 'hide 之后必须是空串，不是 0px / auto');
+});
+
+test('hiding puts the host own inline position back, and never clobbers a newer one', () => {
+  const { menu, host } = bottomMenu(createDom());
+  // 宿主 p() 自己写过的定位：夹取前先记下，hide 时要还回去，不能把宿主的定位抹成空串。
+  host.root.style.top = '746px';
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  assert.equal(host.root.style.top, '707px');
+  menu.hide();
+  assert.equal(host.root.style.top, '746px', '还原宿主原本的内联 top');
+
+  // 宿主在两次打开之间重新定位过（换了位置再弹一次）：我们的还原不许覆盖它。
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  assert.equal(host.root.style.top, '707px');
+  host.root.style.top = '500px';
+  menu.hide();
+  assert.equal(host.root.style.top, '500px', '宿主已经写过新值，还原时必须让路');
+});
+
+test('a capped menu scrolls the added item into view', () => {
+  const calls = [];
+  const { dom, menu, host } = bottomMenu(createDom(), {
+    top: 200, height: 320, offset: 280, itemHeight: 40, innerHeight: 300,
+    // 真 DOM 的 scrollIntoView 会滚最近的可滚动祖先（这里就是被收了 max-height 的菜单本体）。
+    // 现场算出来正好要滚 36px：插件项 288..328，可见底 292。
+    onItem: (kid, menuHost) => { kid.scrollIntoView = options => { calls.push(options); menuHost.root.scrollTop = 36; }; }
+  });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  assert.deepEqual(calls, [{ block: 'nearest' }], '夹完发现插件项还看不见，必须滚到可见');
+  const added = addedItem(host.ul);
+  const rect = added.getBoundingClientRect();
+  assert.ok(rect.bottom <= 300 - EDGE_PX && rect.top >= EDGE_PX, '滚完插件项仍未完全可见：' + JSON.stringify(rect));
+  const hit = dom.document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+  assert.ok(hit === added || added.contains(hit), '滚完之后中心点必须能取到插件项');
+});
+
+test('opening the submenu measures from the clamped menu position, not the original one', () => {
+  // 子菜单（夹取前的坐标）底边 930 > 904：不夹菜单的话它自己还得再上移 26；
+  // 菜单上移 39 之后它变成 831..891，已经在视口里，所以一条内联样式都不该写。
+  const { menu, host } = bottomMenu(createDom(), { submenu: { top: 870, height: 60, left: 200, right: 400, width: 200 } });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+  assert.equal(host.root.style.top, '707px', '夹具自检：菜单已经上移 39');
+
+  addedItem(host.ul).dispatch('mouseenter', {});
+
+  const submenu = addedItem(host.ul).querySelectorAll('ul')[0];
+  assert.equal(submenu.style.display, 'block');
+  assert.equal(submenu.style.top, '', '子菜单已经装得下，说明它量的是夹取之后的坐标系');
+  assert.equal(submenu.style.maxHeight, '');
 });
 
 test('menu arrow keys never reach the document-level player shortcut listener', () => {
