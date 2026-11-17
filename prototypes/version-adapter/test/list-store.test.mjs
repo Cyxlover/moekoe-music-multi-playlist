@@ -79,13 +79,13 @@ test('the first import puts the whole host queue into list one exactly once', ()
   const root = emptyRoot();
   const backlog = [item('A'), item('B'), item('C')];
   const first = importQueue(root, '900000001', backlog);
-  assert.deepEqual(first, { imported: true, count: 3 });
+  assert.deepEqual(first, { imported: true, count: 3, truncated: 0, hint: null });
   assert.deepEqual(root.imported, { done: true, accountId: '900000001' });
   assert.deepEqual(accountFor(root, '900000001').lists[0].items.map(it => it.id), ['A', 'B', 'C']);
   assert.deepEqual(accountFor(root, '900000001').lists.slice(1).map(list => list.items.length), [0, 0, 0, 0]);
 
   const again = importQueue(root, '900000001', backlog);
-  assert.deepEqual(again, { imported: false, count: 0 }, 'a second enable must not import again');
+  assert.deepEqual(again, { imported: false, count: 0, truncated: 0, hint: null }, 'a second enable must not import again');
   assert.equal(accountFor(root, '900000001').lists[0].items.length, 3);
 });
 

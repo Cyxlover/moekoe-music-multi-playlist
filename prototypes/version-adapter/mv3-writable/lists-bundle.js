@@ -168,21 +168,34 @@ function indexOfItem(items, item) {
 //   2. 启用时宿主未登录 —— 不导入也不建列表（列表功能不启用），等第一个账号登录时导入那个账号当时的宿主队列。
 // 无论哪种入口，`imported.done` 一旦写入就永久消耗：之后出现的任何新账号都只拿到 5 个空列表。
 // 因此导入的是「宿主当时的队列原样」，不等待、不延迟、不重试——宿主此刻有什么就导入什么。
+//
+// 容量：规格没有规定条数上限，`LIMITS.items` 是本实现自定的存储保护。它不能变成
+// 「队列大一点就整份存不下来」——那会让首次导入（用户没有做错任何事的那条路径）静默失败。
+// 所以这里按上限**截断**并回报 `truncated`，由 adapter 把「队列 N 首，已保留前 M 首」
+// 写成用户可见提示。宁可少存几首并说清楚，也不能返回成功却什么都没落地。
 function importQueue(root, accountId, entries) {
   assertAccountId(accountId);
-  if (root.imported.done) return { imported: false, count: 0 };
+  if (root.imported.done) return { imported: false, count: 0, truncated: 0, hint: null };
   const account = accountFor(root, accountId);
   const seen = new Set();
   const items = [];
+  let total = 0;
   for (const raw of entries) {
     const item = entryShape(raw);
-    if (item && !seen.has(identify(item))) { seen.add(identify(item)); items.push(item); }
+    if (!item) continue;
+    const key = identify(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    total += 1;
+    if (items.length < LIMITS.items) items.push(item);
   }
+  const truncated = total - items.length;
   account.lists[0].items = items;
   account.current = 0;
   account.browsing = 0;
   root.imported = { done: true, accountId };
-  return { imported: true, count: items.length };
+  const hint = truncated > 0 ? `宿主队列 ${total} 首，已保留前 ${items.length} 首` : null;
+  return { imported: true, count: items.length, truncated, hint };
 }
 
 // 队列整体替换（规格 7 的「原生播放全部更新当前列表」）：宿主把整份队列换掉时，由用户挑一个列表
@@ -1151,8 +1164,11 @@ function createLists({ capability, worker }) {
       // 保存失败必须显式显示，不能只留在控制台里（规格 16）。
       save: status.ok ? null : status.error,
       pending: status.pending,
-      // 第一次在已登录状态启用时导入了几首、跳过几首，面板据此给出一次性说明。
-      imported: ready.firstImport ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped } : null,
+      // 第一次在已登录状态启用时导入了几首、跳过几首、因容量上限截掉几首，
+      // 面板据此给出一次性说明（截断必须说出来，不能悄悄少存）。
+      imported: ready.firstImport
+        ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped, truncated: ready.firstImport.truncated ?? 0, hint: ready.firstImport.hint ?? null }
+        : null,
       playing: snapshot ? snapshot.playing === true : null,
       currentSong: snapshot && snapshot.current ? snapshot.current : null,
       // 待用户决定的整体替换：面板据此决定要不要弹选取器。只描述事实与当时的租约，

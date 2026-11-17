@@ -174,8 +174,11 @@ export function createLists({ capability, worker }) {
       // 保存失败必须显式显示，不能只留在控制台里（规格 16）。
       save: status.ok ? null : status.error,
       pending: status.pending,
-      // 第一次在已登录状态启用时导入了几首、跳过几首，面板据此给出一次性说明。
-      imported: ready.firstImport ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped } : null,
+      // 第一次在已登录状态启用时导入了几首、跳过几首、因容量上限截掉几首，
+      // 面板据此给出一次性说明（截断必须说出来，不能悄悄少存）。
+      imported: ready.firstImport
+        ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped, truncated: ready.firstImport.truncated ?? 0, hint: ready.firstImport.hint ?? null }
+        : null,
       playing: snapshot ? snapshot.playing === true : null,
       currentSong: snapshot && snapshot.current ? snapshot.current : null,
       // 待用户决定的整体替换：面板据此决定要不要弹选取器。只描述事实与当时的租约，

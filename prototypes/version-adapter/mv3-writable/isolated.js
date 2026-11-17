@@ -376,7 +376,10 @@
       : view.save ? '保存失败：' + view.save
         : adoptProblem ? adoptProblem
           : adoptNotice ? adoptNotice
-            : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
+            : view.imported
+              // 截断必须说出来（#40）：只报「导入了几首」而不提「少了多少首」，
+              // 用户会以为整份队列都进来了。
+              ? (view.imported.hint || '已把当前队列导入列表 1：' + view.imported.count + ' 首')
               : '';
     // #31（7u）：这里原来每画一次列表就调一次 ui.prewarm()，后台把整份列表的封面补齐。
     // 真机实测打开一个 491 首的列表会连发约 49 次 /privilege/lite、持续约 53 秒；
