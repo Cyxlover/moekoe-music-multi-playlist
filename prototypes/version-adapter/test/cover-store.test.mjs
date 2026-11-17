@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  COVER_HASH_LIMIT, COVER_LIMIT, COVER_TTL, COVER_URL_LIMIT, COVERS_KEY,
+  COVER_HASH_LIMIT, COVER_LIMIT, COVER_NAME_LIMIT, COVER_TTL, COVER_URL_LIMIT, COVERS_KEY,
   coverAnswer, coverLookup, coverPath, coverShape, coverStore, parseCovers, pruneCovers
 } from '../cover-store.mjs';
 import { LIMITS } from '../list-store.mjs';
@@ -27,11 +27,12 @@ test('the covers key is its own key and the hash bound mirrors the list model', 
   // 这里的 128 是 list-store 的 LIMITS.hash 的镜像（MAIN 里拿不到 list-store），
   // 所以用一条断言把它钉住：两处一旦分叉，测试直接红，而不是等到真实 hash 被拒。
   assert.equal(COVER_HASH_LIMIT, LIMITS.hash);
+  assert.equal(COVER_NAME_LIMIT, LIMITS.name);
   assert.ok(COVER_LIMIT > 0 && Number.isInteger(COVER_LIMIT));
   assert.ok(COVER_TTL.hit > COVER_TTL.miss, '正缓存该比负缓存活得久');
 });
 
-test('a cache entry is exactly url plus at, and url may be null', () => {
+test('a cache entry is exactly url plus at, plus an optional singer', () => {
   assert.deepEqual(coverShape(cover(url('A'), NOW)), cover(url('A'), NOW));
   // null 是负缓存：确认查过这首歌、确实没有封面。
   assert.deepEqual(coverShape(cover(null, NOW)), cover(null, NOW));
@@ -49,6 +50,14 @@ test('a cache entry is exactly url plus at, and url may be null', () => {
   assert.equal(coverShape({ ...cover(null, NOW), extra: 1 }), null);
   assert.equal(coverShape(null), null);
   assert.equal(coverShape([]), null);
+  // 歌手名可选：/privilege/lite 的 singername 比条目里的 author 更规范，顺手存下备用。
+  // 形状仍然只有两种：{at,url} 与 {at,singer,url}；歌手名本身必须是非空短字符串。
+  assert.deepEqual(coverShape({ url: url('A'), at: NOW, singer: '刘嘉亮' }), { url: url('A'), at: NOW, singer: '刘嘉亮' });
+  assert.deepEqual(coverShape({ url: null, at: NOW, singer: '刘嘉亮' }), { url: null, at: NOW, singer: '刘嘉亮' });
+  assert.deepEqual(coverShape({ url: url('A'), at: NOW, singer: '  刘嘉亮  ' }).singer, '刘嘉亮');
+  for (const singer of ['', '   ', 7, null, 'x'.repeat(COVER_NAME_LIMIT + 1), ['刘嘉亮']]) {
+    assert.equal(coverShape({ url: url('A'), at: NOW, singer }), null, JSON.stringify(singer));
+  }
 });
 
 test('unreadable cache data is reported, not patched', () => {
@@ -65,20 +74,22 @@ test('unreadable cache data is reported, not patched', () => {
 
 test('a positive entry lives 30 days and a negative one 7', () => {
   const hit = { A: cover(url('A'), NOW) };
-  assert.deepEqual(coverLookup(hit, 'A', NOW), { hit: true, url: url('A') });
-  assert.deepEqual(coverLookup(hit, 'A', NOW + 30 * DAY - 1), { hit: true, url: url('A') });
+  assert.deepEqual(coverLookup(hit, 'A', NOW), { hit: true, url: url('A'), singer: null });
+  assert.deepEqual(coverLookup(hit, 'A', NOW + 30 * DAY - 1), { hit: true, url: url('A'), singer: null });
   // 恰好到期就算过期：边界只留一种解释。
   assert.deepEqual(coverLookup(hit, 'A', NOW + 30 * DAY), { hit: false });
   assert.deepEqual(coverLookup(hit, 'A', NOW + 31 * DAY), { hit: false });
   const miss = { A: cover(null, NOW) };
-  assert.deepEqual(coverLookup(miss, 'A', NOW), { hit: true, url: null });
-  assert.deepEqual(coverLookup(miss, 'A', NOW + 7 * DAY - 1), { hit: true, url: null });
+  assert.deepEqual(coverLookup(miss, 'A', NOW), { hit: true, url: null, singer: null });
+  assert.deepEqual(coverLookup(miss, 'A', NOW + 7 * DAY - 1), { hit: true, url: null, singer: null });
   assert.deepEqual(coverLookup(miss, 'A', NOW + 7 * DAY), { hit: false });
   // 没这条 hash 就是未命中，和「命中但没封面」必须能区分。
   assert.deepEqual(coverLookup(hit, 'B', NOW), { hit: false });
   assert.deepEqual(coverLookup({}, 'A', NOW), { hit: false });
   // 时钟回拨（at 在未来）按未过期处理：宁可少发一次请求，也不要因为系统时间抖一下就全量重取。
-  assert.deepEqual(coverLookup({ A: cover(url('A'), NOW + DAY) }, 'A', NOW), { hit: true, url: url('A') });
+  assert.deepEqual(coverLookup({ A: cover(url('A'), NOW + DAY) }, 'A', NOW), { hit: true, url: url('A'), singer: null });
+  // 存了歌手就一起取出来，面板补歌手不必再查一次。
+  assert.deepEqual(coverLookup({ A: { url: url('A'), at: NOW, singer: '刘嘉亮' } }, 'A', NOW), { hit: true, url: url('A'), singer: '刘嘉亮' });
 });
 
 test('writing an entry prunes what expired and keeps the newest when full', () => {
@@ -109,6 +120,12 @@ test('writing an entry prunes what expired and keeps the newest when full', () =
   assert.equal(coverStore({}, 'A', 'x'.repeat(COVER_URL_LIMIT + 1), NOW), null);
   assert.equal(coverStore({}, '', url('A'), NOW), null);
   assert.equal(coverStore({}, 'x'.repeat(COVER_HASH_LIMIT + 1), url('A'), NOW), null);
+  // 带歌手写入：形状合法就存下来，歌手名非法则整条不写。
+  assert.deepEqual(coverStore({}, 'A', url('A'), NOW, '刘嘉亮').covers, { A: { url: url('A'), at: NOW, singer: '刘嘉亮' } });
+  assert.deepEqual(coverStore({}, 'A', null, NOW, '刘嘉亮').covers, { A: { url: null, at: NOW, singer: '刘嘉亮' } });
+  assert.equal(coverStore({}, 'A', url('A'), NOW, '   '), null);
+  // singer 传 null 等于不存歌手（宿主没给 singername 时的正常路径）。
+  assert.deepEqual(coverStore({}, 'A', url('A'), NOW, null).covers, { A: cover(url('A'), NOW) });
 });
 
 test('prune drops expired entries without touching the rest', () => {

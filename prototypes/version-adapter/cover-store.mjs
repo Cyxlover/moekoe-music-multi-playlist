@@ -25,19 +25,34 @@ export const COVER_URL_LIMIT = 512;
 // 镜像 list-store.mjs 的 LIMITS.hash（MAIN 世界拿不到 list-store，桥又是经典脚本）。
 // 两处一旦分叉，test/cover-store.test.mjs 会直接红。
 export const COVER_HASH_LIMIT = 128;
+// 同理镜像 LIMITS.name：缓存里存的歌手名来自宿主，长度边界要和列表条目一致。
+export const COVER_NAME_LIMIT = 200;
 
 const coverPlain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const coverHashOk = value => typeof value === 'string' && value.trim().length > 0 && value.length <= COVER_HASH_LIMIT;
 const coverName = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit ? value.trim() : null;
 
-// 一条缓存只留两样东西：封面地址（null = 明确没有）和写入时刻。
+// 一条缓存留封面地址（null = 明确没有）、写入时刻，以及可选的歌手名。
 // 「有值却读不懂」不能混成 null —— 那会把坏数据伪装成一次有效的负缓存。
+//
+// 歌手名是顺手存的：/privilege/lite 回的 singername 比条目里的 author 更规范
+// （实测有的条目 author 缺失或带噪声），面板要用同一份数据补歌手，就不必再取一次。
+// 字段集合只有两种合法形状：{at,url} 或 {at,singer,url}；多一个字段整条不认，
+// 与列表条目的「精确字段集合」同一套规矩。
 export function coverShape(value) {
-  if (!coverPlain(value) || Object.keys(value).sort().join(',') !== 'at,url') return null;
+  if (!coverPlain(value)) return null;
+  const keys = Object.keys(value).sort().join(',');
+  if (keys !== 'at,url' && keys !== 'at,singer,url') return null;
   if (!Number.isInteger(value.at) || value.at < 0) return null;
-  if (value.url === null) return { url: null, at: value.at };
+  let singer;
+  if (keys === 'at,singer,url') {
+    singer = coverName(value.singer, COVER_NAME_LIMIT);
+    if (!singer) return null;
+  }
+  const head = singer === undefined ? { at: value.at } : { at: value.at, singer };
+  if (value.url === null) return { url: null, ...head };
   if (typeof value.url !== 'string' || value.url.length === 0 || value.url.length > COVER_URL_LIMIT) return null;
-  return { url: value.url, at: value.at };
+  return { url: value.url, ...head };
 }
 
 // 读不懂的缓存整体作废（status: 'corrupt'）：缓存是纯派生数据，丢了只多一次网络请求，
@@ -62,11 +77,12 @@ const coverAlive = (entry, now) => {
 };
 
 // 未命中和「命中但没有封面」必须能区分：前者要发请求，后者不能发。
+// singer 一律给出（没有就是 null），这样调用方不用区分「字段缺失」和「没有歌手」。
 export function coverLookup(covers, hash, now) {
   if (!coverPlain(covers) || !coverHashOk(hash)) return { hit: false };
   const entry = coverShape(covers[hash]);
   if (!entry || !coverAlive(entry, now)) return { hit: false };
-  return { hit: true, url: entry.url };
+  return { hit: true, url: entry.url, singer: entry.singer ?? null };
 }
 
 export function pruneCovers(covers, now) {
@@ -80,10 +96,10 @@ export function pruneCovers(covers, now) {
 
 // 写入一条缓存：先清过期，再按上限淘汰最旧的。
 // 返回 null 表示这次写入不合法（调用方据此报错，不要把坏值写进存储）。
-export function coverStore(covers, hash, url, now) {
+export function coverStore(covers, hash, url, now, singer) {
   if (!coverHashOk(hash)) return null;
   if (!Number.isInteger(now) || now < 0) return null;
-  const entry = coverShape({ url, at: now });
+  const entry = coverShape(singer === undefined || singer === null ? { url, at: now } : { url, at: now, singer });
   if (!entry) return null;
   const next = pruneCovers(covers, now);
   next[hash] = entry;
