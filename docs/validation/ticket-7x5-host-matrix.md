@@ -115,3 +115,47 @@
 - 注入项的**结构**符合规格：`li[data-moekoe-online-menu]` 内含 `span`/文字 `添加到播放列表` + `ul.submenu`（默认 `display:none`，`mouseenter` 才 `block`），5 个子项 `li[data-moekoe-list]` 的 `index` 依次 0–4、文案与面板列表名一致；
 - 点击子项**确实写进插件列表**（虽然写的是错的那首，见 4.2），面板 `output` 无报错，宿主队列零写入；
 - 菜单消失后 `dataset.menu` 回到 `active:false`。
+
+## 5. E3 专辑详情页：右键 + 「播放」整体替换（缺陷 1 条，其余通过）
+
+**怎么触发**：搜索「周杰伦」→ 点 `.album-card`「魔杰座 周杰伦 2008-10-15 11首」→ 专辑详情 `#/PlaylistDetail?albumid=960399`（页面「11 首」，虚拟滚动只渲染 8 行 `div.li`）→ 在行上右键、再点头部「播放」。
+
+**右键**：右键第 1 行 `龙战骑士` → 宿主菜单 4 项 + 插件项都在，`dataset.menu.context` 却是 **`张信哲 - 别怕我伤心`（hash `5D7FA37085E5F600FB8E6FAE64502831`）**——与 E1 的 D3 同一缺陷，在专辑页同样出现（右键的是 `龙战骑士`，菜单要加的却是另一首）。截图 `e3-album-detail.png`（219435 B `65BF18A7…`）、`e3-album-menu.png`。
+
+**「播放」整体替换**（1 个采样器 100 ms 一拍，共 102 拍）：
+
+| 时刻 | `localStorage['MusicQueue'].queue.length` | 首条 | 末条 | 面板 adopt |
+| --- | --- | --- | --- | --- |
+| t=108（点前） | 94 | — | — | 无（`active:false`） |
+| **t=405** | **11** | — | — | 尚未出现 |
+| **t=513** | 11 | — | — | **`{active:true, count:11}`** |
+
+- 面板浮层文案（原始）：`宿主队列已整体替换` / `选一个列表，用这 11 首整份覆盖它；其余列表不会变` / `老歌 (409) 列表 2 (30) 列表 3 (16) 列表 4 (1) 列表 5 (0)` / `同步到这个列表` `取消`。**这一格的 adopt 数字（11）与真实队列（11）一致**，符合「宿主整体替换 → 提示条数 = 队列条数」。
+- 队列指纹：`5C23DDBF…` 前为 94 行 / `41090ED8…`；点后 **11 行 / 657 B / `5C23DDBF207CD18AA0EE8A47BC502BE5FF894068FB0AF0C09FE9EBEBFA365F5BA4`**，`img` 三态 11 / 0 / 0（每条都有 480 封面）。
+- 插件存储 `lists` 未变（`08A77BBF…`，`[409, 30, 16, 1, 0]`）——**宿主换队列不会触发面板写列表**。
+- 观测限制：本格采样器写在页面里、只能读到 `localStorage['MusicQueue']` 镜像，读不到 `MusicQueue` store 本体（`window.PlayerControl` 在该页不可达，`hostLen` 恒 null）；队列长度用点前/点后 `queueFingerprint` 快照补齐（94 → 11）。
+- 截图：`e3-after-playall-1s.png` 308695 B `C8BC417B…`、`e3-after-playall-9s.png` 308988 B `CE18E5D8…`。
+- **判定：通过**（识别数量正确）；右键那条记入缺陷 D3。
+
+## 6. E2 排行榜：右键（宿主没有入口）+ 榜单「播放」（通过）
+
+**怎么触发**：`#/discover` → 点「音乐榜单」→ `#/discover?view=ranking`。页面结构：55 个 `.rank-chip`（TOP500/内地榜/飙升榜…）+ 4 张 `.ranking-item` 榜单卡，每卡 30 首 `.song-info` 行，卡头有 `.rank-play-btn`（`i.fas.fa-play`）。
+
+**右键**：在「80后热歌榜」第 2 首 `她 / 刘宇宁`（点 (1081,456)，`elementFromPoint` 命中 `DIV.song-author`）上右键：
+
+- **宿主没有弹出任何右键菜单**（`document.querySelector('.context-menu')` 为 null，`menuProbe.items` 为空数组），因此插件项无从出现；
+- 面板 `dataset.menu` 仍是**上一页留下的旧状态**（`active:true`、`context` 为 `张信哲 - 别怕我伤心`），没有随「没有菜单」复位。
+- 判定：**不适用（宿主未提供右键入口）** —— 排行榜歌曲行没有宿主菜单，本格的右键子项无法观测；面板状态残留记入缺陷 D5（菜单未开时 `dataset.menu` 仍报 `active:true`，属状态陈旧，不影响列表数据，但会误导脚本与后续自动化）。
+- 截图 `e2-chart-menu-row.png` 463937 B `81C2CB0F…`（可见：右键后没有任何菜单，右侧面板挂着 11 首的 adopt 浮层）。
+
+**榜单「播放」**：点「80后热歌榜」卡头的 ▶（点 (1308,398)，命中 `I.fas.fa-play`）：
+
+| 时刻 | 队列长度 | 首条 | 末条 | 面板 adopt |
+| --- | --- | --- | --- | --- |
+| t=102 | 11 | 龙战骑士 | 稻香 | `active:false` |
+| **t=402** | **30** | 归期雨抄 (Live) | 你走 | **`{active:true, count:30}`** |
+
+- 队列指纹：11 行 / `5C23DDBF…` → **30 行 / 1971 B / `D8C3B56F10C2753ACC87BCDAFB18CED75E71443DD883F10A230A05D122A15B2F`**，`img` 三态 30 / 0 / 0。
+- 插件 `lists` 未变（`[409, 30, 16, 1, 0]`）。
+- 判定：**通过**（榜单播放入口会整体替换队列，面板识别 30 首与真实队列一致）。
+- 截图 `e2-chart-play-1s.png` 439413 B `3C1AC52D…`、`e2-chart-play-8s.png` 439812 B `4F0B32C4…`；dump `e2-chart-play.json`。
