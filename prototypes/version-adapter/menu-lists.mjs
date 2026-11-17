@@ -93,14 +93,70 @@ function fitInViewport(submenu, view) {
   if (rect.bottom + shift > floor) submenu.style.maxHeight = Math.max(0, floor - top) + 'px';
 }
 
+// ---- 宿主菜单本体的纵向落点（票 #44）----
+// 上面那段只管我们自己的子菜单。可宿主菜单本体（.context-menu）也有同一个洞：宿主的 ContextMenu.p()
+// 只夹它**创建时**的尺寸，我们这一项是之后 append 进 ul 的，宿主不会再夹一次。于是菜单自己整块
+// 漏到视口底边外，插件项连 hover 都收不到（真机现场：菜单 [746,943]、插件项 [903,942]、innerHeight 912，
+// 插件项中心 922 在视口外 → 没有 mouseenter → 子菜单永远不展开）。
+// 这里在追加之后量一次，超出就把菜单整体上移，顶到上沿就改收 max-height；横向一律不碰。
+function fitMenu(root, view) {
+  const fit = { savedTop: root.style.top, savedMaxHeight: root.style.maxHeight, top: null, maxHeight: null };
+  const innerHeight = Number(view?.innerHeight);
+  if (!Number.isFinite(innerHeight) || innerHeight <= 0) return fit;
+  const rect = root.getBoundingClientRect?.();
+  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) return fit;
+
+  const floor = innerHeight - EDGE;
+  let shift = 0;
+  if (rect.bottom > floor) shift = Math.floor(floor - rect.bottom); // 负数：整体上移超出的那部分
+  if (shift === 0) return fit; // 装得下：一条内联样式都不写
+
+  // 宿主的 .context-menu 是定位元素，内联 top 是它自己的坐标系里的值。我们只该改「位移」，
+  // 不该替宿主决定基准：所以先按客户区坐标算出目标顶边，再把这个差值加回宿主原本的内联值。
+  // 宿主没写过内联 top 时，退回用当前 rect.top 当基准（两者在真机里本来就相等）。
+  const base = Number.parseFloat(root.style.top);
+  const origin = Number.isFinite(base) ? base : rect.top;
+  // 上移之后顶边会出界，就只能夹回上沿，剩下的高度交给 max-height（滚动仍由宿主自己的 overflow 负责）。
+  const lifted = rect.top + shift < EDGE;
+  const desired = lifted ? EDGE : rect.top + shift;
+  fit.top = origin + (desired - rect.top) + 'px';
+  root.style.top = fit.top;
+  if (lifted) {
+    fit.maxHeight = Math.max(0, floor - EDGE) + 'px';
+    root.style.maxHeight = fit.maxHeight;
+  }
+  return fit;
+}
+
+// 收过高度 / 顶到上沿之后，插件项可能还落在可见区外（它在最后一项，正好是最靠下的那块）。
+// 滚到可见用浏览器自己的 scrollIntoView，它会滚最近的可滚动祖先 —— 我们不自己算滚动。
+function revealItem(item, view) {
+  const innerHeight = Number(view?.innerHeight);
+  if (!Number.isFinite(innerHeight) || innerHeight <= 0) return;
+  const rect = item.getBoundingClientRect?.();
+  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) return;
+  if (rect.top >= EDGE && rect.bottom <= innerHeight - EDGE) return; // 本来就看得见
+  item.scrollIntoView?.({ block: 'nearest' });
+}
+
+// 只还原「当前内联值仍是我们写的那一份」的声明：宿主若在两次打开之间自己重新定位过，
+// 让路，不许把宿主的新值抹掉（宁可留着我们的旧值也别破坏宿主状态）。
+function restoreMenu(root, fit) {
+  if (!fit) return;
+  if (fit.top != null && root.style.top === fit.top) root.style.top = fit.savedTop;
+  if (fit.maxHeight != null && root.style.maxHeight === fit.maxHeight) root.style.maxHeight = fit.savedMaxHeight;
+}
+
 export function createOnlineMenu({ document, onPick, onDecide }) {
-  let current = null; // { root, item, submenu, hint, lists, context }
+  let current = null; // { root, item, submenu, hint, lists, context, menuFit }
   // 「这一次注入是给哪首歌的」只认注入时绑在 current 上的那份上下文，不再经调用方的闭包传
   // （#41 的真机现场：右键 A 却加进了上一次右键的 B）。注入按序号排队，晚到的旧应答一律作废。
   let ticket = 0;
 
   function removeNodes() {
     if (!current) return;
+    // 先还宿主的定位，再摘节点：内联样式留在宿主菜单上会跟着它去下一次弹出。
+    restoreMenu(current.root, current.menuFit);
     current.item.remove();
     current.hint?.remove();
     current = null;
@@ -244,7 +300,11 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
       bound.hash = bound.hash ?? '';
       const { item, submenu, entries } = build(root, lists, bound, ticket);
       ul.append(item);
-      current = { root, item, submenu, entries, hint: null, context: bound, lists };
+      // 追加之后立刻夹：宿主 p() 早跑完了，只有这个时刻能补上。夹完再确认插件项自己看得见。
+      const view = document?.defaultView ?? globalThis;
+      const menuFit = fitMenu(root, view);
+      revealItem(item, view);
+      current = { root, item, submenu, entries, hint: null, context: bound, lists, menuFit };
       return true;
     },
     hide() { removeNodes(); },
