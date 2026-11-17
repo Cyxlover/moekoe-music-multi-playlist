@@ -25,6 +25,28 @@ function bytes(url) {
   });
 }
 
+// 票 #32（7v）用户决定：整包指纹**每个 document 只验一次**（不是按时间节流）。
+// 原先每个动作都重下一次 dist 脚本、重算一次 SHA-256；真机上一条面板命令就要付一次
+// ~830 KB 的重新读取（审计表第 7 行）。一个 document 里的脚本引用不会变，验一次就够。
+// 只在**成功之后**记住：失败不缓存，下一次动作会重新验，构建被换掉时仍然当场拒绝。
+// 并发的两个动作共用同一次在飞的校验，不各下一遍。页面重载 = 新的 document = 新的闭包，
+// 这条缓存随文档一起消失，不需要任何失效逻辑。
+let buildProof = null;
+let buildProofPending = null;
+function verifiedBuild() {
+  if (buildProof) return Promise.resolve(buildProof);
+  if (buildProofPending) return buildProofPending;
+  buildProofPending = verifyBuild(document, bytes).then(proof => {
+    buildProof = proof;
+    buildProofPending = null;
+    return proof;
+  }, error => {
+    buildProofPending = null;
+    throw error;
+  });
+  return buildProofPending;
+}
+
 const text = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
 // 拒绝时把实际上限写进文本：面板会把失败原因原样显示给用户（规格 18），只说
 // "unsupported payload" 用户没法知道是哪个字段太长、长多少。形状不符（字段多了/少了）
@@ -147,7 +169,7 @@ async function coverFor(payload) {
 
 async function perform(action, payload) {
   let proof;
-  try { proof = await verifyBuild(document, bytes); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
+  try { proof = await verifiedBuild(); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
   if (action === 'cover') return coverFor(payload);
   const host = connectHost(document, proof);
   try {
@@ -256,17 +278,18 @@ function installMenuCapture(host) {
   return true;
 }
 
-// 组件是异步挂载的，安装要重试：构建指纹只验一次，之后每次只做 vnode 遍历（廉价），装上就停表。
+// 组件是异步挂载的，安装要重试：构建指纹只验一次（verifiedBuild 的文档级缓存，与 perform 共用），
+// 之后每次只做 vnode 遍历（廉价），装上就停表。
 // 页面重建后再挂载的情况由 context 动作按需补装。
 let menuTimer = null;
-let menuProof = null;
 let menuAttempts = 0;
 async function menuTick() {
   menuAttempts += 1;
   if (menuHost && installMenuCapture(menuHost)) { if (menuTimer) { clearInterval(menuTimer); menuTimer = null; } return; }
   if (menuHost) return;
-  try { menuProof = menuProof || await verifyBuild(document, bytes); } catch { return; }
-  try { menuHost = connectHost(document, menuProof); } catch { menuHost = null; return; }
+  let proof;
+  try { proof = await verifiedBuild(); } catch { return; }
+  try { menuHost = connectHost(document, proof); } catch { menuHost = null; return; }
   if (installMenuCapture(menuHost) && menuTimer) { clearInterval(menuTimer); menuTimer = null; }
 }
 menuTimer = setInterval(() => { if (menuAttempts > 240) { clearInterval(menuTimer); menuTimer = null; return; } void menuTick(); }, 500);
