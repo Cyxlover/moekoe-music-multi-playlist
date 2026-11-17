@@ -357,7 +357,9 @@
   // #17：拒绝也要说人话。会话层给的 reason 本来就是中文短句，这里只做兜底与归类，
   // 免得把整个结果对象当成用户文案（#16 现场：output 里糊着一段 JSON，hint 一个字都没有）。
   const STALE_ADOPT = '宿主队列已变化，已取消本次同步；请重新选择列表';
-  const readable = result => (result && result.kind === 'stale' ? STALE_ADOPT : String(result?.error ?? '未知原因'));
+  // 列表层会把异常 catch 成 {ok:false, error}（error 是字符串，不是 Error），
+  // 所以这里也必须走 reasonOf：否则 'bridge timeout' 这种内部英文会原样贴到面板上。
+  const readable = result => (result && result.kind === 'stale' ? STALE_ADOPT : reasonOf(result?.error));
   // #25（7q）补：抛异常这条路径也得说人话。桥 5 秒不应答（页面正忙、MAIN 桥丢了、扩展刚重载
   // 还没刷页面）抛的是 `bridge timeout` —— 这六个英文单词对用户毫无意义，要换成能照做的句子。
   // 其余异常只取 message：绝不把对象 stringify 出来（#16 现场：结果行糊着一段 JSON）。
