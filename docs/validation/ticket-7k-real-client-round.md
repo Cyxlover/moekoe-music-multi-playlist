@@ -838,6 +838,8 @@ _(e?.HQFileHash || e?.SQFileHash || e?.FileHash,
 | 是否有可读的「带封面的宿主缓存」 | **没有【真】** | I.3：`$pinia._s` 只有 3 个 store，无歌单/歌曲详情/搜索缓存 |
 | 封面修复本身 | **未验证（数据限制）** | 本机 491 条队列 `img`/`cover` 全空，无论如何点播都取不到封面；只能证实「宿主自己有封面、插件取不到」这一事实，不能验证「插件有封面数据时会正确传」 |
 
+> **M.2 更正（后补，优先于上表最后一行）**：上表「491 条队列 `img`/`cover` 全空」这一前提**不成立** —— 那批空串是我们自己在前几轮用 `MusicQueue.setQueue` 还原队列时写进去的，不是宿主自然状态。M.2 在真机（未做过 `setQueue` 的会话）上重新取证：插件点播后 `current_song` **根本没有 `img` 键**（值 `undefined`，不是空串），播放条仍是占位图。因此「封面修复本身」的判定改为「**本版包实测仍为占位图；数据侧原因待 #27 验证**」，I.7 第 3 条「宿主队列整份为空」一句同样作废，其余 I 节事实（宿主自己播有封面、`$pinia._s` 无缓存、`coverOf` 传参位置正确）不受影响。
+
 ## J. `/images` 通道实测（只读网络请求）
 
 I 节确认了「宿主队列条目没有封面数据」这一事实，本节回答下一个问题：**能不能从宿主的图片接口直接把封面查出来**，从而绕开队列数据的空白。
@@ -1099,6 +1101,43 @@ A–L 各节的结论都是在**旧包（7p 版）**上测的；M 节三条全�
 - `hint` 只在**成功播放**之后才变化（T3 变空）；
 - 失败命令只改 `output`、不动 `hint`（T1）；
 - 两行从未显示同一句话（失败侧前缀分别是「操作失败：/列表名称无效：」与「播放失败：」），符合 #25 的行职责划分。
+
+### M.2 ② #22 封面现状（只取证，不修）【真】
+
+入口：面板「老歌」点「大城小爱」（队列内 hash `774694637E522A7608DC8211A8332B7E`，作者 `王力宏`），真开播（`player_progress` 0 → 0.751789 → 1.275302 → 收尾 136.846138）。脚本 `m1d-lifecycle.mjs` 的点播步 + `m-final-cover.mjs`，原始输出 `m-final-cover.json`。
+
+| 观测点 | 实测值 |
+| --- | --- |
+| `localStorage['current_song']` 键集合（12 个） | `id, hash, playHash, resolvedQuality, qualityLabel, qualityOptions, mixsongid, name, author, timeLength, url, loudnessNormalization` |
+| 其中有没有 `img` 键 | **没有**（`'img' in o === false`，读出来是 `undefined`，**不是空串**） |
+| `.player-bar .album-art` 内 `<img>` 数量 | **0**（`artImgs: []`） |
+| `.album-art` innerHTML | 只有 `<i class="fas fa-music"></i>` + `<span class="album-art-hover-indicator">` → **音符占位** |
+| 其余元数据 | `document.title = 大城小爱 - 王力宏`、`.song-title = 大城小爱`、`.artist = 王力宏`、`timeLength = 224`、`playHash = 1C826AC2E3E9B35AD87B5AEE99BC06B6` |
+| 同 hash 的队列条目 | `{hash, name: 大城小爱, author: 王力宏, img: "", timeLength: 0}` |
+
+队列条目里 `img` 是空串、`current_song` 里**连键都没有**：说明新包 `metadata()` 在没有封面时传的是 `undefined`（旧版传 `''`），宿主 `addSongToQueue(hash, name, img, author)` 把它原样写进 `current_song`，`JSON.stringify` 时整个键消失。
+
+**撤回 I 节的「数据限制」结论**：I 节写的「491 条队列 `img` 全空 → 插件取不到封面 → 属数据限制」，其前提（491 条全空）是我们自己用 `MusicQueue.setQueue` 还原队列时写进去的空串造成的，不是宿主自然状态。因此：
+
+- I.7 第 3 条「宿主队列整份为空」作废；
+- I.10 最后一行与汇总表 I 行改为「**本版包实测仍为占位图；数据侧原因待 #27 验证**」；
+- I 节其余事实保留：宿主**自己**从搜索结果页点播同一首时会新建一条带 `img` 的队列条目并真渲染 480×480 封面（I.2/I.4、截图 `i-host-player-bar.png`），`$pinia._s` 只有 3 个 store、无封面缓存（I.3），`capability-main.js:254-275` 的 `coverOf`/`metadata` 与 `:319` 的传参位置都正确（I.6）。
+
+本节的用途：这就是 #27（在 `metadata()` 里补 `/privilege/lite` 的 `info.image`）修完之后的**对照基线** —— 修好后同一首歌的 `.album-art` 应出现 `<img>`、`current_song` 应出现 `img` 键。
+
+### M.3 ③ `/privilege/lite` 的 `singername` 与 `current_song.author` 是否一致【真】
+
+调用（页面 MAIN 世界 `window.kugouapi.request`，同一条 CDP 连接，114 ms）：
+
+```js
+await window.kugouapi.request('/privilege/lite?hash=774694637E522A7608DC8211A8332B7E', {})
+```
+
+返回：`status 200` / `body.status 1` / `error_code 0`；`data[0].hash` 原样回显请求值；`singername: "王力宏"`；`albumname: "盖世英雄 (日本版)"`；`album_audio_id: 27177956`；`info.image: "http://imge.kugou.com/stdmusic/{size}/20200620/20200620085235849588.jpg"`。
+
+同一时刻 `localStorage['current_song']`：`name: 大城小爱`、`author: 王力宏`。
+
+**一致**：`singername === current_song.author`（`"王力宏" === "王力宏"`）。I 节那首（`FC2FBAE20F74C10E3326E2F5DC823678` / 你到底爱谁）同样一致（`singername = 刘嘉亮 = current_song.author`）。也就是说，若 #27 据 `info.image` 补封面，歌手字段不会引入新的不一致 —— 它本来就已经是同一个值。
 
 ## 操作坑清单（下一轮真机复验请先读这一段）
 
