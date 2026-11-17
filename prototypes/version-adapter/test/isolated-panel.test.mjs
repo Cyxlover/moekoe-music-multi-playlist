@@ -35,7 +35,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
   const listeners = [];
@@ -49,6 +49,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 所以这两项必须可改；初始值仍然是参数，声明处与原来一样只读。
   let refuseSaveNow = refuseSave;
   let playFailure = failPlay;
+  // #25（7q）补：桥把这一条 play 请求整个吞掉（不应答、也不记进 plays）。
+  // 真机上的形状是 MAIN 桥不在、页面正忙、或者扩展刚重载而页面没刷新 —— 请求发出去就没了，
+  // 只能等 capability() 自己的 5s 超时把它 reject 掉。
+  let dropPlayNow = dropPlay;
   const songs = (host?.queue ?? []).map(song => ({ ...song }));
   let now = host?.current ? { ...host.current } : null;
   // 宿主报告的 playing 与播放位置（audio.currentTime，秒）。能力层只从宿主持久化的位置读这一处
@@ -164,6 +168,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const respond = item => send(item.message, build(item.message));
   const answer = () => {
     for (const item of requests.splice(0, requests.length)) {
+      // 桥丢了这一条：请求被吞掉，永远等不到应答，最终只由 capability() 的 5s 超时兜住。
+      if (dropPlayNow && item.message.action === 'play') continue;
       // 扣住的是**这一刻算出来的**应答：送达可以晚，内容不许跟着后来改的队列变。
       if (holdSnapshots && item.message.action === 'snapshot') { heldSnapshots.push({ message: item.message, result: build(item.message) }); continue; }
       respond(item);
@@ -185,6 +191,15 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // #25（7q）：同一场测试里先造失败、再造成功，才能证明「失败提示活过了成功命令」。
     setRefuseSave: on => { refuseSaveNow = on === true; },
     setFailPlay: error => { playFailure = error ?? null; },
+    // #25（7q）补：让桥从下一条 play 请求开始吞掉它，以及把已经排到 5s 的桥超时真的跑掉。
+    // runTimers() 故意跳过 ms >= 5000 的定时器（推进它等于伪造「桥没应答」），
+    // 所以只有造桥超时的用例显式走这一步 —— 配合 setDropPlay，请求确实一条都没回来。
+    setDropPlay: on => { dropPlayNow = on === true; },
+    runBridgeTimeouts: () => {
+      for (const [timerKey, item] of [...timers.entries()]) {
+        if (item.ms >= BRIDGE_TIMEOUT_MS) { timers.delete(timerKey); item.fn(); }
+      }
+    },
     // 假 document 的监听表与 activeElement：document 级键盘行为（#17）只在这里看得见。
     dom: document,
     // 宿主队列的真身：测试直接改它，就等于宿主原生「播放全部」把队列整份换掉。
@@ -1505,4 +1520,38 @@ test('the output row explains a refusal in readable Chinese', async () => {
   for (const bad of ['{', '}', '拒绝同步']) {
     assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
   }
+});
+
+// #25（7q）补：桥根本不应答时，失败必须看得见。
+// 此前 command() 的 catch 只写 box.dataset.view 就 return：不写结果行、不重画、也不更新
+// playProblem。于是用户点了歌，5 秒超时之后面板上**什么都没变** —— 结果行被成功路径清成空、
+// hint 停在上一条内容、高亮不动。这正好是本票要消灭的那类「失败了却什么都不说」。
+// 5s 的等待在夹具里由可推进的假时钟承担（runBridgeTimeouts），不真的 sleep 六秒。
+test('a bridge that never answers a play says so on both lines instead of going silent', async () => {
+  const seed = playFailureSeed();
+  const ui = await panel({
+    seed,
+    host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }], current: { hash: 'A', name: 'A' } }
+  });
+  ui.setDropPlay(true);
+  // 存档的「改前」快照：一次没送达的播放绝不许动它（规格 16/18）。
+  const before = structuredClone(ui.doc());
+  await named(songRows(ui.box)[1], '• B', 'button')[0].click(); await ui.flush();
+  // 桥还没超时：这一轮命令还在等，结果行不该先编出什么来。
+  assert.equal(outputOf(ui.box), '', '桥还没超时之前，结果行不该先写点什么');
+  ui.runBridgeTimeouts(); await ui.flush();
+  const text = outputOf(ui.box);
+  assert.equal(text.startsWith('操作失败：'), true, '桥不应答必须给用户一句话，而不是把结果行留成空');
+  assert.equal(text.includes('与页面通信超时'), true, '超时要说明是「与页面通信」超时，并给出下一步：' + JSON.stringify(text));
+  for (const bad of ['{', '}', '"']) {
+    assert.equal(text.includes(bad), false, '结果行不许出现 ' + bad + '：' + JSON.stringify(text));
+  }
+  assert.equal(hintOf(ui.box).includes('播放失败：'), true, '这是一次播放尝试，状态行也要说实话：' + JSON.stringify(hintOf(ui.box)));
+  const failed = view(ui.box);
+  assert.equal(failed.ok, false, 'dataset.view 的既有形状（{ok:false,error}）不许改');
+  assert.equal(typeof failed.error, 'string');
+  // 一次没送达的播放，绝不能改动存档、也不能动宿主队列（规格 16/18）。
+  assert.deepEqual(ui.doc(), before, '播放没有真的发生，存档一个字节都不许变');
+  assert.deepEqual(ui.songs.map(song => song.hash), ['A', 'B'], '宿主队列一个字节都不许动');
+  assert.deepEqual(ui.plays, [], '桥把请求吞了，宿主根本没收到这次播放');
 });
