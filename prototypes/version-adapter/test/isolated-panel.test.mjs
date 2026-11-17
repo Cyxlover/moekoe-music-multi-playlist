@@ -35,9 +35,12 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null } = {}) {
   const key = 'moekoe-multi-playlist:lists';
+  // 封面缓存是**独立**的存储键（票 #27）：它和列表文档互不覆盖，测试要能分别预置。
+  const coverKey = 'moekoe-multi-playlist:covers';
   const store = seed === undefined ? {} : { [key]: structuredClone(seed) };
+  if (covers !== null) store[coverKey] = structuredClone(covers);
   const listeners = [];
   const plays = [];
   const pauses = [];
@@ -99,9 +102,13 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const BRIDGE_TIMEOUT_MS = 5000;
   const runTimers = () => {
     const due = [...timers.entries()].filter(([, item]) => item.ms < BRIDGE_TIMEOUT_MS);
-    for (const [id, item] of due) { timers.delete(id); item.fn(); }
+    for (const [id, item] of due) { timers.delete(id); timerLog.push(item.ms); item.fn(); }
   };
+  // 排过哪些延时：#27 的预热间隔（350ms）只能靠这份流水证明它真的排过。
+  const timerLog = [];
+  const timerScheduled = [];
   const requests = [];
+  let coverPosted = 0;
   // 请求 id 必须唯一：夹具会用 holdSnapshots 把应答扣在手里，而「requests.length + 1」在扣住期间
   // 会被算成同一个数，两条在途请求就撞成一个 id —— 先到的那条再也等不到应答（测试自己挂死）。
   let idSeq = 0;
@@ -110,7 +117,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const window = {
     addEventListener: (name, fn) => { panelListeners[name] = fn; },
     removeEventListener: name => { delete panelListeners[name]; },
-    postMessage: (message, origin) => requests.push({ message, origin })
+    postMessage: (message, origin) => {
+      // 被桥吞掉的请求到不了 build()，要数「到底发出去几张」只能在这里记。
+      if (message.action === 'cover') coverPosted += 1;
+      requests.push({ message, origin });
+    }
   };
   // 真页面的 document 会派发 keydown（宿主 PlayerControl 就是在 document 上、冒泡阶段注册的），
   // 假 document 也必须有自己的监听表和 activeElement，否则「Esc 挂在 document 上」这条要么
@@ -136,7 +147,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     window, document, MutationObserver,
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
-    setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
+    // 排过的延时都要留痕：预算（600ms）与预热间隔（350ms）都是「排了多久」，
+    // 而不是「真的等到了」——应答一到就把定时器清掉，等到了反而看不见。
+    setTimeout: (fn, ms = 0) => { timerId += 1; timers.set(timerId, { fn, ms }); timerScheduled.push(ms); return timerId; },
     clearTimeout: id => { timers.delete(id); },
     __moekoeLists: {
       // breakLists：让列表模块自己抛，模拟 start() 整个 reject（不是 open() 回 ok:false）。
@@ -159,6 +172,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 于是「在飞的观测应答」在「取消」之后才落地。扣住它才能确定性地造出这个先后，而不是靠真机碰运气。
   let holdSnapshots = false;
   const heldSnapshots = [];
+  // 取图（#27）：夹具默认**没有**封面可给，返回 missing；测试可以用 setCoverAnswer 指定某一首的答案。
+  // 每一次真的发到 MAIN 的取图请求都记下来：「命中缓存就不请求」这条只能靠它证明。
+  const coverCalls = [];
+  let coverAnswerNow = coverAnswer;
   // 应答的内容在**那一刻**就定下来（真机上 MAIN 收到请求就照当时的队列回答），
   // 之后只是送达时间被扣住。否则「扣住的旧应答」会读到测试后来改过的队列，竞态就假了。
   const build = message => message.action === 'snapshot'
@@ -178,7 +195,13 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
           : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
       : message.action === 'pause'
         ? (pauses.push(true), now = null, playingNow = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
-        : { ok: false, error: 'unsupported action' };
+        // 取图（#27）：真能力层的三态是 cover / missing / failed，缓存键用**请求**的 hash。
+        // 这里照抄那三种形状，默认回 missing（夹具没有封面可给）。
+        : message.action === 'cover'
+          ? (coverCalls.push({ ...message.payload }), typeof coverAnswerNow === 'function'
+            ? { ok: true, hash: message.payload?.hash, ...(coverAnswerNow(message.payload) ?? { kind: 'missing' }) }
+            : { ok: true, hash: message.payload?.hash, kind: 'missing' })
+          : { ok: false, error: 'unsupported action' };
   const send = (message, result) => panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
   const respond = item => send(item.message, build(item.message));
   const answer = () => {
@@ -195,6 +218,19 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 轮数要够走完一次完整的播放确认窗口（30 次快照），否则「确认成功」的用例会停在半路。
   const flush = async () => {
     for (let i = 0; i < 80; i += 1) {
+      // 应答 → 微任务 → **再应答一次** → 推进定时器。
+      // 第二次应答是 #27 加的：取图预算只有 600ms，而被测代码是在上一轮微任务里才发出请求的；
+      // 如果不先收走它就直接跑定时器，那条请求会在同一个循环里「先超时、后到达」——
+      // 测出来的就成了假超时，而不是真机上的「桥回得快」。
+      answer();
+      await new Promise(resolve => setImmediate(resolve));
+      answer();
+      await new Promise(resolve => setImmediate(resolve));
+      runTimers();
+    }
+    // 收尾：预热是「取一张 → 睡 350ms → 再取一张」，最后一轮定时器跑完后还会再发一条请求，
+    // 只补一次 answer() 收不干净它。多走几轮，请求才不会悬在测试断言之后。
+    for (let i = 0; i < 4; i += 1) {
       answer();
       await new Promise(resolve => setImmediate(resolve));
       runTimers();
@@ -204,6 +240,16 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   await flush();
   return {
     box, plays, pauses, flush, requests, messages, doc: () => store[key], refuseSave, host, held,
+    // #27：取图缓存要能被单独读出来（它是独立的存储键，不在列表文档里）。
+    covers: () => store[coverKey],
+    coverCalls,
+    // 面板一画列表就会预热，于是「点歌这一刻还要不要取图」这类断言必须先清零再观察；
+    // 而被丢掉的请求根本到不了 build()，要数「发出去几张」只能数在途请求那一侧。
+    clearCoverCalls: () => { coverCalls.length = 0; },
+    coverPosts: () => coverPosted,
+    timerLog,
+    timerScheduled,
+    setCoverAnswer: fn => { coverAnswerNow = fn ?? null; },
     // #25（7q）：同一场测试里先造失败、再造成功，才能证明「失败提示活过了成功命令」。
     setRefuseSave: on => { refuseSaveNow = on === true; },
     setFailPlay: error => { playFailure = error ?? null; },
@@ -228,6 +274,16 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 宿主重画自己的列表 → 页面上出现 DOM 变化 → 观察器回调。真页面由 MutationObserver 触发，
     // 这里由测试显式点一次，避免依赖 jsdom 之外的定时器。
     async tick() { if (observed) observed([]); await flush(); },
+    // #27：把 flush 拆成单步 —— 一步 = 应答在途请求 + 跑掉一格已经排队的短延时。
+    // 预热的「一次只取一张、取完隔 350ms 再取下一张」只有按单步观察才看得见：
+    // 一次 flush 会把整轮预热跑完，串行与并发在那里长得一模一样。
+    async step() {
+      answer();
+      await new Promise(resolve => setImmediate(resolve));
+      answer();
+      await new Promise(resolve => setImmediate(resolve));
+      runTimers();
+    },
     // 只让观察器叫一次，不等 flush：用来在「一次观测还在飞」的窗口里塞进第二次 DOM 变化。
     poke() { if (observed) observed([]); },
     // 结算最早一次被扣住的写入；返回它的消息，方便测试断言「扣住的是哪一次」。
@@ -1640,4 +1696,119 @@ test('a bridge that never answers the first read says so in Chinese, not "bridge
   assert.equal(text.includes('bridge timeout'), false, '内部英文短语不许漏到面板上：' + JSON.stringify(text));
   assert.equal(text.includes('与页面通信超时'), true, '超时要翻成中文并给出下一步：' + JSON.stringify(text));
   assert.equal(ui.appended.includes(ui.box), true, '面板必须挂出来');
+});
+
+// ---- 票 #27（7s）：播放条封面 ----
+// 宿主播放条只认 currentSong.img，而点歌走的是 addSongToQueue(hash, name, img, author)：
+// 不把封面交进去，用户看到的就是默认占位图。取图通道与判定规则的单测在
+// test/cover-store.test.mjs（规则层）与 test/cover-capability.test.mjs（MAIN 桥）里，
+// 这一组测的是隔离层：什么时候去取、取不到时播放还成不成、拿到之后交给宿主什么。
+const COVER_URL = 'http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg';
+
+// 已登录、已导入、列表 2 里有一首在线歌 Z 的最小存档。
+function coverSeed(name = 'Z') {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  account.lists[1].items.push(online(name));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  return root;
+}
+
+// 点开列表 2 再点那首歌：和用户的操作顺序一样，走的是面板上真实的点击。
+async function playSecondList(ui, name = 'Z') {
+  const [second] = named(ui.box, '列表 2');
+  await second.click(); await ui.flush();
+  const [song] = named(ui.box, name, 'button');
+  await song.click(); await ui.flush();
+}
+
+test('a cached cover reaches the host without another fetch', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: COVER_URL, at: Date.now() } },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.deepEqual(ui.coverCalls, [], '缓存命中就不许再发取图请求');
+  assert.deepEqual(ui.plays, [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', img: COVER_URL }], '封面要随播放交给宿主');
+  assert.equal(outputOf(ui.box), '', '取图是后台的事，不许写进结果行');
+});
+
+test('a fetched cover is stored in its own key and handed to the host', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    coverAnswer: () => ({ kind: 'cover', url: COVER_URL, author: '任贤齐' }),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.deepEqual(ui.coverCalls, [{ hash: 'Z', name: 'Z' }], '缓存里没有时才取图，载荷只有 hash 与歌名');
+  assert.equal(ui.plays[0].img, COVER_URL, '取到的封面要交给宿主播放条');
+  const stored = ui.covers();
+  assert.equal(typeof stored?.Z?.at, 'number', '缓存要记时间戳（TTL 与淘汰都靠它）');
+  assert.equal(stored.Z.url, COVER_URL);
+  assert.equal(stored.Z.singer, '任贤齐', '歌手名取自响应，缺失时不影响封面');
+  // 播放路径的预算必须是 600ms：真机实测慢的时候 3.2s，等不起；
+  // 常见响应 38–150ms，600ms 足够。这个数字不靠注释记，靠定时器日志钉住。
+  assert.equal(ui.timerScheduled.includes(600), true, '取图要给 600ms 预算');
+  // 列表条目一个字段都不许多：封面只进 covers 键（票面的「不做」清单）。
+  assert.deepEqual(Object.keys(ui.doc().accounts['900000001'].lists[1].items[0]).sort(), ['hash', 'id', 'name', 'source']);
+});
+
+test('a cover that never answers (over the 600ms budget) still plays, quietly', async () => {
+  // 真机实测：该接口慢的时候能到 3.2s，而播放路径只给 600ms。
+  // 超时是正常情况：播放照常、结果行干净、**不写负缓存**（超时不能证明「这首没有封面」）。
+  const ui = await panel({
+    seed: coverSeed(),
+    dropAction: 'cover',
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  const [second] = named(ui.box, '列表 2');
+  await second.click(); await ui.flush();
+  const [song] = named(ui.box, 'Z', 'button');
+  await song.click(); await ui.flush();
+  assert.equal(ui.coverPosts(), 2, '预热一次、点歌再要一次，两次都发出去了（都没回来）');
+  assert.deepEqual(ui.plays, [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z' }], '超时也要照常开播，只是没有封面');
+  assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'Z' });
+  assert.equal(outputOf(ui.box), '', '超时不许在结果行留话');
+  assert.equal(ui.covers(), undefined, '超时绝不写负缓存');
+});
+
+test('an answer with an empty image is remembered as "no cover" and not asked again', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    coverAnswer: () => ({ kind: 'missing' }),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.plays[0].img, undefined, '没有封面就不许编一个地址出来');
+  assert.equal(ui.covers()?.Z?.url, null, 'image 为空是唯一可信的「确实没有」，记成负缓存');
+  assert.equal(typeof ui.covers().Z.at, 'number');
+});
+
+test('a negative cache entry suppresses the fetch entirely', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: null, at: Date.now() } },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.deepEqual(ui.coverCalls, [], '负缓存命中就不许再问一次');
+  assert.equal(ui.plays[0].img, undefined);
+});
+test('browsing a list starts warming covers in the background, without a word in the result line', async () => {
+  const root = emptyRoot();
+  const account = accountFor(root, '900000001');
+  for (const hash of ['P1', 'P2', 'P3']) account.lists[1].items.push(online(hash));
+  root.imported = { done: true, accountId: '900000001' };
+  root.active = { accountId: '900000001', generation: 1 };
+  const ui = await panel({ seed: root, host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  const [second] = named(ui.box, '列表 2');
+  await second.click();
+  // 预热的速率/上限/切换即停是纯调度规则，用真夹具里的假时钟测不准（夹具的定时器一步到底），
+  // 那几条在 test/isolated-lists.test.mjs 里用可控时钟精确钉住；这里只证明「画列表就会开始预热」。
+  for (let i = 0; i < 6 && ui.coverCalls.length === 0; i += 1) await ui.step();
+  assert.equal(ui.coverCalls.length, 1, '浏览完就该开始预热第一张');
+  assert.equal(ui.coverCalls[0].hash, 'P1', '按列表顺序开始');
+  assert.equal(outputOf(ui.box), '', '预热是后台的事，不许写进结果行');
 });

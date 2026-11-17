@@ -18,12 +18,15 @@ export const bridgeTemplate = await fs.readFile(path.join(writable, 'capability-
 
 const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(byte, 16)));
 
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' } } = {}) {
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
   const outbox = [];
   const listeners = {};
+  // 封面取图（票 #27）走 kugouapi.request，不碰宿主对象，所以单独记一份请求流水：
+  // 既要断言「发了哪一个路由、第二个参数是 {}」，也要断言「这条路径一次宿主入口都没碰」。
+  const requests = [];
 
   const player = {
     currentSong: { ...currentSong },
@@ -66,6 +69,13 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     removeEventListener: () => {},
     postMessage: message => outbox.push(message)
   };
+  // 真机上 kugouapi 由 preload 暴露在页面主世界；夹具里只有需要它的测试才装，
+  // 并且把 (route, payload) 原样记下来——第二个参数必须是 {}，这点只能从调用侧钉住。
+  if (kugouapi) {
+    window.kugouapi = {
+      request: (route, payload) => { requests.push({ route, payload }); return kugouapi(route, payload); }
+    };
+  }
   const document = {
     location: { origin, protocol: 'http:', pathname: '/index.html' },
     querySelectorAll: selector => selector === 'script[type="module"][src]'
@@ -98,5 +108,5 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     };
     poll();
   });
-  return { ask, plays, pauses, calls, player };
+  return { ask, plays, pauses, calls, player, requests };
 }

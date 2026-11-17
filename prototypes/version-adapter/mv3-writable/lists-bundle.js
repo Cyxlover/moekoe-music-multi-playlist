@@ -1,4 +1,4 @@
-// 由 build-isolated.mjs 生成，请勿手改；改 adapter.mjs / list-store.mjs / isolated-lists.mjs / menu-lists.mjs 后重新生成。
+// 由 build-isolated.mjs 生成，请勿手改；改 adapter.mjs / list-store.mjs / cover-store.mjs / isolated-lists.mjs / menu-lists.mjs 后重新生成。
 (() => {
 'use strict';
 // 列表数据模型：schema 形状、格式版本号、校验与纯列表规则。
@@ -385,6 +385,167 @@ function renameList(lists, index, name) {
   if (typeof name !== 'string' || !text(name, LIMITS.name)) throw new Error('列表名称无效：拒绝保存');
   lists[index].name = name;
   return name;
+}
+
+// 封面缓存的纯规则：缓存键、TTL、容量淘汰、/privilege/lite 路由与响应判定。
+// 这里不接触宿主、不接触 DOM、不接触 chrome；输入输出都是普通 JSON 值。
+//
+// 为什么是独立模块而不是塞进 list-store.mjs：列表条目的字段集合是精确四字段，
+// 封面既不进条目也不进列表文档（票 #27 要求独立存储键 `covers`），
+// 而取图规则要同时出现在 Worker（写缓存）与页面 MAIN 世界（发请求、判响应）里，
+// 只有把这套规则抽出来，两处才共用一份定义。
+//
+// 命名全部带 cover 前缀：本文件会被 build-worker.mjs 拼在 list-store.mjs 之后、
+// 被 build-main.mjs 拼在 adapter.mjs 之前，落在同一个 IIFE 作用域里，
+// 叫 text/plain/position 这类通用名会和邻居撞车（撞了就是整份生成物语法错）。
+
+// 与列表数据分开一个键：列表文档的 schema 一个字段都不加（SCHEMA_VERSION 不动）。
+const COVERS_KEY = 'covers';
+// 容量上限：一首歌一条，2000 条按最坏约 1.2 KB/条（128 字符 hash + 512 字符 url + 字段名）
+// 约 2.4 MB，远低于 chrome.storage.local 的配额，同时挡住「无限点播把存储写爆」这条路径。
+// 超限不是拒写，是按 at 淘汰最旧的（缓存丢弃没有用户可见的损失，只多一次取图）。
+const COVER_LIMIT = 2000;
+// 正缓存 30 天：封面地址是稳定 CDN 链接，没必要每次点播都去搜一次。
+// 负缓存 7 天：没封面这件事可能是宿主曲库后补的，一周后允许重试，但一天之内翻来覆去重查纯属浪费。
+const COVER_TTL = Object.freeze({ hit: 30 * 24 * 60 * 60 * 1000, miss: 7 * 24 * 60 * 60 * 1000 });
+// url 长度上限 512：桥的载荷校验用的是 LIMITS，这里留一个显式的独立边界，
+// 超过就按「没有封面」处理（负缓存），不让一个超长地址把整次点播拖成 unsupported payload。
+const COVER_URL_LIMIT = 512;
+// 镜像 list-store.mjs 的 LIMITS.hash（MAIN 世界拿不到 list-store，桥又是经典脚本）。
+// 两处一旦分叉，test/cover-store.test.mjs 会直接红。
+const COVER_HASH_LIMIT = 128;
+// 同理镜像 LIMITS.name：缓存里存的歌手名来自宿主，长度边界要和列表条目一致。
+const COVER_NAME_LIMIT = 200;
+
+const coverPlain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const coverHashOk = value => typeof value === 'string' && value.trim().length > 0 && value.length <= COVER_HASH_LIMIT;
+const coverName = (value, limit) => typeof value === 'string' && value.trim().length > 0 && value.length <= limit ? value.trim() : null;
+
+// 一条缓存留封面地址（null = 明确没有）、写入时刻，以及可选的歌手名。
+// 「有值却读不懂」不能混成 null —— 那会把坏数据伪装成一次有效的负缓存。
+//
+// 歌手名是顺手存的：/privilege/lite 回的 singername 比条目里的 author 更规范
+// （实测有的条目 author 缺失或带噪声），面板要用同一份数据补歌手，就不必再取一次。
+// 字段集合只有两种合法形状：{at,url} 或 {at,singer,url}；多一个字段整条不认，
+// 与列表条目的「精确字段集合」同一套规矩。
+function coverShape(value) {
+  if (!coverPlain(value)) return null;
+  const keys = Object.keys(value).sort().join(',');
+  if (keys !== 'at,url' && keys !== 'at,singer,url') return null;
+  if (!Number.isInteger(value.at) || value.at < 0) return null;
+  let singer;
+  if (keys === 'at,singer,url') {
+    singer = coverName(value.singer, COVER_NAME_LIMIT);
+    if (!singer) return null;
+  }
+  const head = singer === undefined ? { at: value.at } : { at: value.at, singer };
+  if (value.url === null) return { url: null, ...head };
+  if (typeof value.url !== 'string' || value.url.length === 0 || value.url.length > COVER_URL_LIMIT) return null;
+  return { url: value.url, ...head };
+}
+
+// 读不懂的缓存整体作废（status: 'corrupt'）：缓存是纯派生数据，丢了只多一次网络请求，
+// 但「一半能读一半读不懂」时如果只留能读的那半，就等于凭空改写用户的观察结果。
+function parseCovers(raw) {
+  if (raw === undefined || raw === null) return { status: 'empty', covers: {} };
+  if (!coverPlain(raw)) return { status: 'corrupt', covers: {} };
+  const covers = {};
+  for (const [hash, value] of Object.entries(raw)) {
+    if (!coverHashOk(hash)) return { status: 'corrupt', covers: {} };
+    const entry = coverShape(value);
+    if (!entry) return { status: 'corrupt', covers: {} };
+    covers[hash] = entry;
+  }
+  return { status: 'ok', covers };
+}
+
+const coverAlive = (entry, now) => {
+  const ttl = entry.url === null ? COVER_TTL.miss : COVER_TTL.hit;
+  // 时钟回拨（at 落在未来）按未过期处理：宁可少发一次请求，也不要因为系统时间抖一下就把缓存全清空。
+  return now - entry.at < ttl;
+};
+
+// 未命中和「命中但没有封面」必须能区分：前者要发请求，后者不能发。
+// singer 一律给出（没有就是 null），这样调用方不用区分「字段缺失」和「没有歌手」。
+function coverLookup(covers, hash, now) {
+  if (!coverPlain(covers) || !coverHashOk(hash)) return { hit: false };
+  const entry = coverShape(covers[hash]);
+  if (!entry || !coverAlive(entry, now)) return { hit: false };
+  return { hit: true, url: entry.url, singer: entry.singer ?? null };
+}
+
+function pruneCovers(covers, now) {
+  const kept = {};
+  for (const [hash, raw] of Object.entries(coverPlain(covers) ? covers : {})) {
+    const entry = coverShape(raw);
+    if (entry && coverAlive(entry, now)) kept[hash] = entry;
+  }
+  return kept;
+}
+
+// 写入一条缓存：先清过期，再按上限淘汰最旧的。
+// 返回 null 表示这次写入不合法（调用方据此报错，不要把坏值写进存储）。
+function coverStore(covers, hash, url, now, singer) {
+  if (!coverHashOk(hash)) return null;
+  if (!Number.isInteger(now) || now < 0) return null;
+  const entry = coverShape(singer === undefined || singer === null ? { url, at: now } : { url, at: now, singer });
+  if (!entry) return null;
+  const next = pruneCovers(covers, now);
+  next[hash] = entry;
+  let evicted = 0;
+  const keys = Object.keys(next);
+  if (keys.length > COVER_LIMIT) {
+    // at 升序、同 at 按 hash 升序：淘汰顺序必须可复现，否则同一份数据两次运行留下不同的条目。
+    const order = keys.slice().sort((left, right) => next[left].at - next[right].at || (left < right ? -1 : left > right ? 1 : 0));
+    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete next[stale]; evicted += 1; }
+  }
+  return { covers: next, evicted };
+}
+
+// /privilege/lite 是唯一「入参只有 hash」的封面通道（/images 与 /audio 均已实测否掉）。
+// 参数必须写进 query string、第二个参数给空对象：写成 payload 形式实测 502 / error_code -1。
+function coverPath(hash) {
+  if (!coverHashOk(hash)) return null;
+  return `/privilege/lite?hash=${encodeURIComponent(hash)}`;
+}
+
+// 判定一次 /privilege/lite 的响应，三种结论必须能区分开：
+//   cover   拿到封面地址（写正缓存）
+//   missing 确实没有封面（写负缓存，7 天后再试）
+//   failed  这次请求不可信（网络异常、超时、非 200、body.status 不是 1、data 空、信封读不懂）
+//
+// 这条边界是真机实测逼出来的：**假 hash 也会「成功」**——
+// `hash=AAAAAAAABBBBBBBBCCCCCCCCDDDDDDDD` 返回 `status 200 / body.status 1 / dataLen 1`（耗时 3245 ms），
+// 只是 `info.image` 是空的。所以 HTTP 状态与 `body.status` 都不能当作「查到了」的证据，
+// 也不能当作「确实没有」的证据；唯一可信的信号是 `info.image` 本身。
+// 反过来，把服务器抽风、慢到超时（实测这个接口能慢过 3 秒）当成「没有封面」，
+// 就会把一次网络波动写成 7 天的负缓存——所以除了 image 为空，其余全部落到 failed，不写负缓存。
+// 响应里的 hash 是请求 hash 的原样回显（真机两次实测），但缓存键由调用方用**请求时**的 hash 决定，
+// 不拿回显值回写，免得哪天宿主改了归并策略就把缓存写串。
+function coverAnswer(answer) {
+  if (!coverPlain(answer)) return { kind: 'failed' };
+  // kugouapi.request 的既有契约是 {status, body, cookie, headers}（test/sandbox.js）；
+  // 未包裹的 body 也认，免得真机形态与夹具不同时整条通道失效。
+  const wrapped = Object.prototype.hasOwnProperty.call(answer, 'body');
+  if (wrapped && answer.status !== 200) return { kind: 'failed' };
+  const body = wrapped ? answer.body : answer;
+  if (!coverPlain(body)) return { kind: 'failed' };
+  if (body.status !== 1) return { kind: 'failed' };
+  const rows = body.data;
+  if (!Array.isArray(rows) || rows.length === 0) return { kind: 'failed' };
+  // 走到这里，宿主确实为这个 hash 交回了一条记录；下面判定这条记录有没有可用封面。
+  const row = coverPlain(rows[0]) ? rows[0] : null;
+  if (!row) return { kind: 'failed' };
+  const info = coverPlain(row.info) ? row.info : null;
+  // info 缺失或 image 缺失/为空：这是「这首歌没有封面」的唯一可信信号。
+  if (!info || typeof info.image !== 'string' || info.image.trim().length === 0) return { kind: 'missing' };
+  const url = info.image.trim().replace('{size}', '480');
+  // 地址加载不出来也等于没有封面：protocol-relative 在 file 页会解析成 file://，
+  // file: 地址与超长地址同样进不了 <img>。这些都稳定复现，所以按 missing 记住，别反复重查。
+  if (!/^https?:\/\//i.test(url) || url.length > COVER_URL_LIMIT) return { kind: 'missing' };
+  // 歌手只在宿主自己没给出真实歌手时用来补位（「缺失时不要覆盖已有的 author」）；
+  // 专辑名是可选展示信息。
+  return { kind: 'cover', url, author: coverName(row.singername, 200), album: coverName(row.albumname, 200) };
 }
 
 // 把持久化的来源描述还原成宿主能认的歌对象，只为让隔离内容脚本把它当作 rawQueue 的元素交给会话。
@@ -813,6 +974,7 @@ function accountLists(adapter, options = {}) {
 // 职责划分见规格 19：MAIN=宿主能力，本层=会话策略与呈现，Worker=校验与持久化。
 
 
+
 function createLists({ capability, worker }) {
   let accountId = null;
   let generation = 0;
@@ -847,6 +1009,118 @@ function createLists({ capability, worker }) {
     try { await capability('pause'); } catch { /* 宿主拒绝暂停不影响账号切换 */ }
   }
 
+  // ---- 封面缓存（票 #27 / 7s） ----
+  // 宿主播放条只认 `currentSong.img`（没有按 hash 反查的兜底），而点歌走
+  // `addSongToQueue(hash, name, img, author)`：不把封面交进去，用户看到的就是默认占位图。
+  // 取图通道是 `/privilege/lite?hash=…`（MAIN 能力层的 cover 动作），判定规则在 cover-store.mjs。
+  //
+  // 三件事分开：① 播放路径查缓存、未命中才取，**预算 600ms**（真机正常 38–150ms，慢时能到 3.2s）；
+  // ② 取不到绝不阻塞播放、也绝不写负缓存；③ 面板渲染列表时后台预热，串行 350ms 一条、一次最多 50 条，
+  // 切账号/切列表/卸载立即停。预热**只写缓存**，不碰宿主队列、不碰播放（票面的「不做」清单）。
+  const COVER_BUDGET_MS = 600;
+  const PREWARM_GAP_MS = 350;
+  const PREWARM_MAX = 50;
+  let covers = {};
+  // 预热轮的签名（账号 + 浏览列表 + 条目 hash 序列）：同一份内容只预热一次，
+  // 面板每画一次都调用 prewarm() 也不会重启。
+  let warmKey = null;
+  let warmRun = 0;
+  let warmTimer = null;
+  let closed = false;
+  const sleep = ms => new Promise(resolve => { warmTimer = setTimeout(resolve, ms); });
+
+  async function loadCovers() {
+    covers = {};
+    if (accountId === null) return;
+    try {
+      const answer = await worker({ action: 'covers', accountId });
+      // 读不懂的缓存只当空的用：封面是可重取的公开数据，不像列表那样必须原样保护（规格 11 针对的是后者）。
+      if (answer?.ok === true && answer.covers && typeof answer.covers === 'object') covers = answer.covers;
+    } catch { covers = {}; }
+  }
+
+  // 命中就是命中，负缓存（url 为 null）也算命中——它的意义正是「别再问一次」。
+  function cachedCover(hash) {
+    if (typeof hash !== 'string' || hash === '') return null;
+    try {
+      const found = coverLookup(covers, hash, Date.now());
+      return found.hit ? found : null;
+    } catch { return null; }
+  }
+
+  async function remember(hash, url, singer) {
+    const now = Date.now();
+    const written = coverStore(covers, hash, url, now, singer);
+    if (!written) return;
+    covers = written.covers;
+    if (accountId === null) return;
+    try {
+      await worker({ action: 'cover-put', accountId, hash, url, at: now, singer });
+    } catch { /* 存不下不影响播放：下一次播放再取一遍 */ }
+  }
+
+  // 取一次。返回值只有两种：可用的 URL，或者 null（没有封面 / 不知道有没有）。
+  // 只有「明确说没有」（kind === 'missing'）才写负缓存；超时、抛错、ok:false 一律不写——
+  // 那些情形分不清是服务器抽风还是真没有，写下去会让这首歌 7 天内都不再被问一次。
+  async function fetchCover(hash, name) {
+    const owner = accountId;
+    let answer = null;
+    // 预算只给 600ms：取封面是「顺手看一眼」，不许把播放拖慢（票 #27 验收 4）。
+    // 抛错（含 cover timeout）一律当成「不知道有没有」——既不写负缓存，也不往播放路径上冒。
+    try { answer = await capability('cover', { hash, name }, COVER_BUDGET_MS); } catch { return null; }
+    // 中途换了账号：这次结果属于上一个账号的上下文，直接作废。
+    if (accountId !== owner) return null;
+    if (!answer || answer.ok !== true) return null;
+    if (answer.kind === 'cover' && typeof answer.url === 'string') {
+      await remember(hash, answer.url, answer.author);
+      return answer.url;
+    }
+    if (answer.kind === 'missing') { await remember(hash, null); return null; }
+    return null;
+  }
+
+  // 播放路径：先查缓存，未命中才取。任何失败都只是「没有封面」，绝不影响这次播放。
+  async function coverFor(hash, name) {
+    const cached = cachedCover(hash);
+    if (cached) return typeof cached.url === 'string' ? cached.url : null;
+    return fetchCover(hash, name);
+  }
+
+  function warmSignature() {
+    const state = session.view();
+    const items = session.items(state.browsing);
+    return accountId + '|' + state.browsing + '|' + items.map(item => item.hash).join(',');
+  }
+
+  // 后台预热：只写缓存。签名不变就不重启；签名变了（切列表、增删歌）旧轮立即作废。
+  function prewarm() {
+    if (closed || accountId === null) return;
+    let signature = null;
+    let items = [];
+    try {
+      signature = warmSignature();
+      items = session.items(session.view().browsing).map(item => ({ hash: item.hash, name: item.name }));
+    } catch { return; }
+    if (signature === warmKey) return;
+    warmKey = signature;
+    const run = ++warmRun;
+    const owner = accountId;
+    const stillCurrent = () => !closed && accountId === owner && run === warmRun && warmKey === signature;
+    void (async () => {
+      let taken = 0;
+      for (const item of items) {
+        if (!stillCurrent() || taken >= PREWARM_MAX) return;
+        // 已经有结论（正缓存或负缓存）的就不问了。
+        if (cachedCover(item.hash)) continue;
+        taken += 1;
+        await fetchCover(item.hash, item.name);
+        if (!stillCurrent()) return;
+        // 串行 + 间隔：既不压服务器，也让播放路径的请求有机会排在前面。
+        await sleep(PREWARM_GAP_MS);
+      }
+    })().catch(() => {});
+  }
+
   // 退出登录：不建访客列表集（规格 7），并让旧账号的播放停下来（验收 1）。
   // 只要已经不在登录态，重复的「未登录」快照不会再暂停一次，也不会再写存储。
   async function signOut() {
@@ -855,6 +1129,10 @@ function createLists({ capability, worker }) {
     accountId = null;
     generation += 1;
     queue = [];
+    // 封面缓存跟着账号上下文一起作废：换账号后预热轮不该继续跑。
+    warmKey = null;
+    warmRun += 1;
+    covers = {};
     for (const fn of accountListeners) fn({ id: null, generation });
   }
 
@@ -1002,6 +1280,8 @@ function createLists({ capability, worker }) {
         const snapshot = await sync();
         await opened();
         await session.settled();
+        // 封面镜像跟着账号一起读：读不出来只当空缓存，不影响列表本身（验收 1、11）。
+        await loadCovers();
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
@@ -1176,7 +1456,16 @@ function createLists({ capability, worker }) {
         return { ...view(snapshot), dismissed };
       } catch (error) { return failed(error); }
     },
-    async close() { await session.close(); }
+    async close() {
+      closed = true;
+      warmRun += 1;
+      if (warmTimer) clearTimeout(warmTimer);
+      await session.close();
+    },
+    // 播放前取封面：命中缓存就不发请求；任何失败都只是 null，调用方照常播放（票 #27 验收 3、4）。
+    cover: (hash, name) => coverFor(hash, name),
+    // 面板每画一次列表就调一次：签名没变就是空转，切列表/换账号/卸载都会让旧轮立即停。
+    prewarm
   };
 }
 

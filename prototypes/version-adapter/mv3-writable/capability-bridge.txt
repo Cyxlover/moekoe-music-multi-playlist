@@ -8,7 +8,7 @@ window.__moekoeCapabilityBridge = true;
 
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause', 'cover']);
 // 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
 // 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
 // （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
@@ -47,12 +47,20 @@ const song = value => {
 };
 // 点歌/恢复带的是持久化的来源描述（source,id,hash,name）：来源决定用哪个宿主入口，
 // 不能靠歌名或显示文本去猜（规格 11）。字段集合必须精确相等，多一个就整条拒绝。
+// #27（7s）：在线点播可以多带一个 `img` —— 那是隔离层刚刚取到的 480 封面。它只影响
+// `addSongToQueue` 的第 3 参，不改变条目身份、也不写进列表数据。
 const SOURCES = new Set(['online', 'local', 'cloud']);
+const IMG_LIMIT = 512;
 const entry = value => {
   if (!value || typeof value !== 'object') return null;
-  if (Object.keys(value).sort().join(',') !== 'hash,id,name,source') return null;
+  const keys = Object.keys(value).sort().join(',');
+  const withImg = keys === 'hash,id,img,name,source';
+  if (!withImg && keys !== 'hash,id,name,source') return null;
   if (!SOURCES.has(value.source) || !text(value.id, LIMITS.id) || !text(value.hash, LIMITS.hash) || !text(value.name, LIMITS.name)) return null;
-  return { source: value.source, id: value.id, hash: value.hash, name: value.name };
+  if (withImg && !text(value.img, IMG_LIMIT)) return null;
+  const shaped = { source: value.source, id: value.id, hash: value.hash, name: value.name };
+  if (withImg) shaped.img = value.img;
+  return shaped;
 };
 // `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
 // currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
@@ -114,9 +122,33 @@ const summary = host => ({
   position: position()
 });
 
+// ---- 封面取图（票 #27 / 7s） ----
+// 宿主播放条只认 currentSong.img，没有按 hash 反查的兜底；/images 与 /audio 两条路已实测拿不到封面，
+// 唯一可用通道是 /privilege/lite（入参只有 hash）。参数必须写进 query string、第二个参数给空对象：
+// 写成 payload 形式实测回 502 / error_code -1。
+//
+// 这里只发一次请求、只读响应，不碰宿主任何对象，所以它放在 connectHost 之前：
+// 取封面不需要登录态，也不需要队列；页面重建过的宿主对象跟封面没有关系。
+// 结论分三种（cover / missing / failed）由 cover-store.mjs 判定，本文件不另写一套规则：
+// 只有 info.image 为空才是「确实没有」，超时与非 200 一律 failed，绝不写负缓存。
+async function coverFor(payload) {
+  const target = song(payload);
+  if (!target) return unsupported(payload);
+  const route = coverPath(target.hash);
+  if (!route) return unsupported(payload);
+  const api = window.kugouapi;
+  if (!api || typeof api.request !== 'function') return { ok: false, error: 'kugouapi unavailable' };
+  let answer;
+  try { answer = await api.request(route, {}); }
+  catch (error) { return { ok: false, error: String(error && error.message || error) }; }
+  // 缓存键用**请求时**的 hash，不看响应里的回显（真机实测回显是原样回显，但归并策略是宿主的事）。
+  return { ok: true, hash: target.hash, ...coverAnswer(answer) };
+}
+
 async function perform(action, payload) {
   let proof;
   try { proof = await verifyBuild(document, bytes); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
+  if (action === 'cover') return coverFor(payload);
   const host = connectHost(document, proof);
   try {
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
@@ -147,7 +179,8 @@ async function perform(action, payload) {
     if (!chosen) return unsupported(payload);
     if (chosen.source === 'online') {
       const meta = metadata(host, chosen.hash);
-      await host.player.addSongToQueue(chosen.hash, chosen.name, meta.img, meta.author);
+      // #27：隔离层取到的封面优先；没有就用宿主自己队列里那一条的（#22 的既有降级链）。
+      await host.player.addSongToQueue(chosen.hash, chosen.name, chosen.img ?? meta.img, meta.author);
       return { ok: true, ...summary(host) };
     }
     if (chosen.source === 'local') {

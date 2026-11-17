@@ -18,6 +18,41 @@ let answered = 0;
 const read = async () => (await chrome.storage.local.get(KEY))[KEY] ?? null;
 const write = state => chrome.storage.local.set({ [KEY]: state });
 
+// ── 封面缓存（票 #27 / 7s） ────────────────────────────────────────────
+// 独立存储键：列表文档的 schema 一个字段都不加（SCHEMA_VERSION 不动），
+// 缓存是纯派生数据，坏了只丢一次网络请求。
+// 缓存本身不按账号分区——封面是公开的专辑图，不是用户数据；账号标识仍按统一的消息门校验，
+// 这样每条消息的形状只有一种，门也只有一道。
+const COVERS_STORAGE = 'moekoe-multi-playlist:covers';
+const readCovers = async () => (await chrome.storage.local.get(COVERS_STORAGE))[COVERS_STORAGE] ?? null;
+const writeCovers = covers => chrome.storage.local.set({ [COVERS_STORAGE]: covers });
+
+// 时间戳由调用方给（测试要可复现）。**没给**就取当前时间；**给了但非法**是调用方的编程错误，
+// 直接拒绝写入，而不是悄悄换成当前时间把 bug 藏起来——缓存里一条时间戳错乱的条目，
+// 会让这首歌的封面在错误的时间点被当成永久有效或永久过期。
+const coverNow = value => Number.isInteger(value) && value >= 0 ? value : Date.now();
+const coverStamp = value => value === undefined ? Date.now() : (Number.isInteger(value) && value >= 0 ? value : null);
+
+async function listCovers(message) {
+  const parsed = parseCovers(await readCovers());
+  if (parsed.status === 'corrupt') return { ok: false, kind: 'corrupt', reason: 'covers-unreadable', error: '封面缓存损坏：已忽略' };
+  const covers = pruneCovers(parsed.covers, coverNow(message.now));
+  return { ok: true, covers };
+}
+
+// 与列表数据相反：缓存坏了就地重建，不拒绝写入。
+// 规格 11 的「读不懂就不覆盖」是为用户数据定的（覆盖了就找不回来）；封面缓存丢了只多一次请求，
+// 而让一份坏缓存把封面功能永久锁死才是真损失。reset 如实回报，好让页面丢掉手里的旧镜像。
+async function putCover(message) {
+  const at = coverStamp(message.at);
+  if (at === null) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  const parsed = parseCovers(await readCovers());
+  const written = coverStore(parsed.covers, message.hash, message.url, at, message.singer);
+  if (!written) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  await writeCovers(written.covers);
+  return { ok: true, evicted: written.evicted, reset: parsed.status === 'corrupt' };
+}
+
 // 读不懂的已存数据只报告，不迁移、不修补、不覆盖（规格 11）。
 function unreadable(parsed) {
   if (parsed.status === 'unknown-version') return { ok: false, kind: 'unknown-version', version: parsed.version, error: '已存数据版本未知：拒绝写入' };
@@ -82,6 +117,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.action === 'alive') return { ok: true, instance: INSTANCE, answered };
     if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
     if (message.action === 'save') return save(message);
+    if (message.action === 'covers') return listCovers(message);
+    if (message.action === 'cover-put') return putCover(message);
     return { ok: false, error: '未知动作' };
   };
   run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));

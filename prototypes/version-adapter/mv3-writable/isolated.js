@@ -139,9 +139,14 @@
   let timer = null;
   const delay = ms => new Promise(resolve => { timer = setTimeout(resolve, ms); });
 
-  const capability = (action, payload) => new Promise((resolve, reject) => {
+  // 预算可调：快照/播放这些必须等宿主答话的动作用默认 5s；取封面（#27）是「顺手看一眼」，
+  // 只用 600ms —— 真机正常响应 38–150ms，慢的时候能到 3.2s，而播放不该为一张图等三秒。
+  const capability = (action, payload, budgetMs = 5000) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
-    const timeout = setTimeout(() => { pending.delete(id); reject(new Error('bridge timeout')); }, 5000);
+    const timeout = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(budgetMs === 5000 ? 'bridge timeout' : 'cover timeout'));
+    }, budgetMs);
     pending.set(id, { action, resolve, reject, timeout });
     // targetOrigin 就是 location.origin：file 页实测是 'file://'，同窗口的 MAIN 桥能收到
     // （#7a 证据文档里的 targetOrigin 探针：'file://' 送达、不匹配的来源收不到，说明过滤生效）。
@@ -231,6 +236,13 @@
     return { started: false, why: sawTarget ? (sawPlaying ? 'position' : 'playing') : 'current' };
   };
 
+  // 封面只经会话层取（它持有缓存镜像与预算）：会话层没起来时就是「没有封面」。
+  // 这里**不吞**会话层内部的判断，只保证播放不会因为一张图而失败或变慢。
+  const coverOf = async item => {
+    if (!ui || typeof ui.cover !== 'function') return null;
+    try { return await ui.cover(item.hash, item.name); } catch { return null; }
+  };
+
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
   // 交出去的是持久化描述本身（不猜来源、不带 File），能力层按 source 决定走哪个宿主入口。
   // 失败原因（本地文件没了、权限失效、账号已切换……）原样带回来给用户看，不吞成一句「失败」。
@@ -238,7 +250,14 @@
     if (!effect) return null;
     if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
     const item = effect.item;
-    const played = await capability('play', { source: item.source, id: item.id, hash: item.hash, name: item.name });
+    // 封面（#27）：播放前查缓存、未命中才取，预算 600ms。取不到就是「没有封面」，
+    // 这次播放照常进行，也不许把原因写进结果行（票面验收 4）。
+    const img = await coverOf(item);
+    const played = await capability('play', {
+      source: item.source, id: item.id, hash: item.hash, name: item.name,
+      // 只有在线歌才带封面：本地/云盘的宿主入口各有自己的元数据来源，不在这条路径上。
+      ...(img && item.source === 'online' ? { img } : {})
+    });
     if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
     // 宿主收下了调用，但记录与当前列表只能在看见它真的出声之后才提交：
     // 等不到就是失败，调用方因此不会 commit，存档一个字节都不变（规格 16/18）。
@@ -349,6 +368,9 @@
           : adoptNotice ? adoptNotice
             : view.imported ? '已把当前队列导入列表 1：' + view.imported.count + ' 首'
               : '';
+    // #27：列表画出来之后，后台把这一份列表里还没有封面的歌补齐（串行、限量、切列表即停）。
+    // 只写缓存，不碰播放、不碰结果行：预热失败一律静默，用户看到的就是「下次点歌更快带上封面」。
+    if (ui && typeof ui.prewarm === 'function') { try { ui.prewarm(); } catch { /* 预热不影响渲染 */ } }
   };
 
   // 命令串行排队：先点的先生效，后点的等前面做完再执行。
