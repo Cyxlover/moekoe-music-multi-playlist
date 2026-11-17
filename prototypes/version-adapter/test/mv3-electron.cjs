@@ -78,7 +78,10 @@ app.whenReady().then(async () => {
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
   const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
-  await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href + search : `http://127.0.0.1:${port}/fixture/${search}`);
+  // #35：歌词窗口是同一个 dist/index.html 只多一个 hash（appServices.js:239-240 的 loadFile(…, { hash: 'lyrics' })），
+  // 所以这个场景的差别就是 URL 尾巴——同一份扩展、同一个页面、只换 hash。
+  const hashSuffix = scenario0 === 'lists-file-lyrics' ? '#lyrics' : '';
+  await win.loadURL(fileFixture ? pathToFileURL(path.join(fileFixture, 'index.html')).href + search + hashSuffix : `http://127.0.0.1:${port}/fixture/${search}`);
   const run = code => win.webContents.executeJavaScript(code).catch(error => { process.stderr.write('RUNFAIL ' + JSON.stringify(String(code).slice(0, 300)) + ' :: ' + String((error && error.message) || error) + '\n'); throw error; });
   if (process.env.MOEKOE_TEST_SCENARIO === 'host-origin') {
     // The host loads its main window from http://localhost:8080 in dev/devnet, from
@@ -101,6 +104,40 @@ app.whenReady().then(async () => {
     win.destroy(); app.quit(); return;
   }
   // 真实客户端 mainnet 的主窗口是 file:// 页面：electron/appServices.js:105-111 的 else 分支走
+  // #35：用户在真机点「歌词」后看到的那个窗口。同一个 dist/index.html、同一份扩展，只多一个 #lyrics，
+  // 而那个窗口是 #/lyrics 路由、PlayerControl 没挂载。断言全是「没有」，再配一个正向对照，
+  // 否则「安静」也可能只是页面根本没起来。
+  if (scenario0 === 'lists-file-lyrics') {
+    const observe = () => run(`(() => {
+      const app = document.querySelector('#app');
+      return {
+        hash: location.hash, protocol: location.protocol, pathname: location.pathname,
+        panelCount: document.querySelectorAll('aside[data-moekoe-writable]').length,
+        widgetCount: document.querySelectorAll('[data-moekoe-writable]').length,
+        bridge: window.__moekoeCapabilityBridge === true,
+        appNode: Boolean(app), appMounted: Boolean(app && app.__vue_app__),
+        fixtureSandbox: Boolean(window.__prototypeSandbox && window.__prototypeSandbox.synthetic)
+      };
+    })()`);
+    const first = await observe();
+    // 隔离侧一旦启动是每 1s 轮询一次的：等够三个轮询周期仍没有面板，才说明它根本没启动。
+    await delay(3200);
+    const later = await observe();
+    // 能力调用换不来回应 = 用户看到的那句「与页面通信超时」的直接来源已经不存在。
+    const capability = await run(`new Promise(function (resolve) {
+      const id = '00000000-0000-4000-8000-0000000000aa';
+      const receive = function (event) {
+        if (event.data && event.data.channel === 'moekoe-capability-response' && event.data.id === id) {
+          window.removeEventListener('message', receive); resolve({ answered: true, result: event.data.result });
+        }
+      };
+      window.addEventListener('message', receive);
+      window.postMessage({ channel: 'moekoe-capability-request', id: id, action: 'snapshot', payload: null }, '*');
+      setTimeout(function () { window.removeEventListener('message', receive); resolve({ answered: false, result: null }); }, 2000);
+    })`);
+    process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ file: { scenario: scenario0, first, later, capability, consoleLog }, blockedRequests, runtime: { electron: process.versions.electron, loadedName: loaded.name } }) + '\n');
+    win.destroy(); app.quit(); return;
+  }
   // mainWindow.loadFile(path.join(__dirname, '../dist/index.html'))；扩展由 extensionManager.js:49-51
   // 用 loadExtension(path, { allowFileAccess: true }) 装上。所以 file:// 能不能注入只差插件侧的匹配与守卫。
   // 夹具把真实 1.7.2 dist 放进 <profile>/renderer/target/resources/app.asar/dist（与安装同形），

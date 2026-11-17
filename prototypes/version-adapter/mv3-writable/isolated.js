@@ -13,6 +13,16 @@
   // 不使用任何测试夹具专用的全局钩子（真实客户端没有那些全局）。
   const fileMainWindow = location.protocol === 'file:' && /\/resources\/app\.asar\/dist\/index\.html$/.test(location.pathname);
   if (location.hostname !== '127.0.0.1' && !fileMainWindow) return;
+  // #35：歌词是宿主的**第二个** BrowserWindow，加载同一个 dist/index.html，只多一个 hash：
+  //   electron/appServices.js:239-240 `lyricsWindow.loadFile(path.join(__dirname,'../dist/index.html'), { hash: 'lyrics' })`
+  // → .../resources/app.asar/dist/index.html#lyrics。上面那条 matches 末尾的 `*`（#8 为查询串加的，
+  // 删了主窗口就不注入）同时也放过了 `#lyrics`，而 match pattern 不能按 hash 过滤 —— 只能在这里判。
+  // 那个窗口是 #/lyrics 路由、PlayerControl 没挂载：面板会挂在歌词窗口右下角，能力调用一路超时。
+  // 判到就整个不启动：不建节点、不进 DOM、不轮询、不发能力调用、不读写存储。
+  // 判据是「歌词窗口」而不是「hash 为空」：主窗口也可能带 hash 路由或查询串。
+  const lyricsHash = typeof location.hash === 'string' ? location.hash : '';
+  const lyricsRoute = lyricsHash.replace(/^#\/?/, '').split(/[?/]/)[0].trim().toLowerCase();
+  if (lyricsRoute === 'lyrics') return;
   // 重复注入守卫：面板要等确认登录才进 DOM，所以「DOM 里查不到面板」在登录前根本不能证明没注入过。
   // 只靠 DOM 查重时，同页第二份注入会造出第二个面板、第二份 message 监听和第二个 MutationObserver
   // （验收 6）。这里在隔离世界自己的全局上打标记：注入一开始就占位，卸载时再让出来。

@@ -34,7 +34,27 @@ export async function verifyBuild(document, fetchBytes) {
   return Object.freeze({ hash, script: BUILD.script });
 }
 
+// #35：歌词是宿主的**第二个** BrowserWindow，加载的是**同一个** dist/index.html：
+//   electron/appServices.js:239-240
+//   lyricsWindow.loadFile(path.join(__dirname, '../dist/index.html'), { hash: 'lyrics' });
+// 于是它的 URL 是 file:///…/resources/app.asar/dist/index.html#lyrics。
+// #8 为让主窗口带查询串（index.html?playback=…）也能注入，把 matches 写成
+// `file:///*/resources/app.asar/dist/index.html*`，末尾的 `*` 同时也放过了 `#lyrics` —— MV3 的
+// match pattern 不能按 hash 过滤，所以「是不是歌词窗口」只能在运行时判。
+// 那个窗口是 #/lyrics 路由、PlayerControl 没挂载：能力调用只会一直超时（用户在歌词窗口右下角
+// 看到的就是那句「与页面通信超时」），而 MAIN 侧持有私有的 Vue/Pinia 对象，更不该在那里动手。
+// 判据是「歌词窗口」本身，不是「hash 为空」：主窗口也可能带 hash 路由或查询串。
+export function isLyricsWindow(location) {
+  const hash = typeof location?.hash === 'string' ? location.hash : '';
+  // `#lyrics` 与 `#/lyrics` 都认；后面的查询串或子路径不影响判断（路由前缀只到第一段为止）。
+  const route = hash.replace(/^#\/?/, '').split(/[?/]/)[0].trim().toLowerCase();
+  return route === 'lyrics';
+}
+
 export function connectHost(document, proof) {
+  // 第二道：桥的顶层守卫已经先判过一次（连监听都不装），这里再判一次是**纵深防御**——
+  // connectHost 是唯一会碰私有对象的地方，任何将来新增的调用方都不该在歌词窗口里把它叫起来。
+  if (isLyricsWindow(document?.location)) throw new Error('歌词窗口不提供适配宿主');
   if (proof?.hash !== BUILD.sha256) throw new Error('缺少构建验证');
   const roots = [...document.querySelectorAll('[id="app"]')].filter(el => el.isConnected && el.__vue_app__ && el._vnode?.component?.appContext?.app === el.__vue_app__);
   if (roots.length !== 1) throw new Error('无法唯一定位挂载根');
