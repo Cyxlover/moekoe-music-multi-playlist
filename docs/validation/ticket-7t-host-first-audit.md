@@ -48,9 +48,9 @@
 
 ### 2.7 hash 优先级
 
-- **宿主自己怎么做**：宿主搜索页点歌时取 `e?.HQFileHash || e?.SQFileHash || e?.FileHash`（`@600167`）。
-- **我们现在怎么做**：（待填）
-- **判定**：（待填）
+- **宿主自己怎么做**：优先级只出现在**「从原始列表对象入队」**这一步，写成一条可复用的箭头函数 `Pe=e=>e?.HQFileHash||e?.SQFileHash||e?.FileHash`（`@790150`），`@600094`（新歌速递）与 `@722683`（搜索页）各内联一份同样的 `HQFileHash||SQFileHash||FileHash`。原始对象里没有 `hash` 字段，只有三档 hash（`FileHash:`/`HQFileHash:`/`SQFileHash:` 见 `@599262`/`@599280`/`@599323`）。而**队列条目里存的只有一种 hash**：入队时把选中的那个直接写进 `hash:a`，位置 `@415916`，去重也用它 `t.queue.findIndex(e=>e.hash===a)`（`@416281`）。右键菜单载荷是另一回事：载荷里只有 `FileHash`（`@592819`/`@701006`），宿主自己的菜单动作也只用它——「添加到下一首」`S=async e=>{let t=e?.OriSongName.split(`` - ``);b.playerControl.addToNext(e.FileHash,t[1],e.cover,t[0],e.timeLength)}`（`@581986`，`addToNext:(e,a,o,s,c)` 的形参序为 hash/name/img/author/timeLength，定义见 `@525464`）、分享 `Ub(e.OriSongName,e.FileHash)`（`@581416`）、添加到歌单 `|${t.FileHash}`（`@581570`）。
+- **我们现在怎么做**：我们**不实现优先级**。在线身份直接取 `song.hash || song.FileHash`：`adapter.mjs:579`（`online` 分支的 identity）与 `adapter.mjs:581`（`hash:` 字段），生成物在 `capability-main.js:179`，菜单载荷捕获在 `capability-main.js:393`（`const hash = song && (song.hash || song.FileHash);`）。
+- **判定**：**保留自建**（现状与宿主等价，无需改）。理由：我们经手的 hash 只有两个来源——①宿主自己建好的队列条目 `hash`（宿主已按 HQ→SQ→File 选完并写死，我们原样搬回去，`capability-main.js:331`）；②右键菜单载荷（宿主自己的三个菜单动作也都只用 `FileHash`，见上一段）。我们从不从原始列表对象自己挑 hash，所以没有优先级可挑。**留给将来的约束**：一旦新增「从列表页原始对象直接入队」，必须照宿主用 `Pe` 那条 HQ 优先，不许用 `.hash`（原始对象根本没有这个字段）。
 
 ### 2.8 托盘标题 / 窗口标题
 
