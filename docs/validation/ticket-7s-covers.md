@@ -211,3 +211,33 @@ f90ea08 feat(7s): 封面缓存的纯规则层
 - 去掉 `{size}` 替换后长度超过 512 字符。
 
 **这些都不是网络失败，逻辑上当作「这首歌没有可用封面」是可接受的**；但它确实**超出了票面授权的范围**——票面写的是「`info.image` 为空」。写在这里是为了让后面的人知道：如果哪天想知道「服务器是不是给了个用不了的地址」，这些情形已经被并进「没有封面」里，从缓存看不出来。若要收回，只需把这几条从 `missing` 改成 `failed`（`test/cover-store.test.mjs` 里对应用例一起改）。
+
+## 13. 预热已按用户决定取消（#31）
+
+**这一节记的是后来的决定，不是当时的事实。上面 §2 的「预热」一行、§3 的 ⑤、§4 的验收 6、§5 的 M4/M5、§8 与 §9 的“预热链路没有总预算”等记录一律保留原样**——它们记录了 #27 当时确实这样做过、也确实这样验过。取消发生在票 #31（7u）。
+
+### 为什么删
+
+真机实测（票 #30 的观测）：打开一个 **491 首、尚未预热**的列表，插件会连发 **约 49 次** `/privilege/lite`，**持续约 53 秒**。也就是说一进列表就把接口按 350 ms 一节拍打满近一分钟；用户看到的是「什么都没播，后台一直在请求」。用户 2026-11-17 明确决定：**只在播放某一首时才按需取图**，不要后台预热。
+
+### 删了什么、留下什么
+
+| 位置 | 处理 |
+| --- | --- |
+| `prototypes/version-adapter/isolated-lists.mjs` | 删 `PREWARM_GAP_MS = 350`、`PREWARM_MAX = 50`、调度状态（`warmKey`/`warmRun`/`warmTimer`/`closed`/`sleep`）、`warmSignature()`、整个 `prewarm()`、导出对象里的 `prewarm`、`signOut()` 里的作废两行、`close()` 里的清理定时器三行 |
+| `prototypes/version-adapter/mv3-writable/isolated.js` | 删 `paint()` 末尾的 `if (ui && typeof ui.prewarm === 'function') { try { ui.prewarm(); } catch { /* 预热不影响渲染 */ } }`（整段） |
+| `prototypes/version-adapter/mv3-writable/lists-bundle.js` | `build-isolated.mjs` 重新生成，没有手改；`grep prewarm\|PREWARM\|warmSignature\|warmRun` = 0 命中 |
+| 保留不动 | `coverFor(hash, name, source)` 及其 `if (source !== 'online') return null;`、`perform()` 里的 `const img = await coverOf(item)`、`COVER_BUDGET_MS = 600`、超时不写负缓存、`covers` 缓存读写 |
+
+播放路径一个字没变：点播在线歌仍是「查缓存 → 未命中才取一次 → 600 ms 预算 → 拿到就交给宿主的 `img`，拿不到就悄悄没有封面」。
+
+### 红 → 绿
+
+新增反向用例 `browsing lists asks for no covers at all: fetching happens only when a song is played`（`test/isolated-panel.test.mjs`），画列表 2 → 列表 3（含本地歌）→ 列表 1 → 列表 2，断言 `ui.coverCalls` 为空、`ui.coverPosts() === 0`、`ui.covers() === undefined`、结果行为空。
+
+| 时点 | 结果 |
+| --- | --- |
+| 先写用例、实现未改 | 红：`AssertionError [ERR_ASSERTION]: 画列表/切列表一条取图请求都不许发` / `actual: [ { hash: 'P1', name: 'P1' }, { hash: 'P4', name: 'P4' }, { hash: 'P2', name: 'P2' } ]` / `expected: []` |
+| 删掉预热后 | `node --test test/isolated-lists.test.mjs test/isolated-panel.test.mjs` → **tests 97 / pass 97 / fail 0** |
+
+详细记录（变异实验、全量回归、包哈希）见 `docs/validation/ticket-7u-no-prewarm.md`。
