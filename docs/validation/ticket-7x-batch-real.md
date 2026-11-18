@@ -951,3 +951,72 @@ IMG（rect 840–904，播放条封面）
 | 截图（第 2 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row2.png` | 329988 | `BC4CB4ECDA4FCEB7B9AC33CD26F10E017A5C2FC24EF49ED4391EE6DD1D3E3F83` |
 | 截图（第 3 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row3.png` | 330886 | `D7D4172D367BD49A0550B341F956DF22CCC86311587EDDFFC56C032CC8744DE6` |
 | 截图（第 4 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row4.png` | 333342 | `1A2846E74BC6CEB877EEBCBE33A79C1542C902C95484D0BB732FC4C54E08A3F5` |
+
+## 第八轮 · #50 贴底右键可达性（99100 B 最终包）
+
+**判定：复验通过（覆盖同页最靠下那一行；只做命中测试，未实点列表项——实点在第五段）。** 插件项自身矩形完全落在可用区内，中心命中自身；展开后 **5 个列表子项逐项命中自身，0 项不可达**；子菜单底边 825 < 可用下界 830。
+
+### 环境与目标行
+
+| 项 | 值 |
+| --- | --- |
+| 包 | 99100 B `6834D20E…`，六文件 51552/67788/104895/783/12037/38033（脚本硬前置 `D41_EXPECT_FILES` 校验） |
+| 视口 | `innerHeight` **912**、`innerWidth` 1536、`dpr` **1.25** |
+| 播放条 | `.player-container` `top` **830**、`bottom` 912、`position: fixed`、`z-index` 98 → **可用下界取 min(912, 830) = 830** |
+| 滚动位置 | `main.app-main-scroll` `scrollTop` 0 / `max` 2697（未滚动；列表首屏最后一行就贴在播放条上沿） |
+| 目标行 | **阿龙洛VIPHQ**，`.track-title-container` rect `top 802 / bottom 825`，右键点 `(358, 814)` |
+| 插件项出现 | 右键后 **1250 ms**（250 ms 轮询粒度） |
+
+### 三项判据
+
+| 判据 | 实测 | 结果 |
+| --- | --- | --- |
+| 插件项矩形在可用区内（`top >= 8` 且 `bottom <= 可用下界`） | rect `{top 782, bottom 821, left 359, right 523, w 164, h 39}`：`782 >= 8`、`821 <= 830` | **成立** |
+| 插件项中心 `elementFromPoint` 命中自身 | 中心 `(441, 802)`，命中 `LI`，`li[data-moekoe-online-menu]` 包含该节点（`isSelf:true`）；hover 展开子菜单后再测仍 `isSelf:true`，命中链 `LI → UL → DIV.context-menu → DIV.detail-page → DIV.page-route-view → DIV.main-content-shell` | **成立** |
+| 子菜单 5 项逐项中心命中自身 | 见下表，5/5 `isSelf:true`，命中链全部 `LI → UL.submenu → LI → UL → DIV.context-menu → DIV.detail-page` | **成立（0 项不可达）** |
+
+### 子菜单与 5 个子项几何
+
+子菜单：rect `{top 627, bottom 825, left 523, right 702, w 180, h 198}`、`display:block`、**内联 `top:-155px`**（向上翻，`#50` 的夹取生效）、内联 `max-height` 空、`computed max-height: 320px`、`overflow-y: auto`、`scrollHeight 196 = clientHeight 196`（内容未被截断，无需滚动）。
+
+| # | 子项 | rect | 中心 y | 命中标签 | `isSelf` |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 老歌 | 628–667 × 524–702 | 648 | `LI` | 是 |
+| 1 | 列表 2 | 667–706 × 524–702 | 687 | `LI` | 是 |
+| 2 | 列表 3 | 706–746 × 524–702 | 726 | `LI` | 是 |
+| 3 | 列表 4 | 746–785 × 524–702 | 766 | `LI` | 是 |
+| 4 | 列表 5 | 785–824 × 524–702 | 805 | `LI` | 是 |
+
+### 与第四轮（95957 B）的对照
+
+| 指标 | 95957 B（#50 未修，第四轮） | 99100 B（本轮） |
+| --- | --- | --- |
+| 贴底行插件项 rect | `863–902`（中心 882 落到播放条封面 `IMG`） | `782–821`（中心 802 命中自身） |
+| 子菜单 rect | `705–903`（夹取后仍在播放条下） | `627–825`（`top:-155px`，底边在 830 之上） |
+| 子菜单第 4 项 | 命中 `DIV.player-bar`，不可点 | 命中自身 |
+| 子菜单第 5 项 | 命中 `DIV.artist`，不可点 | 命中自身 |
+| 不可达项数 | 2 | **0** |
+
+### 零写入核对（本轮动作：右键 1 次 + hover + 左键点空白关菜单）
+
+| 项 | 装后基线 | 本轮读数 |
+| --- | --- | --- |
+| `lists` 规范哈希 / 字节 | `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB` / 58406 | 同 |
+| `covers` / `url:null` | 335 / 1 | 同 |
+| 五列表计数 / `browsing` | `[409,30,16,1,1]` / 1 | 同 |
+| 宿主队列 | 33 行，无尾换行 `A143DB2867DD3A79F88A1B10543E7F9ABDC922EABCB2882C37238F810EA29E05` | 同 |
+
+### 观测限制
+
+1. 只测了**一行**（首屏最靠下可见行）。列表没有真的滚到底：`scrollTop` 仍是 0；再往下滚会换渲染的行，本轮未覆盖。
+2. 「可用下界」取的是播放条 `.player-container` 的上沿 830，而不是 `innerHeight` 912——因为播放条 `position:fixed; z-index:98` 且其祖先层叠上下文会把菜单 z1000 关进去（第四轮已证），视觉上 830 以下都不可用。
+3. 只做了 `elementFromPoint` 命中测试，**没有真的点 5 个子项**（点了就写列表，实点在第五段做）；因此"可点"是"命中测试可点"，不是"点击已落地"。
+4. `pluginAppearedMs 1250 ms` 受 250 ms 轮询粒度影响，是区间值不是精确值。
+5. 数字都是本机值（dpr 1.25、1536×912、Electron 42.11.18 / moekoe 1.7.2）。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（目标行 + 插件项 + 子菜单 + 5 项命中链 + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\f51-bottom-row.json` | 4340 | `7A753E804A87BCE7BDF4C24F157DFDD36BD42CDF571245ABF941E2BC60F3D9F0` |
+| 截图（贴底行右键、子菜单已展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f51-bottom-row.png` | 340052 | `6B1AD947648FACFD2413E245216FC253598E294DDFC8CDE5459DEF03D31E00B6` |
