@@ -1,6 +1,6 @@
 # v1.0.0 发布说明
 
-状态：**v1.0.0 候选**（纯说明文档，不含安装包）。本文件面向使用者，写清这一版能做什么、已知限制、哪些没覆盖、以及验证口径。每条结论都指到票号或 `docs/validation/` 里的具体文档；指不到出处的写「未核对」。
+状态：**v1.0.0**（`integration/multi-playlist` 已完成、PR #52 待合并；本文件是说明文档，不含安装包二进制）。本文件面向使用者，写清这一版能做什么、已知限制、哪些没覆盖、以及验证口径。每条结论都指到票号或 `docs/validation/` 里的具体文档；指不到出处的写「未核对」。
 
 ## 1. 这是什么
 
@@ -72,10 +72,10 @@
 
 ## 5. 验证口径
 
-- **门禁数字**：`npm test` 22 个文件、373 项全绿；`npm run test:all` 24 个文件 / **437 项 / 424 pass / 0 fail / 13 skip / exit 0**（约 192 s）。这组数字取自 **#50 收口那一次**在集成树上的实测（`duration_ms 192544.7162`）；此后 `621b183` 只并入文档改动，**没有重跑**。`#51` 合并后数字会变，届时另行更新。
+- **门禁数字**：`npm test` 22 个文件、**393 项**全绿（本文件定稿时在 `23483a0` 上复跑，`duration_ms 2534.2145`）；`npm run test:all` 24 个文件 / **457 项 / 444 pass / 0 fail / 13 skip / exit 0**。`#51` 合并前在 `implement/ticket-51` 分支上的一次完整运行是 457 / 444 / 0 / 13（`duration_ms 193557.0118`，`docs/validation/ticket-51-playback-author.md` §9.4）；合并后（`23483a0`，`#51d`）复跑同样是 457 / 444 / 0 / 13（`duration_ms 188969.1282`）。
 - **13 条 skip 是什么**：全部是 `test/mv3-session.test.mjs` 的 `retiredPending`（宿主原生「下一首」历史场景，`test/mv3-session.test.mjs:1048`），不是失败、不是缺陷；单独入口 `npm run test:retired` 跑这 13 条，13/13 绿。
 - **真机证据在哪**：`docs/validation/ticket-7c-real-client-install.md`（安装与注入）、`ticket-7d-real-playback-and-system-entries.md`（面板几何、托盘、媒体键、系统项）、`ticket-7g-real-client-round.md`、`ticket-7k-real-client-round.md`（Esc 与回弹）、`ticket-7p-real-round3.md`（Esc 修后复验）、`ticket-7x-batch-real.md`（#37 四格与后续各轮）、`ticket-7x5-real-matrix.md`、`final-acceptance-matrix.md`（跨票终态表，改判主索引）。
-- **口径**：本版在真实客户端逐项复验，但**复验范围见各证据文档的「未覆盖」/「观测限制」一节**——本文件不复述单项结论，只指路；证据文档里写「未做」「未取证」的，这里不会被写成已通过。
+- **口径**：本版在真实客户端按轮次复验；**覆盖范围与未取证项见 `docs/validation/final-acceptance-matrix.md` 与各轮 `ticket-*` 证据文档**（以各文档的「未覆盖」/「观测限制」一节为准）——本文件不复述单项结论，只指路；证据文档里写「未做」「未取证」的，这里不会被写成已通过。
 
 ## 相关文档
 
