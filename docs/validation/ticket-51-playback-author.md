@@ -577,3 +577,104 @@ const withSinger = (result, row) => {
 - 取红原文时把实现退回 `ff24500` 取证，之后 `git checkout HEAD --` 还原并重跑三个构建脚本，
   再核一次哈希仍与 `HEAD:` 相同（上表即还原后的值）。
 
+
+## 10. 终包真机复验：三个样本全对（2026-11-18 18:29，102489 B）
+
+§9 的构建与打包数字由实现方给出；本节只记**装机与真机复验**，不动前面任何一节。
+
+### 10.1 被测包与装机
+
+- 包：`C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip`，
+  **102489 B / SHA-256 `8D2955F14D868954FCB2A4A9B9AD8375D790AF2CD9379902769725B977049DE1`**，
+  六个条目字节 54850 / 68711 / 107659 / 783 / 12037 / 39389（capability-main / isolated / lists-bundle / manifest / panel.css / worker）。
+- 落盘到 `%APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\` 后逐文件 `ReadAllBytes` + `SequenceEqual`：
+  `ALL_EQUAL=True`；装前六文件（100562 B 包）备份到 `C:\Users\USER\.codex\scratch\moekoe-final2-backup\`
+  （`plugin-dir\` 6 + `extension-storage\` 7 + `config\config.json` = **14 文件**，
+  清单 `MANIFEST-backup-sha256.txt` 自身 `28B710FB378F164594881DCA217B98D4215CEB6314D15C2566B00FA944C568E3`）。
+- 退出与重启：对主窗口 hwnd `3414342` / pid `49404` 发一次 `Ctrl+Q`（`sendKeys ^q`）→ 3 s 内
+  `MoeKoe Music.exe` **0 个进程**、9333 拒连；日志 18:27:47.223–226 四条
+  `卸载插件: 多播放列表` / `累计听歌时长` / `Smart Artist Search` / `插件 IPC 处理程序已注销`。
+  `Start-Process ... --remote-debugging-port=9333` 重启 → 6 个进程，日志
+  **18:29:02.169 `成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`**；
+  page target `BC9914C59E1EBD6F1933EDA3FFB20BB3`、service_worker `A0D6B177EE1692BC0D1AAC1D1BFB465C`。
+
+### 10.2 装前状态（只读 dump）
+
+`lists` 58528 B / 规范哈希 `FBAA78FF7D81B02AA4EB8E8CC46BC547BD6D11D407F11746C75B9BE4471360F4`、
+五列表 `[409,30,16,1,1]`、`browsing 0`、`current 2`；
+`covers` **340** 条（`url:null` 2 条），其中
+`covers["C552DCBA6A86819A54A7C2D9E4046E3D"] = { at: 1794989689175, url: null }`
+——键只有 `["at","url"]`，**没有 `singer`**（就是 §6 记的那种旧版「中毒」负缓存）。
+宿主队列 37 行，当前曲 `独家记忆`。
+
+### 10.3 三个样本
+
+三个样本都在同一条 CDP 连接里，只用宿主 UI 与面板按钮；行/项点击前都用 `elementFromPoint` 命中自检。
+
+| 样本 | 操作 | 播放条原文 | `.player-artist` 元素 | `current_song.author` | 该窗口 `/privilege/lite` |
+|---|---|---|---|---|---|
+| 1 主样本 | 歌单页右键「金山之家」→ 子菜单「列表 5」→ 面板切到列表 5 → 点该行 | `成立措、勒毛索南卓玛 - 金山之家 标准 成立措、勒毛索南卓玛 词 32%` | `成立措、勒毛索南卓玛` | `成立措、勒毛索南卓玛` | **2 行**：`18:32:21.346 [OK] /privilege/lite?hash=C552DCBA6A86819A54A7C2D9E4046E3D` + `18:32:21.429 [OK] /privilege/lite`（无 query，宿主自己播放用的 payload 形） |
+| 2 复播 | 面板再点同一行 | 同上 | `成立措、勒毛索南卓玛` | `成立措、勒毛索南卓玛` | **0 行** |
+| 3 对照 | 面板（列表 5）点「华旦 - 富饶之地」 | `华旦 - 富饶之地 高品 华旦 词 32%` | `华旦` | `华旦` | 3 行，**其中带 `C552DCBA…` 的 0 行**（都是宿主自身的无 query 形） |
+
+开播判定：三样本都是 `progress` 从 `0` 重新推进（样本 1 在 dt=1057 ms 读到 `0.192697`，
+样本 2 `6.009017`，样本 3 `0.219032`），且 `current_song.hash` 与所点行一致。
+
+样本 1 的封面请求次数与票面「应为 1 条」相符：**query 形 1 行**（插件取图）+ 宿主自己 1 行无 query。
+宿主自身那条 `/privilege/lite` 是它播放时走的 payload 形（第 11 轮坑⑪：payload 形对假 hash 也回 OK），
+不计入插件的取图次数。
+
+### 10.4 缓存条目（关键）
+
+| 时刻 | 条目原文 | 键 |
+|---|---|---|
+| 装前（§10.2） | `{ at: 1794989689175, url: null }` | `at, url` |
+| 样本 1 之后 | `{ at: 1794997941349, singer: "成立措、勒毛索南卓玛", url: null }` | `at, singer, url` |
+| 样本 2 之后 | 同上（未再改写，`at` 不变） | 同上 |
+
+这正是 `lists-bundle.js` 里 `poisoned` 分支的行为：`{url:null}` 且无 `singer` 的旧条目按**未命中**处理，
+用同样 600 ms 预算再问一次；取到 `singername` 后写回**带 singer 的负缓存**。
+复播因此一次请求都不发（样本 2 = 0 行），歌手仍从缓存里的 `singer` 带出去。
+
+### 10.5 判定
+
+**通过**（三个样本全对，没有任何一处回落到 `MoeJue`）：
+
+- 样本 1：歌手 `成立措、勒毛索南卓玛`（正是 `/privilege/lite` 的 `singername`，§8 的只读取证）。
+- 样本 2：复播歌手不变，且 `/privilege/lite` **0 行**（负缓存里已有 singer）。
+- 样本 3：队列内歌曲行为没坏，歌手 `华旦`。
+
+### 10.6 观测限制
+
+- `/privilege/lite` 由宿主**主进程**发出，渲染进程的 CDP `Network.requestWillBeSent` 抓不到，
+  计数只能读 `%APPDATA%\moekoemusic\logs\main.log` 的行；区分「插件的 query 形」与「宿主自己的无 query 形」靠 URL 里有没有 `?hash=`。
+- 切歌瞬间 `localStorage['current_song']` 会短暂停留在上一首（样本 1 dt=527 ms 仍是 `独家记忆`，
+  而播放条已经是新歌），所以判据取「`progress`>0 且 `current_song.hash` 等于所点行」的那一刻，不取第一帧。
+- `covers` 由 340 → **341**：本次对 `C552DCBA…` 是**就地重写**（键数不变），多出来的那一条来自宿主自己的播放路径，与封面代码无关。
+- 样本 3 的 3 行 `/privilege/lite` 全是没有 `?hash=` 的宿主形；本机无法把「宿主播放时的那次请求」按 hash 归因（日志行不带 hash）。
+
+### 10.7 状态变化与清理
+
+- 列表 5 由 1 首变 2 首（样本 1 加入「金山之家」），三个样本跑完用面板「移除」按钮清回 1 首
+  （点前 `elementFromPoint(1484,717)` 命中 `BUTTON` 自身，命中后才点）。
+- 清理后：五列表 `[409,30,16,1,1]`、`browsing 0`、`records` 五项与装前**逐项相同**
+  （`痴心绝对` / `爱的供养` / `爱的华尔兹` / `null` / `华旦 - 富饶之地`）、字节 **58528**（与装前同）。
+- `lists` 规范哈希 `FBAA78FF…` → `AC03D3A0C1D7CC736BEAC15B720C4D1AD6E3D87C7454BAA306C2E3A4EBA65E86`：
+  唯一的差异是 `current` **2 → 4**（最后一次播放来自列表 5，插件把「当前列表指针」挪过去了）。
+  这是 UI 指针不是内容；字节数不变、条目与记录都没变。
+- 宿主队列 37 行前后不变（未 `setQueue`、未点「播放全部」、未直写 `localStorage`）。
+
+### 10.8 证据
+
+| 文件 | 字节 | SHA-256 |
+|---|---|---|
+| `51b-pre.json`（装前 dump） | 1465 | `AE01119DC302D43D673820BC79F846539A69D36634563B9F303C3E8A3A707F97` |
+| `51c-three-samples.json`（三样本完整 dump） | 11121 | `5BFEFE25A13205F81F2866667777AA0C21A6D4E4FFC3D725D2C0CF23A519991F` |
+| `51c-cleanup.json`（清理） | 1289 | `C6637C0F1AB8B3E3060575982237D8A4AE27A4E653211F48B1A8C65AEBA32768` |
+| `51c-final-lists.json`（清理后 lists 摘要） | 424 | `D1AEBA62A2E60BA64ABA51BC3800B3C0A3B1058CD0907BDACC5D38504CCCF624` |
+| `51c-s1-artist.png` | 283943 | `12A8415E79DA99D8F67E1CC88EA6810928FFD2113136C8F2ADD33FDFE382236F` |
+| `51c-s2-replay.png` | 290341 | `099487E8EC14A1B63F18145CC101B4722F3D4FEBD24FDF4C12A88BE891C85FC1` |
+| `51c-s3-queue-song.png` | 297410 | `121D00FC8154155B46E6055926B42DF53FDA5775ED9C1999C403AC0C09F7B017` |
+
+全部在 `C:\Users\USER\.codex\scratch\moekoe-7y-artist\`（截图目录同目录之外的
+`C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\`；上表字节数与哈希按该路径实测）。
