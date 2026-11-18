@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createLists } from '../isolated-lists.mjs';
 import { LOCAL_FAILURES, describeSong } from '../adapter.mjs';
+import { coverAnswer as answerOf } from '../cover-store.mjs';
 import { accountFor, emptyRoot } from '../list-store.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -64,7 +65,7 @@ const all = root => { const hits = []; const walk = item => { if (!item.children
 const named = (root, text, tag) => all(root).filter(item => (!tag || item.tagName === tag) && String(item.textContent).includes(text));
 
 // 真 Worker 当存储，假 MAIN 能力层当宿主：面板两端都是真的，只有宿主是桩。
-async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null, hash = '', contextHash = '', contextName = '', contextAnswer = null } = {}) {
+async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = false, failPlay = null, playAcceptedOnly = false, stallPlay = false, holdSave = false, dropPlay = false, dropAction = null, breakLists = false, covers = null, coverAnswer = null, coverBody = null, hash = '', contextHash = '', contextName = '', contextAnswer = null } = {}) {
   const key = 'moekoe-multi-playlist:lists';
   // 封面缓存是**独立**的存储键（票 #27）：它和列表文档互不覆盖，测试要能分别预置。
   const coverKey = 'moekoe-multi-playlist:covers';
@@ -296,9 +297,14 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
         // 取图（#27）：真能力层的三态是 cover / missing / failed，缓存键用**请求**的 hash。
         // 这里照抄那三种形状，默认回 missing（夹具没有封面可给）。
         : message.action === 'cover'
-          ? (coverCalls.push({ ...message.payload }), typeof coverAnswerNow === 'function'
-            ? { ok: true, hash: message.payload?.hash, ...(coverAnswerNow(message.payload) ?? { kind: 'missing' }) }
-            : { ok: true, hash: message.payload?.hash, kind: 'missing' })
+          ? (coverCalls.push({ ...message.payload }), coverBody !== null
+            // 给原始 /privilege/lite 响应体时走**真实的**规则层判定，和真桥（capability-bridge.txt
+            // 里 `{ ok: true, hash, ...coverAnswer(answer) }`）一模一样；
+            // #51 返工要证明的「这次响应什么都不算」只有在规则层参与时才测得到。
+            ? { ok: true, hash: message.payload?.hash, ...answerOf(coverBody) }
+            : typeof coverAnswerNow === 'function'
+              ? { ok: true, hash: message.payload?.hash, ...(coverAnswerNow(message.payload) ?? { kind: 'missing' }) }
+              : { ok: true, hash: message.payload?.hash, kind: 'missing' })
           // #41：MAIN 侧包装捕获到的「最近一次宿主右键的歌曲身份」。拿不到时必须照实说 null
           // （首次右键、或菜单不是从歌曲行开出来的），隔离层据此决定等一等还是什么都不加。
           //
@@ -2123,15 +2129,79 @@ test('an answer with an empty image is remembered as "no cover" and not asked ag
   assert.equal(typeof ui.covers().Z.at, 'number');
 });
 
-test('a negative cache entry suppresses the fetch entirely', async () => {
+// ---- 票 #51 返工（真机）：负缓存只许记「确证没有」，且中毒条目要能自愈 ----
+// 现场（真机文档 §7，commit b46ea1f）：歌「成立措、勒毛索南卓玛 - 金山之家」（C552DCBA…）点播后
+// 播放条仍是 `MoeJue`。那一次 /privilege/lite 只回了 [OK]（无 image、无 singername），
+// 旧规则把它判成 missing，顺手写了 `{at, url:null}` 的负缓存（miss TTL 7 天）——
+// 接口后来恢复了这首歌也不会再被问一次。同页另一首「南措卓玛 - 章盖糌粑」接口给了 singername，歌手正常。
+test('a response that says nothing about the image is not written down as "no cover"', async () => {
   const ui = await panel({
     seed: coverSeed(),
-    covers: { Z: { url: null, at: Date.now() } },
+    coverBody: { status: 1, data: [{}] },
     host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
   });
   await playSecondList(ui);
-  assert.deepEqual(ui.coverCalls, [], '负缓存命中就不许再问一次');
+  assert.equal(ui.coverCalls.length, 1, '这一次确实问了');
+  assert.equal(ui.covers(), undefined, '「这次没说」不等于「没有」：一个字段都不许写进缓存');
   assert.equal(ui.plays[0].img, undefined);
+});
+
+test('an explicitly empty image is still recorded as "no cover", as before', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    coverBody: { status: 1, data: [{ info: { image: '' } }] },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.covers()?.Z?.url, null, '明确空串仍然是可信的「确实没有」');
+  assert.equal(typeof ui.covers().Z.at, 'number');
+});
+
+test('a poisoned negative entry without a singer is retried once and healed', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: null, at: Date.now() } },
+    coverAnswer: () => ({ kind: 'cover', url: COVER_URL, author: '任贤齐' }),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.coverCalls.length, 1, '中毒的旧条目要再试一次，不能永远不问（只一次，与没缓存时一样）');
+  assert.deepEqual(
+    ui.plays,
+    [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', img: COVER_URL, author: '任贤齐' }],
+    '这次拿到的歌手要一起交给宿主'
+  );
+  assert.equal(ui.covers().Z.url, COVER_URL, '取到就覆盖旧的负缓存');
+  assert.equal(ui.covers().Z.singer, '任贤齐');
+});
+
+test('a poisoned entry that still cannot be resolved is left alone, not re-poisoned', async () => {
+  const at = Date.now() - 60_000;
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: null, at } },
+    coverBody: { status: 1, data: [{ info: null }] },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.coverCalls.length, 1, '还是要试一次');
+  assert.equal(ui.covers().Z.at, at, '取不到就保持原样：不写新的负缓存，也不刷新时间戳');
+  assert.equal(ui.plays[0].img, undefined);
+});
+
+test('a negative entry that already carries a singer is still a hit', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: null, at: Date.now(), singer: '俞灏明' } },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.deepEqual(ui.coverCalls, [], '有 singer 的负缓存仍然是命中：封面没有，歌手已经有答案了');
+  assert.deepEqual(
+    ui.plays,
+    [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', author: '俞灏明' }],
+    '歌手照样交给宿主，不需要再问一次'
+  );
 });
 
 // ---- 票 #51（7y）：播放条的歌手 ----

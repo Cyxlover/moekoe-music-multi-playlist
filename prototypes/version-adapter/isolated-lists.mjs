@@ -119,7 +119,12 @@ export function createLists({ capability, worker }) {
   async function coverFor(hash, name, source) {
     if (source !== 'online') return null;
     const cached = cachedCover(hash);
-    if (cached) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
+    // #51 返工（真机 §7）：`{url:null}` 且没有 singer 的条目是旧版本写歪的「中毒」负缓存——
+    // 它当时记的是「这次响应什么都没说」，不是「确实没有封面」。这种条目按未命中处理，
+    // 照常用同样的 600ms 预算再试一次（只一次）；取到就覆盖，取不到也不写新的负缓存。
+    // 带 singer 的负缓存不在此列：那是接口明确给出的歌手，没有理由再问一遍。
+    const poisoned = cached !== null && cached.url === null && !cached.singer;
+    if (cached && !poisoned) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
     return fetchCover(hash, name);
   }
 

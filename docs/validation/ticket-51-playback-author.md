@@ -274,3 +274,78 @@ $ npm run test
    真机上如果 ①②③ 都拿不到歌手而右键载荷里其实有，这条是下一个可做项。
 7. **真机未验证**：本票只做到隔离验证（复制运行时 + 模拟宿主）。真机上「从面板点歌单页的歌、
    看播放条歌手」由主协调代理另派复验。
+
+## 7. 真机验证（2026-11-18）
+
+> 本节由主协调代理派出的真机验证追加，§1–§6 一字未改。被测包就是 §5 重打包的那一个（100562 B），装在真实客户端里，不是复制运行时。
+
+### 7.1 环境与包
+
+- 客户端：`E:\酷狗音乐概念版\MoeKoe Music\MoeKoe Music.exe --remote-debugging-port=9333`，主进程 pid 49404，CDP page target `74199771A8F29CAD377B94AA27A13CF5`；`main.log` 16:07:21.808 `成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`。
+- 包：**100562 B**，SHA-256 `3B29400E7F10EB56A907F8A794E9A298533F0AEDAA4B907CC0AE09ED318CCB60`。解包六条目与 §4/§5 一致：`capability-main.js` 53494 `E5AA43797A88514AAE297276D6814E4D537822D09889B45296EDCE7A536DE577`、`isolated.js` 68711 `9D06E02A4C870D93F5C63053AC70B329073C78C3673DAF939137ED4F6B9ABAF6`、`lists-bundle.js` 105727 `B04FE89559DBCA85A01BFC3E312D57AF82DE251EE0E274D0249CA570C271CFC6`、`manifest.json` 783 `FB53BDD2…`、`panel.css` 12037 `1E9AE406…`、`worker.js` 38033 `3213B3AA…`；覆盖后逐文件 `SequenceEqual` 全等。
+- 装前备份 14 文件（`.codex\scratch\moekoe-7y-artist-backup\`，清单 SHA-256 `2956D9B4…`）。退出用宿主 `Ctrl+Q`（日志 16:05:12 四条卸载/注销，5 s 内进程归零），没有按路径杀进程。
+- 装前基线：`lists` `C3442ACD…`/58403 B、`browsing 0`、五列表 `[409,30,16,1,1]`、`covers` 336（`url:null` 1 条）、宿主队列 34 行 / 2091 B / `278E988D…`。
+
+### 7.2 主场景：右键加入 → 面板点播 → 播放条歌手
+
+歌单页 `#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`，右键行 → 悬停「添加到播放列表」→ 点某个列表；再在面板里点那首。同一路径跑了两个样本：
+
+| 样本 | 加入 | 点播后播放条原文 | artist 元素 | 该次 `/privilege/lite` | `covers[hash]` |
+| --- | --- | --- | --- | --- | --- |
+| `成立措、勒毛索南卓玛 - 金山之家`（`C552DCBA6A86819A54A7C2D9E4046E3D`） | 列表 5 | `成立措、勒毛索南卓玛 - 金山之家 标准 MoeJue 词 32%` | `MoeJue` | 2 行，其中 `?hash=C552DCBA…` **1** 行 | `{at:1794989689175, url:null}` |
+| `南措卓玛 - 章盖糌粑`（`F274043248D4420D81720141C758979E`） | 列表 4 | `南措卓玛 - 章盖糌粑 FLAC 南措卓玛` | `南措卓玛` | 3 行，其中 `?hash=F2740432…` **1** 行 | `{at:1794990447923, singer:"南措卓玛", url:"http://imge.kugou.com/stdmusic/480/20190707/20190707162937410456.jpg"}` |
+
+判定：**修复在「接口给出 `singername`」的曲目上生效**——第二个样本的播放条歌手就是歌单页显示的歌手，封面与歌手来自同一次 `/privilege/lite`；第一个样本命中的是 §6 第 1 条已登记的限制：那次 `/privilege/lite` 只回 `[OK]`，既无 `image` 也无歌手字段，隔离层按「不知道」不传 `author`，宿主回落到文件元数据里的 `MoeJue`。
+
+宿主队列侧旁证（同一次点播后被宿主追加的两条）：`F2740432…` 那条 `author:"南措卓玛"` 且有 `img`；`C552DCBA…` 那条 `author` 字段缺失、`img` 也缺失。
+
+**新发现的后果（建议补进 §6，本轮只记录不改代码）**：`C552DCBA…` 那次失败同时写了一条**负缓存** `{at, url:null}`，条目里没有 `singer`，miss TTL 7 天。这 7 天内同一 hash 再点播会命中负缓存直接返回 `{url:null, singer:undefined}`，**即使接口恢复也仍回落 `MoeJue`**。
+
+### 7.3 对照：宿主队列里已有的歌
+
+点面板「华旦 - 富饶之地」（`5484366036DA2085CAC3C9C3EF815682`，宿主队列里有、`author` 是「华旦」）→ 播放条 `华旦 - 富饶之地 高品 华旦`、artist `华旦`；该窗口 `/privilege/lite` 只有 1 行且**无 query**（封面早已缓存，没再取）。→ 通过。
+
+### 7.4 断网降级（同一条 CDP 连接）
+
+`Network.emulateNetworkConditions{offline:true}` 后三段验证：`navigator.onLine === false`、`fetch` 抛 `Failed to fetch`、`Image` 触发 `error`。随后点面板「爱的华尔兹」（`3C7962FEA63A0460149AC438FB595124`，**不在宿主队列**；`covers` 里有该 hash 的 `singer:"俞灏明"`）：
+
+- 播放条立刻变成 `爱的华尔兹 俞灏明`，**歌手正确、没有回落 `MoeJue`**；
+- 但 `player_progress` 恒 `"0"`（17.5 s / 70 次采样），`current_song` 一直是上一首 → **没开播**；
+- 该 hash 的 `covers` 条目没有被改写成 `url:null`（仍是带 `singer` 的命中条目），无脏写。
+
+恢复联网后再点同一首：`current_song` 变 `3C7962FE…`、`img` 拿到 `…/stdmusic/480/20200620/20200620075027992850.jpg`、`progress` `0 → 0.995864` 前进、artist `俞灏明`。→ 播放与歌手都正常。
+
+**与 §6 第 2 条的措辞差异**：那条写「离线/超时…既不写缓存也不编歌手，**播放照常**」。真机看到的是离线时**点播不会开播**（进度恒 0），歌手因为命中缓存所以没回落。开播失败来自宿主取流要联网，与 `author` 这条链路无关；但文档原话与真机不符，建议按实测改写。
+
+### 7.5 清理
+
+只用面板「移除」按钮（点前 `elementFromPoint` 校验命中自身）：列表 4「南措卓玛 - 章盖糌粑」2→1、列表 5「成立措、勒毛索南卓玛 - 金山之家」2→1；五列表条数回 `[409,30,16,1,1]`，`browsing` 回 `0`（老歌）。
+
+整库规范哈希**不等于**装包前值：`C3442ACD…`/58403 B → **`FBAA78FF7D81B02AA4EB8E8CC46BC547BD6D11D407F11746C75B9BE4471360F4`/58528 B**。可见差异只在 `accounts.[REDACTED_ACCOUNT_ID].records`：`[痴心绝对, 情非得已→爱的供养, 向日葵的微笑→爱的华尔兹, null, null→华旦 - 富饶之地]`（插件按设计的播放记录），另 `covers` 336→340（三个新命中 + 一条负缓存）。
+
+**观测限制**：装包前只留了 `lists` 的哈希/字节/条数/`records` 摘要，没有留全文，所以「其余字段逐字节未动」无法直接证明；能确定的是五列表条数与浏览位置已回基线、可见差异集中在 `records`。
+
+### 7.6 本轮对客户端状态的副作用
+
+- 播放模式仍是上一轮（#45）通过宿主 UI 改成的「顺序播放」（`player_playback_mode = "3"`），本轮没改回。
+- 宿主队列由宿主在每次点播后自行追加：34 → **37 行**（新增 `C552DCBA…`、`F2740432…`、`3C7962FE…` 三条）；本轮没有写队列、没有调 `setQueue`。
+- 我用 CDP 高频轮询期间，面板短暂显示过「播放失败／操作失败：与页面通信超时，请刷新页面后重试」，随后自行消失；按观测噪声记录，不作缺陷。
+
+### 7.7 证据
+
+落盘目录 `C:\Users\USER\.codex\scratch\moekoe-7y-artist\`：
+
+| 文件 | 字节 | SHA-256 |
+| --- | --- | --- |
+| `51-pre.json` | 1298 | `DA859EAB82F544611F11983D4500383053B874CEC0878A145827D0B840E10A5C` |
+| `51-main2.json` | 19348 | `4E14970E84D1863F64643936996A794B5DBEF5981D22C0544D308CC74F184978` |
+| `51-main-artist2.png` | 286424 | `B67DD213E4D9822D2F772D0057AEA2FE4E83E9873B9E7390D3F03569A6D75C0B` |
+| `51-s1b.json` | 5202 | `0B2C70A2E231E0FA3F3FBCB6DD69847349042B3606169F8E7D82C650B096134A` |
+| `51-s1b-added-song-ok.png` | 302594 | `736507D8CB4B408C1B9316568F17A491E6160713609166B231258F69FB6C357D` |
+| `51-s2b.json` | 4722 | `FC7ED2A9B2147B44253754D6F023CB9C518259004532E1E3F1635DD316F8B4FE` |
+| `51-s2b-queue-song.png` | 297246 | `4772C76F3C991CB7A34DFADB874F966EB023A7A4CF82C4F60DD6F4B6EA86DB06` |
+| `51-s3b-offline.json` | 11892 | `A1490B28CB1CD63579D9F07B89C6619520F43BA54E3A6DFE8371BD84E569A90E` |
+| `51-s3b-offline-missing-song.png` | 313610 | `AF919132F1C8FA4D6308DE41983F9A4AD01470D794D290CB6651FE3AAA356B42` |
+| `51-s3b-online-retry.png` | 313868 | `C3873F27B159ADD1B7DB0B8F9B4E0B404502533CCC681F8963F4E8328BFF1509` |
+| `51-cleanup2.json` | 3969 | `17A999008D43DAC8B19795D44CA5E4DB23209837B05771D54ADA93E6288DBA55` |
+| `51-cleanup-final2.png` | 317746 | `BB6B5B06DFF6E8807BDA64A2397DA2FBF3B75F846045144DB325DEE53B218785` |

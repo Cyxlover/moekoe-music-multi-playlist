@@ -148,8 +148,12 @@ export function coverAnswer(answer) {
   const row = coverPlain(rows[0]) ? rows[0] : null;
   if (!row) return { kind: 'failed' };
   const info = coverPlain(row.info) ? row.info : null;
-  // info 缺失或 image 缺失/为空：这是「这首歌没有封面」的唯一可信信号。
-  if (!info || typeof info.image !== 'string' || info.image.trim().length === 0) return { kind: 'missing' };
+  // 只有「宿主明确说这一首没有封面」才写负缓存：info 存在，且 image 是明确的空串（含全空白）。
+  // #51 返工（真机 §7）：info 缺失 / info 为 null / 没有 image 键 / image 为 null 或不是字符串，
+  // 都是「这一次没说」——旧版本把它们判成 missing，写出 7 天负缓存，
+  // 于是接口恢复之后那首歌也不会再被问一次，播放条一直显示宿主的兜底歌手。
+  if (!info || typeof info.image !== 'string') return { kind: 'failed' };
+  if (info.image.trim().length === 0) return { kind: 'missing' };
   const url = info.image.trim().replace('{size}', '480');
   // 地址加载不出来也等于没有封面：protocol-relative 在 file 页会解析成 file://，
   // file: 地址与超长地址同样进不了 <img>。这些都稳定复现，所以按 missing 记住，别反复重查。
