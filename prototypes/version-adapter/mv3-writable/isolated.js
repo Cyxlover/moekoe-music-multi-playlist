@@ -923,6 +923,12 @@
     if (!menu || closed || !view || view.ok !== true) return;
     const root = document.querySelector('.context-menu');
     if (!root) { if (menu.active()) { menu.hide(); menuRoot = null; menuContext = null; reportMenu(); } return; }
+    // #41 返工（真机）：我们插进去的那一项本身也是一次 childList 变化，观察器会为它再响一次。
+    // 这一拍不是新的右键：同一个菜单节点、我们的项还在，就只刷新取证——既不重新注入，
+    // 也不能走「身份过期」那条路。否则插件项会在出现约 1s 后把自己删掉（真机实测）。
+    // 注意判据必须看**节点还在不在**：宿主复用同一个 .context-menu 换行时会把我们的项冲掉，
+    // 那时节点不在，仍然要往下问身份，不能拿同一份旧身份继续挂着。
+    if (menuRoot === root && menu.active() && root.querySelector('[data-moekoe-online-menu]')) { reportMenu(); return; }
     menuTickBusy = true;
     try {
       let answer = null;
