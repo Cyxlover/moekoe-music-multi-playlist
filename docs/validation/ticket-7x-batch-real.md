@@ -883,3 +883,71 @@ IMG（rect 840–904，播放条封面）
 | dump（两轮首击/第二击全部读数） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\f49-first-click.json` | 8399 | `5C0810C2575ECDA722812254C00673A355CDB7972D0BBD00B398DEE1C486572F` |
 | 截图（r1 首击菜单展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f49-r1.png` | 339550 | `49A08B8F2AE0280B311EA1228BE7F61E246B3AB93AC0FDA90EC0505A1E4E53F7` |
 | 截图（r2 首击菜单展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f49-r2.png` | 267159 | `2B0E8FA679D35ACD5CBB5813BF585E998127C0C54F4B8FCBDD04F44E727EAD64` |
+
+## 第七轮 · #41 五行身份复验（99100 B 最终包）
+
+**判定：复验通过（覆盖同页连续右键 5 行；跨路由首击不在本格，见第六轮）。** 同一歌单页、同一窗口、**不切页**，连续右键 5 个不同行：**5 个 `context.hash` 互不相同且与各自行曲名逐一对得上**；每行 `capture.calls` 增量都是 **+1**；插件项出现后**持有到 3400 ms 读数时仍在**（`pluginAliveAtEnd` 全 true），**没有任何一帧从 1 回落到 0** —— 上一版"约 1 s 后自己撤掉"的 #41-③ 在本包未复现。
+
+### 方法
+
+- 包与设备同第六轮：99100 B `6834D20E…`，page target `B5824244…`，六文件 51552/67788/104895/783/12037/38033（脚本硬前置 `D41_EXPECT_FILES` 逐字节校验）。
+- 页面：`#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`，扫到 8 行可见，取**前 5 行**（`elementFromPoint(300,y)` 命中 `.track-title-container`，`width>=200 && height>=20`，坐标 = 行左 +120、行垂直中心）。
+- 每行流程：注入页内取样器（capture 阶段 `contextmenu` 记起点 + `MutationObserver` 记 `.context-menu` 与 `li[data-moekoe-online-menu]` 的**状态变化帧**，只在值变化时入日志）→ CDP 受信右键 → **持有 3400 ms** → 读取样器与 `aside.dataset.menu` → 截一张图 → 断开取样器 → **左键点空白 `(760,150)` 关菜单**（宿主菜单不响应 Escape）。
+- 回落判定：取 `firstPlugin` 之后、读数之前的全部帧，只要有 `n === 0 && menus > 0` 就记 `fallback:true`。本次 5 行**一次都没出现**。
+- 计数器：`probe.capture.calls` 是 MAIN 侧累加值，本会话起点 4（第六轮两次首击 + 两次第二击留下的），所以按「本行读数 − 上一行读数」算增量。
+
+### 五行逐行读数
+
+| # | 行文本 | `context.hash` | `context.name` | 宿主菜单出现 | 插件项出现 | `calls` 累计 / 增量 | `asked` | `contextMissing` | 回落帧 | 3400 ms 时仍存活 | `rejected` | 截图 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 富饶之地HQMV | `5484366036DA2085CAC3C9C3EF815682` | 华旦 - 富饶之地 | +2 ms | **+705 ms** | 5 / **+1** | 1 | `false` | 无 | 是 | 0 | `f50-row0.png` |
+| 1 | 金山之家MV | `C552DCBA6A86819A54A7C2D9E4046E3D` | 成立措、勒毛索南卓玛 - 金山之家 | +1 ms | **+421 ms** | 6 / **+1** | 1 | `false` | 无 | 是 | 0 | `f50-row1.png` |
+| 2 | 章盖糌粑SQ | `F274043248D4420D81720141C758979E` | 南措卓玛 - 章盖糌粑 | +2 ms | **+1277 ms** | 7 / **+1** | 1 | `false` | 无 | 是 | 0 | `f50-row2.png` |
+| 3 | 阿则《父母也会变老》SQ | `070B75DF4B2DC47194BC5FAF9EE9BD23` | 彭毛卓么 - 阿则《父母也会变老》 | +1 ms | **+1151 ms** | 8 / **+1** | 1 | `false` | 无 | 是 | 0 | `f50-row3.png` |
+| 4 | 写给环礁的歌VIPSQMV | `5138AB3FA3197C37E087CE9A17080290` | 周毛卡、先巴才让 - 写给环礁的歌 | +2 ms | **+1015 ms** | 9 / **+1** | 1 | `false` | 无 | 是 | 0 | `f50-row4.png` |
+
+- `verdict`：`fiveRows:true`、`allHavePlugin:true`、`distinctHashes:5`、`anyFallback:false`、`callsDeltas:[1,1,1,1,1]`、`pluginAliveAtEnd:true`（5/5）；`asked` 全 1、`rejected` 全 0；`nameMatchesRow` 五项全部 `hit:true`（行文本含 `context.name` 冒号后的曲名，逐行人工核过：富饶之地 / 金山之家 / 章盖糌粑 / 阿则《父母也会变老》 / 写给环礁的歌）。
+- 每行 `probe.capture.rejected` 都是 **0**，`asked` 都是 **1**（不存在"重试后才拿到身份"）。
+- 「取不到身份的行」这一项**本轮没有样本**：5 行全部拿到身份，因此无法在本轮复现"无插件项 + `context` 为 null"的分支；该分支的证据仍以第三轮（55957/95957 B 包上搜索页首行）为准，不因本轮通过而升级。
+
+### 与上一版（95957 B）的差异
+
+| 指标 | 95957 B | 99100 B（本轮） |
+| --- | --- | --- |
+| 插件项出现 | 有（延迟 393–1165 ms） | 有（延迟 421–1277 ms） |
+| 出现后存活 | **约 1 s 后自己撤掉**（#41-③） | **3400 ms 时仍在**（5/5） |
+| 回落帧 | 有（1→0） | **0 帧** |
+| 5 行 hash 互不相同 | 是 | 是 |
+| `calls` 增量 | 每行 +1 | 每行 +1 |
+
+### 零写入核对（本轮全部动作：右键 5 次 + 左键点空白 5 次，未点任何列表项）
+
+| 项 | 装后基线 | 本轮读数 | 同 |
+| --- | --- | --- | --- |
+| `lists` 规范哈希 / 字节 | `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB` / 58406 | 同 | ✅ |
+| 五列表计数 | `[409,30,16,1,1]` | 同 | ✅ |
+| `browsing` / `current` | 1 / 1 | 同 | ✅ |
+| `records` 五槽 | 拯救 / 等一分钟 / 向日葵的微笑 / null / null | 同 | ✅ |
+| `covers` 条数 / `url:null` | 335 / 1 | 同 | ✅ |
+| 宿主队列 | 33 行，无尾换行哈希 `A143DB2867DD3A79F88A1B10543E7F9ABDC922EABCB2882C37238F810EA29E05`，`img` 0/0/33 | 同（带尾换行 `D2FBF69380E4E2B448716BC3CE1ECF52681005019AD6E25712A6AB44C4281656`，全文 2154 B） | ✅ |
+| 当前曲 | —— | `等一分钟` `52ED380B…` `id 34`（**宿主自己播的**，本轮未点播；不算我们写的） | 说明 |
+
+### 观测限制
+
+1. 延迟 421 / 705 / 1015 / 1151 / 1277 ms 都是**本机观测值**（dpr 1.25、视口 1536×912、Electron 42.11.18 / moekoe 1.7.2）；口径是「CDP 派发 `contextmenu` → 首个含插件项的 DOM 变化帧」；**每行只做了一次**，没有重复采样，不能当分布用（同一行第二次右键可能差几百毫秒）。
+2. 「3400 ms 时仍在」只证明**存活到 3400 ms**，不证明"永远不撤"；若后续有更长的自我销毁（例如 10 s），本轮测不到。
+3. 回落检测依赖 `MutationObserver` 只在**值变化**时入日志，若插件项在"同一帧内出现又消失"（中间没有其它 DOM 变化触发回调），理论上会漏；本轮 5 行的 `firstPlugin` 帧之后都有至少 1 帧可读，未出现该边界。
+4. 只测了歌单详情页的前 5 行；搜索页、专辑页、排行榜卡片未在本轮覆盖。**跨路由切换后的首击不在本格**——那一条在第六轮单独验过（换路由后首击有插件项、`calls` 增量 +1）。
+5. 关菜单用左键点 `(760,150)`，该点若恰好命中页面元素可能触发其它行为；本轮 5 次关菜单后队列与存储均未变，未见副作用。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（5 行全部读数 + 时间线 + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\f50-five-rows.json` | 8949 | `EA152D12CFA6F6DDBE859B28A92E5DE12FFF216B4FB7497EAC43BA7EE1CA2E98` |
+| dump（本轮结束后存储/队列快照） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\f50-state-after.json` | 1171 | `6403011E84B53F1B21836ABC52FF3E4A23F754D33BA6B8A1204E3D4ED733295F` |
+| 截图（第 0 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row0.png` | 333576 | `837BFA92F231A2DE1A28F84730AFC050D40CB7B892073B4968A44468EC65F4E5` |
+| 截图（第 1 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row1.png` | 332759 | `205ADD0C95309C3557F01B41CA7E0964004FBB723CDD2BB581B6DF4C2F7905F2` |
+| 截图（第 2 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row2.png` | 329988 | `BC4CB4ECDA4FCEB7B9AC33CD26F10E017A5C2FC24EF49ED4391EE6DD1D3E3F83` |
+| 截图（第 3 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row3.png` | 330886 | `D7D4172D367BD49A0550B341F956DF22CCC86311587EDDFFC56C032CC8744DE6` |
+| 截图（第 4 行菜单） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f50-row4.png` | 333342 | `1A2846E74BC6CEB877EEBCBE33A79C1542C902C95484D0BB732FC4C54E08A3F5` |
