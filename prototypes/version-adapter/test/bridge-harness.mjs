@@ -102,12 +102,23 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
       request: (route, payload) => { requests.push({ route, payload }); return kugouapi(route, payload); }
     };
   }
+  // 票 #49：桥在 document 上挂捕获阶段的 contextmenu，为的是「宿主自己处理这次右键之前」
+  // 就把当前页面的 ContextMenu 实例包上。要观察这件事，夹具得真的能收、能移除 document 监听，
+  // 并且能把一次右键按捕获阶段的顺序跑出来（`fireContextMenu()`）。
+  const docListeners = {};
   const document = {
     location: { origin, protocol: 'http:', pathname: '/index.html', hash },
     querySelectorAll: selector => {
       queries.push(selector);
       if (selector === 'script[type="module"][src]') return [{ src: `${origin}/${BUILD.script}` }];
       return roots === null ? [appRoot] : roots;
+    },
+    addEventListener: (name, fn) => { (docListeners[name] ||= []).push(fn); },
+    removeEventListener: (name, fn) => {
+      const list = docListeners[name];
+      if (!list) return;
+      const at = list.indexOf(fn);
+      if (at >= 0) list.splice(at, 1);
     }
   };
 
@@ -156,7 +167,14 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     };
     poll();
   });
+  // 一次右键的捕获阶段：先按注册顺序跑 document 上的 contextmenu 监听（宿主自己的处理函数
+  // 挂在行元素上、走冒泡，所以这些一定在它之前），再返回「宿主随后会调用的那个方法」。
+  // 测试据此断言「宿主处理之前，方法已经是包装过的」——这正是 #49 那条第一击失败的分界。
+  const fireContextMenu = (event = { type: 'contextmenu', preventDefault() {}, clientX: 40, clientY: 60 }) => {
+    for (const fn of (docListeners.contextmenu || []).slice()) fn(event);
+    return event;
+  };
   // window / listeners / document / appRoot / setMenus 是给「包装与还原」这类测试用的：
   // 它们要在宿主对象上直接观察 openContextMenu 是否还是我们的包装，也要能触发 pagehide。
-  return { ask, plays, pauses, calls, player, requests, fetches, queries, window, listeners, document, appRoot, scene, setMenus, outbox };
+  return { ask, plays, pauses, calls, player, requests, fetches, queries, window, listeners, document, docListeners, fireContextMenu, appRoot, scene, setMenus, outbox };
 }

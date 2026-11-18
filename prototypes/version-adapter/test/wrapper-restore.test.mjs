@@ -178,3 +178,71 @@ test('the wrapper still passes the host arguments through untouched', async () =
   assert.equal(calls[0].hash, 'HASH_A');
   assert.equal(returned, undefined, '返回值原样透传');
 });
+
+// #49（7x9）：路由切换后这一页的**第一次右键必定没有插件项**，第二次 100% 正常。
+//
+// 真机证据是 `capture.calls` 的增量：第一击 +0、第二击 +1 —— 而 `calls` 只可能由我们包装过的
+// openContextMenu 增加，所以第一击是「宿主这次右键根本没经过包装」，不是「包装调用了但载荷没 hash」。
+//
+// 根因：安装时机只有两条——① 隔离层在菜单**已经开出来之后**才来问身份（context 动作）；
+// ② 500 ms 轮询，而它在第一次装成功后就 clearInterval 停表了。换路由后新页面挂的是新实例，
+// 轮询已停，于是新实例要等到「菜单已开出来」才被装 → 第一击必然丢。
+//
+// 修法（本票）：document 上挂**捕获阶段**的 contextmenu，在宿主自己的处理函数（冒泡）之前
+// 同步把当前页面的实例包上。下面这条用例钉的就是这个分界：捕获阶段跑完之后、宿主处理之前，
+// 方法必须已经是包装过的，捕获的必须是这一次右键那一首。
+test('the first right-click after a route change is already wrapped before the host handles it', async () => {
+  const calls = [];
+  const oldPage = menu('旧页面', calls);
+  const newPage = menu('新页面', calls);
+  const harness = bootBridge({ contextMenus: [oldPage] });
+
+  // 旧页面用「问一次身份」把它装好——这一步模拟换路由之前的一切正常。
+  await harness.ask('context', null);
+  assert.notEqual(oldPage.exposed.openContextMenu, oldPage.original, '旧页面先被包装');
+
+  // 换路由：旧实例卸载、新实例挂上。轮询此时早已停表（第一次装成功就停了）。
+  harness.setMenus([newPage]);
+
+  // 这一次右键的捕获阶段：桥应当在这里就把新实例包上，不等隔离层来问身份。
+  const event = harness.fireContextMenu();
+
+  assert.notEqual(
+    newPage.exposed.openContextMenu,
+    newPage.original,
+    '捕获阶段结束时，宿主随后要调用的必须已经是插件包装（否则这一击就是 +0 calls）'
+  );
+
+  // 宿主随后在自己的处理函数里调用它（原来的语义、原来的参数）。
+  const song = { FileHash: 'HASH_FIRST', OriSongName: '第一击那首 - 歌手' };
+  newPage.exposed.openContextMenu(event, song);
+
+  // 隔离层这时才来问身份：拿到的必须是这一次右键那一首，不是上一页留下的。
+  const answer = await harness.ask('context', null);
+  assert.equal(answer.context.hash, 'HASH_FIRST', '第一击的身份必须在这一次右键里就捕获到');
+  assert.equal(answer.context.name, '第一击那首 - 歌手');
+  assert.deepEqual(calls, [{ menu: '新页面', hash: 'HASH_FIRST' }], '宿主原方法照常被调用一次');
+});
+
+test('the capture listener is dropped by the same cleanup that restores the wrapper', async () => {
+  const calls = [];
+  const host = menu('A', calls);
+  const harness = bootBridge({ contextMenus: [host] });
+
+  await harness.ask('context', null);
+  assert.equal((harness.docListeners.contextmenu || []).length, 1, '桥在 document 上挂了一个捕获监听');
+
+  hide(harness);
+
+  assert.equal((harness.docListeners.contextmenu || []).length, 0, '清理之后不再有捕获监听');
+  assert.equal(host.exposed.openContextMenu, host.original, '包装同时按引用还原');
+});
+
+test('a right-click with no reachable host never breaks the hosting menu', async () => {
+  // 宿主还没装配好（连接不上）：捕获阶段必须静默返回，不许抛错、不许拦下这次右键。
+  const harness = bootBridge({ contextMenus: [], roots: [] });
+  const event = { type: 'contextmenu', defaultPrevented: false, prevented: 0, preventDefault() { this.prevented += 1; } };
+
+  assert.doesNotThrow(() => harness.fireContextMenu(event), '拿不到宿主时捕获监听不许抛错');
+  assert.equal(event.prevented, 0, '插件不许拦下宿主自己的右键菜单');
+});
