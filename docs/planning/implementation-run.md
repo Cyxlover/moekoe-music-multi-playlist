@@ -1,7 +1,7 @@
 # 多播放列表 implement-spec 执行记录
 
 日期：2026-11-14 起。用户明确要求主代理选择子代理模型/思考强度，并执行 implement-spec。
-最后更新：2026-11-16（#12 / 7e 收口轮）。
+最后更新：2026-11-18（#50 / 7x10 收口轮，集成 tip `b19f4b0`）。
 
 ## 执行边界
 
@@ -19,7 +19,7 @@
 - **#11（7d 真实三来源开播）已合并**：合并提交 `243abbe`（parents `d9b5f81` + `ee0bc52`，618 insertions），证据文档 `docs/validation/ticket-7d-real-playback-and-system-entries.md`（618 行 / §1–§14，文档 tip `ee0bc52`）；合并前后 `test:all` 均 259 / 246 / 0 / 13。
 - **#14（7e-2 宿主队列整体替换时由用户选择目标列表并整份覆盖）已合并**：合并提交 `b43b49a`（implement/ticket-14 @ 97c8a4c）。曾因观测路径顺带写记录（`queueTick()`→`queueOffer()`→`sync()`→`recordNative()`）被退回修复（`323d89f` + `5a2b744`），修好后并入；#16 真机验收 §B 覆盖取消/确认/零写入/过期拒绝。
 - **#15（7f 两条高优先缺陷）已合并** `553e8ee`；**#16（7g 真机轮）`8872156`、#17（7h 选取器交互）`d70a243`（收尾文档更正 `e980ed8`）、#18（7i 播放确认判据）`336c9cc`、#19（7j 确认守卫测试）`42b1c9f` 均已合并**。两条缺陷只在隔离/规则层验证，真机复验在 #20。
-- **#20（7k 真机轮）已完成**：A–M 节收尾；矩阵 §2.5 的四项待回填（`Esc` 真取消、拒绝提示真机可读、半断网真机不写记录、联网真机开播才写记录）**已全部回填为真机通过**。其中 §C.6 发现的「取消后弹窗自己重开」缺陷由 #21（7l）修复，并由 7p `§3.1` 三轮真机复验不复发。**注意：7k 的 M 节目前只在 `implement/ticket-20` 分支（`bbb7c05`/`2fa9c4d`/`d057d2b`），尚未合入集成分支。**
+- **#20（7k 真机轮）已完成**：A–M 节收尾；矩阵 §2.5 的四项待回填（`Esc` 真取消、拒绝提示真机可读、半断网真机不写记录、联网真机开播才写记录）**已全部按真机证据回填**（证据见 `docs/validation/ticket-7k-real-client-round.md` §A–§H 与 `docs/validation/ticket-7p-real-round3.md`；矩阵 §2.5 已按这些读数改判）。其中 §C.6 发现的「取消后弹窗自己重开」缺陷由 #21（7l）修复，并由 7p `§3.1` 三轮真机复验不复发。**注意：7k 的 M 节目前只在 `implement/ticket-20` 分支（`bbb7c05`/`2fa9c4d`/`d057d2b`），尚未合入集成分支。**
 
 > **回填进度**：矩阵已完成四轮回填。第一轮 `6d18055`（第 8、45 条升 L4，TD10 改「部分做到」）；第二轮 `ee0bc52`（托盘、同名不同 hash、条目级取证升 L4，跨来源同 hash 判不适用，第 23、57 条移出待定，第 66 条改判「未通过」）；第三轮（#14–#19 全部合并）把第 56 条升为「通过」、第 66 条升为「部分通过」，四态 66 / 12 / 0 / 0；**第四轮（#20 7k 真机）把第 66 条升为「通过」并把 §2.5 四项全部回填，四态 67 / 11 / 0 / 0，实现决策 20 / 3。** 仍未真机覆盖的只剩真实重启恢复、真实文件权限失效、真实云盘鉴权失效（影响 TD10 与第 62/68/69 条）。
 
@@ -40,20 +40,25 @@
 | #11（7d） | 真实三来源开播与系统控制入口 | **`243abbe`**（parents `d9b5f81` + `ee0bc52`） | `ticket-7d-real-playback-and-system-entries.md`（618 行 / §1–§14，文档 tip `ee0bc52`） | 合并前后均 259 / 246 / 0 / 13 skip | 三来源真实开播 + 托盘/全局快捷键通过；真实重启恢复、文件权限失效、云盘鉴权失效未覆盖；§12 移交 9 条（4 缺陷 + 5 观察项），2 条高优先由 #15 承接 |
 | #14（7e-2） | 宿主队列整体替换时用户选目标列表并整份覆盖（承接第 56 条后半） | **未合并**（分支 `implement/ticket-14`，6 片代码 + 证据文档均已提交 @ `ab4d508`；回归修复 `323d89f` + `5a2b744`） | `ticket-7e2-queue-adoption.md`（194 行） | 退回前 `test:all` 抓到必现回归；修复后待重跑 | 观测路径 `queueTick()→queueOffer()→sync()` 顺带写记录导致 `writable-lifecycle` 的 `records` 漂移；退回修复中，第 56 条保持「未通过」 |
 | #15（7f） | 修复真实客户端验收发现的两条高优先缺陷（断网误报成功、`LIMITS.hash` 64 vs 128） | **`553e8ee`** | `ticket-7f-defect-fixes.md`（283 行） | —（隔离/规则层） | 两条已修（隔离验证）；真机复验在 #20；另三条只登记不修 |
-| #20（7k） | 真机轮：Esc / 拒绝提示 / 半断网 / 联网写记录 | **已完成**（分支 `implement/ticket-20`：`d057d2b` + `2fa9c4d` + `bbb7c05`；M 节未合入集成分支） | `ticket-7k-real-client-round.md`（分支内 1205 行 / §A–§M；集成分支内 729 行 / §A–§H）+ `ticket-7p-real-round3.md`（348 行，Esc 不回弹复验） | —（真机） | 四项全部回填为真机通过，见矩阵 §2.5；§C.6 缺陷由 #21（7l）修复并由 7p `§3.1` 三轮复验 |
+| #20（7k） | 真机轮：Esc / 拒绝提示 / 半断网 / 联网写记录 | **已完成**（分支 `implement/ticket-20`：`d057d2b` + `2fa9c4d` + `bbb7c05`；M 节未合入集成分支） | `ticket-7k-real-client-round.md`（分支内 1205 行 / §A–§M；集成分支内 729 行 / §A–§H）+ `ticket-7p-real-round3.md`（348 行，Esc 不回弹复验） | —（真机） | 四项全部按真机证据回填，见矩阵 §2.5（证据：`docs/validation/ticket-7k-real-client-round.md` §A–§H、`docs/validation/ticket-7p-real-round3.md`）；§C.6 缺陷由 #21（7l）修复并由 7p `§3.1` 三轮复验 |
 | #21（7l） | 选取器 Esc 取消后弹窗自己重开（#20 §C.6 发现） | 修复已落地并由 7p §3.1 真机复验 | `ticket-7p-real-round3.md`（348 行）§3.1 | —（真机） | 三轮不同 queueKey 均 +100 ms 关闭、10 s 内 5 次采样不复发；会话层/面板按 queueKey 作废在飞观测（修复提交 `ea83661`/`6670560`/`ff403e3`） |
 | #19（7j） | 给 #18 的三条防御分支补测试 | **`42b1c9f`** | `ticket-7j-confirm-guards.md`（149 行） | —（纯 Node 隔离） | 只补测试、不改行为；不构成任何条目上调依据 |
 | #18（7i） | 播放确认判据改为「真出声且位置递增」 | **`336c9cc`** | `ticket-7i-play-confirmation.md`（376 行） | —（隔离/规则层） | 修断网假成功与记录早写；真机复验在 #20 |
 | #17（7h） | 选取器交互修复（Esc、拒绝提示、文档对齐） | **`d70a243`**（收尾文档更正 `e980ed8`） | `ticket-7h-picker-interaction.md`（254 行） | —（隔离/规则层） | 三处现场已修；真机复验在 #20 |
 | #16（7g） | 真实客户端复验轮（#14 选取器 + 两条缺陷） | **`8872156`** | `ticket-7g-real-client-round.md`（498 行） | —（真机轮） | 选取器取消/确认/零写入/过期拒绝均【真】通过；缺陷 1（断网假成功）现场未通过 → #18 |
+| #46（7z） | 删除无人调用的 `adapter.clear()` 死方法与两条依赖它的测试 | `76cd36d` | `ticket-7z-dead-clear.md` | —（本票只跑了 `npm test` 349 / 349 pass / 0 fail） | 产品清空唯一路径仍是 `requestClear`→`confirmClear` 两步确认，未受影响 |
+| #47 | 矩阵引用从 `文件:行` 改成符号锚点 | `8c1d891` | `matrix-citation-anchors.md` | —（纯文档，未重跑门禁） | 矩阵内产品代码 `文件:行` 引用 71 → 0 处；65 个唯一符号锚点逐一 `Contains` 命中、0 缺失 |
+| #48 | README 终稿：§7 逐条改判、§9 数字换实测、新增 §8 已知限制汇总 | `2a7dcd1` | `prototypes/version-adapter/README.md` §7–§10（本票只改 README） | 422 / 409 / 0 / 13（#48 树实测） | 六条改判均指到 `docs/validation/` 具体文件与小节；新增 11 条已知限制；README 内越界词 0 命中 |
+| #49（7x9） | 换路由后本页第一次右键没有「添加到播放列表」 | `17901de` | `ticket-7x9-first-menu.md` | 425 / 412 / 0 / 13 | 改在捕获阶段先包装宿主菜单；真机两轮首击 `capture.calls` 增量均 +1 |
+| #50（7x10） | 贴底右键插件项被播放条盖住、子菜单末两项点不到 | `b19f4b0` | `ticket-7x10-reachable-clamp.md` | 437 / 424 / 0 / 13 | 改用命中测试求下界；贴底行插件项与 5 个列表项逐项可点 |
 
 ## 测试与生成物基线
 
-- `npm test`：**13 个文件 / 196 项 / 196 pass**（纯 Node，数据规则与打包校验）。
-- `npm run test:all`：**15 个文件 / 259 项 / 246 pass / 0 fail / 13 skip**（串行 `--test-concurrency=1`，含生产前端隔离场景）。
-- 13 条 skip 全部是 `test/mv3-session.test.mjs` 的 `retiredPending`，每条带 `reason`，对应 2026-11-15 用户取消插件待播。**它们不是缺陷、不是待办。**
-- **`test:all` 是人工维护的显式文件名清单，没有自动发现。** 只写 `test/*.test.mjs` 而不改 `package.json`，全份入口会静默漏掉它（#5 §6 限制 6、#6 限制 8、#9 限制 3 三票重复登记）。当前清单与磁盘 15 个文件逐名一致（#12 §5.3 已核对）。
-- 生成物同步用 `git hash-object`（LF blob）判定，**不要用磁盘 SHA-256**（`core.autocrlf=true`，工作树是 CRLF）。改 `adapter.mjs`/`list-store.mjs`/`isolated-lists.mjs`/`menu-lists.mjs` 后必须重跑 `node build-isolated.mjs`；改 `worker-bridge.txt` 重跑 `build-worker.mjs`；改 `capability-bridge.txt` 重跑 `build-main.mjs`。
+- `npm test`：**22 个文件 / 373 项 / 373 pass / 0 fail / 0 skip**（纯 Node，数据规则与打包校验）。2026-11-18 在 `implement/ticket-38` 树上**实测**（`duration_ms` 3166.8124）。`test` 清单是 22 个文件，比磁盘的 24 个少 `mv3-session.test.mjs` 与 `prepare-runtime.test.mjs` 这两条要 Electron 的用例，它们由 `npm run test:mv3` 承担。
+- `npm run test:all`：**24 个文件 / 437 项 / 424 pass / 0 fail / 13 skip**（串行 `--test-concurrency=1`，含生产前端隔离场景）。数字出处是**集成树 `b19f4b0` 的门禁实测**（`duration_ms` 192544.7162），**不是本轮复跑**：复跑需独占复制运行时，本轮直接引用集成树门禁。
+- 13 条 skip 全部是 `test/mv3-session.test.mjs` 的 `retiredPending`，每条带 `skip` 原因（`用户已取消插件待播，保留历史证据但停止实验`），对应 2026-11-15 用户取消插件待播。**它们不是缺陷、不是待办。** 这 13 条不再永久死掉：`npm run test:retired` 会置 `MOEKOE_RETIRED_SESSIONS=1` 并用 `--test-name-pattern=^retired:` 过滤，只跑这 13 条；实测 13 / 13 pass、约 42 s（`docs/validation/ticket-7y-retired-sessions.md:97`，`duration_ms` 41981.2453）。
+- **`test:all` 是人工维护的显式文件名清单，没有自动发现。** 只写 `test/*.test.mjs` 而不改 `package.json`，全份入口会静默漏掉它（#5 §6 限制 6、#6 限制 8、#9 限制 3 三票重复登记）。当前清单与磁盘 24 个文件逐名一致（2026-11-18 用 `package.json` 的 `test` / `test:all` 两份清单与 `test/*.test.mjs` 逐名比对：无缺、无多余）。
+- 生成物同步用 `git hash-object`（LF blob）判定，**不要用磁盘 SHA-256**（`core.autocrlf=true`，工作树是 CRLF）。重跑映射与 `prototypes/version-adapter/README.md` §10「生成物与打包」的来源表一致：改 `adapter.mjs`/`list-store.mjs`/`cover-store.mjs`/`isolated-lists.mjs`/`menu-lists.mjs` 后必须重跑 `node build-isolated.mjs`；改 `list-store.mjs`/`cover-store.mjs`/`worker-bridge.txt` 后重跑 `build-worker.mjs`；改 `adapter.mjs`/`cover-store.mjs`/`capability-bridge.txt` 后重跑 `build-main.mjs`。
 - 复制运行时必须串行独占：跑 `test:all` 前确认 `MoeKoe*` / `electron` 进程为 0。
 
 ## 分工
