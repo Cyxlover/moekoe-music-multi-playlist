@@ -161,6 +161,36 @@ test('宿主与载荷都没有歌手时，第 4 参必须是 undefined（空串�
   assert.equal(bridge.calls[0].args[3], undefined, '一个空串都不许交给宿主');
 });
 
+// ---- #51 返工二：`/privilege/lite` 给了 singername、只是没有封面 ----
+// 真机现场：`hash=C552DCBA6A86819A54A7C2D9E4046E3D` 的响应是 `body.status 1 / dataLen 1`，
+// `singername = "成立措、勒毛索南卓玛"`，`info.image = ""`。桥的应答只剩 `kind:'missing'`，
+// 歌手在同一条记录里被丢掉了 —— 播放条于是显示宿主的兜底串。
+const COVER_API = body => ({ kugouapi: () => ({ status: 200, body }) });
+
+test('封面应答在 image 为空时也要带上 singername', async () => {
+  const bridge = bootBridge(COVER_API({ status: 1, data: [{ singername: '成立措、勒毛索南卓玛', info: { image: '' } }] }));
+  const answer = await bridge.ask('cover', { hash: HASH, name: '金山之家' });
+  assert.equal(answer.ok, true, answer.error);
+  assert.equal(answer.kind, 'missing', '没有封面这一点不变');
+  assert.equal(answer.url, undefined, '不许编一个封面地址出来');
+  assert.equal(answer.author, '成立措、勒毛索南卓玛', '同一条记录里的歌手要一起带回来');
+  assert.deepEqual(bridge.requests.map(r => r.route), [`/privilege/lite?hash=${HASH}`], '只发一次请求');
+});
+
+test('封面应答没有 singername 时，author 这个键整个不出现', async () => {
+  for (const body of [
+    { status: 1, data: [{ info: { image: '' } }] },
+    { status: 1, data: [{ singername: '', info: { image: '' } }] },
+    { status: 1, data: [{ singername: '   ', info: { image: '' } }] },
+    { status: 1, data: [{ singername: '', info: { image: 'https://img.example/480.jpg' } }] }
+  ]) {
+    const bridge = bootBridge(COVER_API(body));
+    const answer = await bridge.ask('cover', { hash: HASH, name: '金山之家' });
+    assert.equal(answer.ok, true, answer.error);
+    assert.equal(Object.hasOwn(answer, 'author'), false, `没有歌手就不许出现这个键：${JSON.stringify(body)}`);
+  }
+});
+
 test('产品代码里不再出现 fixture 占位符（模板与生成物都要 0）', () => {
   // 这条是防回归：模板与生成物是两份文件，任何一份残留都说明改漏或没重建。
   assert.equal((bridgeTemplate.match(/fixture/g) || []).length, 0, 'capability-bridge.txt 里还有 fixture');

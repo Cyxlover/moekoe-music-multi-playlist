@@ -159,9 +159,42 @@ test('a returned info.image is filled to 480 and keeps the artist', () => {
   assert.equal(coverAnswer(answer({ status: 1, data: [{ info: { image: 'https://imge.kugou.com/stdmusic/240/1.jpg' } }] })).url, 'https://imge.kugou.com/stdmusic/240/1.jpg');
   // 未包裹的 body 也认，免得真机形态与夹具不同时整条通道失效。
   assert.equal(coverAnswer({ status: 1, data: [{ info: { image: TEMPLATE } }] }).kind, 'cover');
-  // 歌手/专辑缺失只是没有，不算失败。
+  // 歌手/专辑缺失只是没有，不算失败。author 键只在真有歌手时出现：
+  // 一条 `author: null` 会让隔离层与桥的应答里带着一个「没有歌手」的键，
+  // 与封面的可选键同一规矩 —— 没有就不出现。
   const bare = coverAnswer(answer({ status: 1, data: [{ info: { image: TEMPLATE } }] }));
-  assert.deepEqual(bare, { kind: 'cover', url: 'http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg', author: null, album: null });
+  assert.deepEqual(bare, { kind: 'cover', url: 'http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg', album: null });
+  assert.equal(Object.hasOwn(bare, 'author'), false, '没有歌手就不许出现 author 键');
+});
+
+test('an empty image still carries the singername that came back with it', () => {
+  // #51 返工二的真机现场：`/privilege/lite?hash=C552DCBA…` 回了
+  // `status 200 / body.status 1 / dataLen 1`，`singername = "成立措、勒毛索南卓玛"`，
+  // 而 `info.image = ""`。旧规则只把 image 判成 missing，把同一条记录里的歌手丢了，
+  // 播放条于是回落到宿主自己的兜底串。
+  assert.deepEqual(
+    coverAnswer(answer({ status: 1, data: [{ singername: '成立措、勒毛索南卓玛', info: { image: '' } }] })),
+    { kind: 'missing', author: '成立措、勒毛索南卓玛' }
+  );
+  // 地址不可用也一样：这条记录里已经有歌手了，没有理由丢掉。
+  assert.deepEqual(
+    coverAnswer(answer({ status: 1, data: [{ singername: '刘嘉亮', info: { image: '//imge.kugou.com/{size}/1.jpg' } }] })),
+    { kind: 'missing', author: '刘嘉亮' }
+  );
+  // singername 缺失、空白、非字符串：不许出现 author 键（不是 null，也不是空串）。
+  for (const row of [
+    { info: { image: '' } },
+    { singername: '', info: { image: '' } },
+    { singername: '   ', info: { image: '' } },
+    { singername: 7, info: { image: '' } }
+  ]) {
+    const verdict = coverAnswer(answer({ status: 1, data: [row] }));
+    assert.deepEqual(verdict, { kind: 'missing' }, JSON.stringify(row));
+    assert.equal(Object.hasOwn(verdict, 'author'), false, JSON.stringify(row));
+  }
+  // 超长歌手名同样不算有值：宿主那边的字段上限是 200，硬塞进去只会被它截断。
+  const long = coverAnswer(answer({ status: 1, data: [{ singername: 'x'.repeat(201), info: { image: '' } }] }));
+  assert.deepEqual(long, { kind: 'missing' });
 });
 
 test('an empty image is a confirmed miss; a response that says nothing is a failure', () => {
