@@ -2134,6 +2134,67 @@ test('a negative cache entry suppresses the fetch entirely', async () => {
   assert.equal(ui.plays[0].img, undefined);
 });
 
+// ---- 票 #51（7y）：播放条的歌手 ----
+// 现场：点播后播放条把歌手显示成 `MoeJue`（宿主自己的兜底串，bundle 偏移 557923）。
+// 宿主只认 currentSong.author，而 `addSongToQueue(hash, name, img, author)` 的第 4 参就是它；
+// 我们一直没交（#22 只在宿主队列里恰好有这一首时才补得上），于是回落到宿主的兜底。
+//
+// 歌手有两个现成的只读取处，都在点播路径上本来就会碰到：
+//   ① 封面缓存里的 `singer`（/privilege/lite 的 singername，命中时零成本）；
+//   ② 这一轮取图响应里的 singername（未命中时顺手拿到，不额外请求）。
+// 两处都没有就是没有：载荷里**不出现** author 键，绝不拿空串或占位符冒充（与 #22 的封面同规矩）。
+test('a cached singer is handed to the host with the play, without another fetch', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: COVER_URL, at: Date.now(), singer: '任贤齐' } },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.deepEqual(ui.coverCalls, [], '缓存命中就不许再发取图请求');
+  assert.deepEqual(
+    ui.plays,
+    [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', img: COVER_URL, author: '任贤齐' }],
+    '歌手与封面一起交给宿主播放条'
+  );
+});
+
+test('the singername from this very fetch is handed to the host too, and only one request is made', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    coverAnswer: () => ({ kind: 'cover', url: COVER_URL, author: '任贤齐' }),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.coverCalls.length, 1, '一次点播只发一次取图，不许为歌手再问一次');
+  assert.equal(ui.plays[0].author, '任贤齐', '响应里的 singername 就是第 4 参');
+  assert.equal(ui.covers().Z.singer, '任贤齐', '同时留在缓存里，下次点播不用再问');
+});
+
+test('没有歌手就一个 author 键都不传：空串等于替用户编了一个歌手', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: COVER_URL, at: Date.now() } },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(Object.hasOwn(ui.plays[0], 'author'), false, '没有歌手时载荷里不许有 author');
+  assert.equal(ui.plays[0].img, COVER_URL, '封面照常给');
+});
+
+test('取图超时只是没有歌手：播放照常，缓存里也不会多出一条脏歌手', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    dropAction: 'cover',
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.plays.length, 1, '超时照样开播');
+  assert.equal(Object.hasOwn(ui.plays[0], 'author'), false, '超时不许编歌手');
+  assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'Z' });
+  assert.equal(outputOf(ui.box), '', '超时不许在结果行留话');
+  assert.equal(ui.covers(), undefined, '超时绝不写缓存（正负都不写）');
+});
+
 test('browsing lists asks for no covers at all: fetching happens only when a song is played', async () => {
   // #31（7u）：用户决定取消后台预热。真机实测（#30）：打开一个 491 首、尚未预热的列表会连发
   // 约 49 次 /privilege/lite、持续约 53 秒 —— 「只在播放时读取就行了」。

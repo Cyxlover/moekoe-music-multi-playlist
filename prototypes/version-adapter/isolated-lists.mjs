@@ -83,7 +83,9 @@ export function createLists({ capability, worker }) {
     } catch { /* 存不下不影响播放：下一次播放再取一遍 */ }
   }
 
-  // 取一次。返回值只有两种：可用的 URL，或者 null（没有封面 / 不知道有没有）。
+  // 取一次。返回 `{ url, singer }`：url 是可用地址（没有封面就是 null），singer 是没有就是 null。
+  // #51（7y）：/privilege/lite 的响应里除了 info.image 还有 singername —— 那是宿主自己用的
+  // 规范化歌手名，取图本来就要发这一次请求，歌手是**顺手**带回的，不额外发第二遍。
   // 只有「明确说没有」（kind === 'missing'）才写负缓存；超时、抛错、ok:false 一律不写——
   // 那些情形分不清是服务器抽风还是真没有，写下去会让这首歌 7 天内都不再被问一次。
   async function fetchCover(hash, name) {
@@ -96,10 +98,16 @@ export function createLists({ capability, worker }) {
     if (accountId !== owner) return null;
     if (!answer || answer.ok !== true) return null;
     if (answer.kind === 'cover' && typeof answer.url === 'string') {
-      await remember(hash, answer.url, answer.author);
-      return answer.url;
+      const singer = typeof answer.author === 'string' && answer.author !== '' ? answer.author : null;
+      await remember(hash, answer.url, singer ?? undefined);
+      return { url: answer.url, singer };
     }
-    if (answer.kind === 'missing') { await remember(hash, null); return null; }
+    // 「确实没有封面」也可能带着歌手名：负缓存条目照样存下歌手，下次点播还能用它（见 coverShape）。
+    if (answer.kind === 'missing') {
+      const singer = typeof answer.author === 'string' && answer.author !== '' ? answer.author : null;
+      await remember(hash, null, singer ?? undefined);
+      return { url: null, singer };
+    }
     return null;
   }
 
@@ -107,10 +115,11 @@ export function createLists({ capability, worker }) {
   // 本地歌与云盘歌**一条都不许问** `/privilege/lite`：那条接口只认在线 hash，
   // 别的来源打过去要么 200 + 空 image（写脏 7 天负缓存），要么把播放白拖到预算用完；
   // 这两种来源的封面由宿主自己的播放入口带（票面「不做」清单：不碰它们的元数据）。
+  // 命中缓存时歌手也一起给出（#51）：缓存条目里的 singer 就是上一次 /privilege/lite 的答案。
   async function coverFor(hash, name, source) {
     if (source !== 'online') return null;
     const cached = cachedCover(hash);
-    if (cached) return typeof cached.url === 'string' ? cached.url : null;
+    if (cached) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
     return fetchCover(hash, name);
   }
 
