@@ -553,8 +553,12 @@ function coverAnswer(answer) {
   const row = coverPlain(rows[0]) ? rows[0] : null;
   if (!row) return { kind: 'failed' };
   const info = coverPlain(row.info) ? row.info : null;
-  // info 缺失或 image 缺失/为空：这是「这首歌没有封面」的唯一可信信号。
-  if (!info || typeof info.image !== 'string' || info.image.trim().length === 0) return { kind: 'missing' };
+  // 只有「宿主明确说这一首没有封面」才写负缓存：info 存在，且 image 是明确的空串（含全空白）。
+  // #51 返工（真机 §7）：info 缺失 / info 为 null / 没有 image 键 / image 为 null 或不是字符串，
+  // 都是「这一次没说」——旧版本把它们判成 missing，写出 7 天负缓存，
+  // 于是接口恢复之后那首歌也不会再被问一次，播放条一直显示宿主的兜底歌手。
+  if (!info || typeof info.image !== 'string') return { kind: 'failed' };
+  if (info.image.trim().length === 0) return { kind: 'missing' };
   const url = info.image.trim().replace('{size}', '480');
   // 地址加载不出来也等于没有封面：protocol-relative 在 file 页会解析成 file://，
   // file: 地址与超长地址同样进不了 <img>。这些都稳定复现，所以按 missing 记住，别反复重查。
@@ -1104,7 +1108,12 @@ function createLists({ capability, worker }) {
   async function coverFor(hash, name, source) {
     if (source !== 'online') return null;
     const cached = cachedCover(hash);
-    if (cached) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
+    // #51 返工（真机 §7）：`{url:null}` 且没有 singer 的条目是旧版本写歪的「中毒」负缓存——
+    // 它当时记的是「这次响应什么都没说」，不是「确实没有封面」。这种条目按未命中处理，
+    // 照常用同样的 600ms 预算再试一次（只一次）；取到就覆盖，取不到也不写新的负缓存。
+    // 带 singer 的负缓存不在此列：那是接口明确给出的歌手，没有理由再问一遍。
+    const poisoned = cached !== null && cached.url === null && !cached.singer;
+    if (cached && !poisoned) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
     return fetchCover(hash, name);
   }
 
