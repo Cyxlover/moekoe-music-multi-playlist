@@ -94,6 +94,49 @@ test('队列与 currentSong 都没有这一首时不传该字段（undefined）�
   assert.equal(args.includes('fixture'), false);
 });
 
+// ---- #51（7y）：隔离层带来的歌手 ----
+// 隔离层只知道封面缓存与 /privilege/lite 的 singername；宿主队列里那一首才是「这首歌在客户端里
+// 是什么样」。票面把优先级定成 ①宿主队列 / currentSong 的真实值 ②缓存里的 singer ③本轮刚取到的。
+// 所以这里钉两件事：载荷里的 author 能补上空缺，且**不覆盖**宿主已有的真实值。
+test('载荷里的 author 补上宿主队列的空缺（第 4 参），封面仍走既有降级链', async () => {
+  const bridge = bootBridge({ queue: [] });
+  const played = await bridge.ask('play', { ...online(HASH, '歌名'), author: AUTHOR });
+  assert.equal(played.ok, true, played.error);
+  const { entry, args } = bridge.calls[0];
+  assert.equal(entry, 'addSongToQueue');
+  assert.deepEqual(args.slice(0, 2), [HASH, '歌名']);
+  assert.equal(args[2], undefined, '没封面就交给宿主的默认分支');
+  assert.equal(args[3], AUTHOR, '第 4 参是隔离层带来的歌手');
+});
+
+test('宿主队列里已有这一首时以宿主为准，载荷里的 author 不覆盖它', async () => {
+  const bridge = bootBridge({ queue: [queueEntry(HASH)] });
+  const played = await bridge.ask('play', { ...online(HASH, '歌名'), author: '缓存里的写法' });
+  assert.equal(played.ok, true, played.error);
+  assert.equal(bridge.calls[0].args[3], AUTHOR, '票面优先级：宿主队列 ①，缓存/现取 ②③');
+});
+
+test('云盘入口的第 3 参同样认载荷里的 author', async () => {
+  const bridge = bootBridge({ queue: [] });
+  const played = await bridge.ask('play', { ...cloud(HASH, '歌名'), author: AUTHOR });
+  assert.equal(played.ok, true, played.error);
+  const { entry, args } = bridge.calls[0];
+  assert.equal(entry, 'addCloudMusicToQueue');
+  assert.equal(args[2], AUTHOR, '第 3 参是歌手 author');
+  assert.equal(args[3], undefined, '没有时长就不传，交给宿主');
+  assert.equal(args[4], undefined, '没有封面就不传');
+});
+
+test('载荷里的 author 也要过形状校验：空串、超长、非字符串一律整条拒收', async () => {
+  const bridge = bootBridge({ queue: [] });
+  for (const author of ['', '   ', 7, 'x'.repeat(201), null]) {
+    const played = await bridge.ask('play', { ...online(HASH, '歌名'), author });
+    assert.equal(played.ok, false, JSON.stringify(author));
+    assert.match(played.error, /unsupported payload/, JSON.stringify(author));
+  }
+  assert.deepEqual(bridge.calls, [], '拒收的载荷一个宿主入口都不许碰');
+});
+
 test('产品代码里不再出现 fixture 占位符（模板与生成物都要 0）', () => {
   // 这条是防回归：模板与生成物是两份文件，任何一份残留都说明改漏或没重建。
   assert.equal((bridgeTemplate.match(/fixture/g) || []).length, 0, 'capability-bridge.txt 里还有 fixture');
