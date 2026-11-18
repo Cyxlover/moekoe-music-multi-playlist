@@ -763,3 +763,65 @@ IMG（rect 840–904，播放条封面）
 | 截图（y=802：贴底行，插件项被播放条盖住，我方子菜单未展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-814.png` | 320744 | `E2FC6A07856647F4660FE75BEC288D9D9270622ED5739A165283EE668CE29C97` |
 | 截图（同一行悬停宿主「添加到歌单」：宿主子菜单溢出 71 px） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d61-host-802.png` | 320051 | `53716EFC07BB2275C94F8D2CFBCDF194AE351BB8954E7061305F00254E6B435E` |
 | 截图（y=602 我方子菜单同上，另一帧） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-664.png` | 324859 | `8738E04C8BAF7D45D4B2FBA72D52A90BFA67C82BA6E2437CC2BB0ECE7CE39733` |
+
+## 第五轮 · 最终包（99100 B）安装与装后零写入
+
+### 装包
+
+| 项 | 值 |
+| --- | --- |
+| ZIP | `C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip`，**99100 B** / `6834D20EC8DDCFDF7F5E3A6DB4B1194979B8CA90EC33E17936A8B9387F2510F4`（与派单值一致） |
+| 解包位置 | `C:\Users\USER\.codex\scratch\moekoe-final-tools\zipx\moekoe-multi-playlist\` |
+| 备份 | `C:\Users\USER\.codex\scratch\moekoe-final-backup\`（`plugin-dir\` 六文件 + `MANIFEST-backup-sha256.txt` 511 B / `7D346B5DF39F68215F9839BD5D6CD8A5E89BC8371CB542278AC99EA3ED25129F` + `RESTORE.md` 2817 B / `61984FA50F61445AA96DC95849FFBA0470156723963E1B8C5235CAE7C380B283`） |
+| 退出 | 对主窗口 hwnd `17373798` 发 `Ctrl+Q`（`sendKeys ^q`）→ 5 s 内带「酷狗音乐概念版」的进程 **0**、CDP 9333 拒连；`main.log` 13:34:07 四条 `卸载插件: 多播放列表` / 累计听歌时长 / Smart Artist Search / `插件 IPC 处理程序已注销`。**没有按路径杀进程。** |
+| 覆盖 | 六文件复制到 `%APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\`，逐文件 `ReadAllBytes` + `SequenceEqual` 与 ZIP 解包件比对 **ALL_EQUAL=True** |
+| 重启 | `Start-Process ... -ArgumentList '--remote-debugging-port=9333'`；`main.log` 13:36:28 `插件 IPC 处理程序已注册` + `成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)`（另有累计听歌时长、Smart Artist Search 两条，非本任务安装，全程只读未动） |
+| 新 page target | `B58242447F778C743CDBCAEC6A7C6A4A`（重启前为 `5C3E81576EE12C68CF902A2455E0C603`） |
+
+装后落盘六文件：
+
+| 文件 | 字节 | SHA-256 |
+| --- | --- | --- |
+| `capability-main.js` | 51552 | `072DD5304BE2E5A371370AB1E3F97F8B0E63EA3DA9CD64DDDD678F0286F9757E` |
+| `isolated.js` | 67788 | `157B1C1B2ED5EA4E5A1B99514343DF150EB2BD504E46CB99B689803E95211E82` |
+| `lists-bundle.js` | 104895 | `3AC758EF67AA056D659D3CE4A5C5291853AC7CEACE9D1392B224CF8D83254A32` |
+| `manifest.json` | 783 | `FB53BDD25529E644A4E5DF18D5CD9F25F466B28B0144A521CA9DC26E63BC1766` |
+| `panel.css` | 12037 | `1E9AE40661565165760B518C5B4A1279CAD364DE29A00A8CB2DB85ACB9BEA4DB` |
+| `worker.js` | 38033 | `3213B3AA68EB89B7DEDC9F55406D6F432851F197A28CE4978BF71B662B42ABC7` |
+
+拍单里 `lists-bundle.js` 期望 104895、`isolated.js` 期望 67788、`capability-main.js` 期望 51552 —— 三项都对上（`manifest`/`panel.css`/`worker` 与前几轮同）。
+
+### 装后七项与装前逐项比：**全部相同**
+
+| # | 项 | 装前（13:33） | 装后（13:37） | 同否 |
+| --- | --- | --- | --- | --- |
+| 1 | `lists` 规范哈希 | `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB` | 同左 | ✅ |
+| 1 | `lists` 字节 | 58406 | 58406 | ✅ |
+| 2 | `covers` 条目数 / `url:null` 数 | 335 / 1 | 335 / 1 | ✅ |
+| 3 | 五列表计数 | `[409,30,16,1,1]`（老歌 / 列表 2 / 列表 3 / 列表 4 / 列表 5） | 同左 | ✅ |
+| 4 | `browsing` | 1 | 1 | ✅ |
+| 5 | `records` 五槽 | 拯救 `8A926A2A…` / 等一分钟 `52ED380B…` / 向日葵的微笑 `1033C3B1…` / null / null | 同左 | ✅ |
+| 6 | 宿主队列 | 33 行 / 2153 B / `A143DB2867DD3A79F88A1B10543E7F9ABDC922EABCB2882C37238F810EA29E05`，img 三态 0/0/33 | 同左 | ✅ |
+| 7 | 日志「成功加载插件: 多播放列表」 | —（退出时已卸载） | 13:36:28.883 出现，id `doiejbiaefndbbonfdbfgiefgalocnhk` | ✅ |
+
+**为什么队列是 33 行而不是上一轮记录的 32 行**：上一轮（第四轮）取证期间宿主自己在连续播放并插入了一条（`id 33 悲喜与共`，见第四轮「写入核对」节）。本轮装前装后都以 **33 行 / 2153 B / `A143DB28…`** 为基线，装包本身对队列零改动（装前装后指纹逐字节相同）。
+
+### 一处探针假象（记下来避免误判）
+
+装后第一次读面板时 `data-ready` 被我按 `JSON.parse(ready).ok === true` 判成 `false`，看着像「插件没就绪」。实际读到原文是：
+
+```json
+{"accountId":"[REDACTED_ACCOUNT_ID]","instance":"9a3288ea-...","lists":[{"index":0,"name":"老歌","count":409,"record":"8A926A2AA287530489A32F842EDA9CEF"},...],"imported":null}
+```
+
+**这个包（99100 B）的 `dataset.ready` 里根本没有 `ok` 键**（95957 B 包有 `ok`）——`ok === true` 恒为 `false` 是探针写法过期，不是插件故障。面板本体正常：`.moekoe-panel__songs > div` 30 行、五个列表表头 `老歌 (409)` / `* > 列表 2 (30)` / `列表 3 (16)` / `列表 4 (1)` / `列表 5 (1)`、`aside` 一个、`.moekoe-panel` 一个。后续各轮改用「读 `lists` 数组与行数」判断就绪，不再用 `ok`。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（装前七项 + 队列逐行） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\final-pre-install.json` | 3674 | `3007704CA0BFB9826FBC626694B9850701037D0ABD627317F49F46FC7FD410D2` |
+| dump（装后七项 + 队列逐行 + aside） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\final-post-install.json` | 3494 | `EFC4FF3379F9FC636A3D4BBFC86ECFF7B05E2BFEA67E9BD1ED6866662E50D945` |
+| dump（队列逐行文本，装前=装后同哈希） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\final-pre-queue.json` / `final-post-queue.json` | 2420 | `E46DB9C895EB4492CF46EA0A67680DDD4752471F8A704B6A3126A0597D84E21B` |
+
+（两个 dump 的文件名以 `x-lib.mjs` 的 `dump()` 实际落盘名为准，本轮实测该函数**会无条件追加 `.json`**：传 `final-pre-install` 得到 `final-pre-install.json`。）
