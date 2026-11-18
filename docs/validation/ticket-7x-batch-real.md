@@ -469,3 +469,81 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 
 - 装后核对发生在**冷页面**（刚启动、停在 `#/`、没有右键过），因此 `dataset.menu` 尚不存在；这不是 #41 行为的数据点，本节不据此下任何 #41 结论。
 - `data-ready.instance` 每次启动都新生成，与 `lists` 存储无关，不能拿来判「是否有写入」。
+
+## 第二轮 · 5 行右键身份与插件项存活复验（`2b0fd31` / 95957 B）
+
+票：#41（含 #41-③ 守卫自我摧毁）。判据（派单原文）：每行等到插件项出现或 3000 ms 超时，记宿主菜单出现时刻 / 插件项出现时刻或 null / 存续时长 / `context.hash`+`name`+`lease` / `capture.calls`+`rejected`+`reason`；**5 行都要出现、hash 逐行正确互不相同、存活到菜单关闭不再约 1 s、`calls` 单调递增、`rejected` 0**。
+
+### 方法（与上一节同一套，窗口加长）
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\d47-observe.mjs`：
+
+- 硬前置 `D41_EXPECT_FILES`：六个落地文件字节与期望逐项比对（capability-main 49598 / **isolated 67788** / lists-bundle 97673 / manifest 783 / panel.css 12037 / worker 38033），六项全 `ok:true` 才运行，并记录各文件 SHA-256。
+- 右键**前**装 `MutationObserver(document.body, {childList, subtree, attributes, attributeFilter:['data-moekoe-menu','class','style']})` + `document` 捕获阶段 `contextmenu` 监听；每次 DOM 变化**当下**抄 `.context-menu` 里所有 `li`、插件项个数、`aside.dataset.menu` 全文（`active` / `root` / `context.hash` / `context.name` / `context.lease` / `contextMissing` / `seen` / `probe.asked` / `probe.ok` / `probe.invocations` / `probe.capture.calls` / `rejected` / `reason` / `keys`）。
+- 右键用 CDP 真实输入（`Input.dispatchMouseEvent` mouseMoved → mousePressed → mouseReleased，button `right`），命中元素 `SPAN.track-title-text`，`closest('.track-title-container')` 为 true，事件 `isTrusted:true`。
+- 每行右键后**持有 3400 ms**（比派单的 3000 ms 上限更久）再读最终态，然后左键点 `(760,150)` 空白关菜单（宿主菜单不响应 Escape），关后再读一次复位情况。
+- 全程只读：不点任何列表项、不写 `chrome.storage`、不碰宿主队列；前后各读一次存储与队列做零写入比对。
+
+### 5 行实测结果
+
+| 行 | 行文本（截断） | `context.hash` | `context.name` | 插件项出现（相对 contextmenu 事件） | 3400 ms 时仍在 | 存活 | `calls` | `asked` | `rejected` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1（y=455） | `富饶之地HQMV 华旦` | `5484366036DA2085CAC3C9C3EF815682` | 华旦 - 富饶之地 | **+393 ms** | 是（`pluginLis:1`） | 直到 3.4 s 未消失 | 1 | 1 | 0 |
+| 2（y=505） | `金山之家MV 成立措、勒毛索南卓玛` | `C552DCBA6A86819A54A7C2D9E4046E3D` | 成立措、勒毛索南卓玛 - 金山之家 | **+1165 ms** | 是 | 直到 3.4 s 未消失 | 2 | 1 | 0 |
+| 3（y=555） | `章盖糌粑SQ 南措卓玛` | `F274043248D4420D81720141C758979E` | 南措卓玛 - 章盖糌粑 | **+970 ms** | 是 | 直到 3.4 s 未消失 | 3 | 1 | 0 |
+| 4（y=605） | `阿则《父母也会变老》SQ 彭毛卓么` | `070B75DF4B2DC47194BC5FAF9EE9BD23` | 彭毛卓么 - 阿则《父母也会变老》 | **+784 ms** | 是 | 直到 3.4 s 未消失 | 4 | 1 | 0 |
+| 5（y=655） | `写给环礁的歌VIPSQMV 周毛卡、先巴才让` | `5138AB3FA3197C37E087CE9A17080290` | 周毛卡、先巴才让 - 写给环礁的歌 | **+576 ms** | 是 | 直到 3.4 s 未消失 | 5 | 1 | 0 |
+
+- 5 个 hash **互不相同**且逐行对应（`distinct:5`、`allDistinct:true`）；`lease` 全部 `{id:"[REDACTED_ACCOUNT_ID]", generation:1}`。
+- `probe.capture.calls` **逐行单调 +1**（1→2→3→4→5），`rejected` 全 **0**、`reason` 全空字符串，说明每一次右键都经过了被包装的 `openContextMenu`。
+- `probe.asked` 全部 **1**：新包里这次一次问准，没有走重试（上一版出现过 `asked:3`）。
+- 每一行 `capture.keys` 都是 `OriSongName,FileHash,fileid,userid,timeLength,cover,mvhash` 七个字段。
+- 每一行的插件项文本都是宿主原有 4 项之后多出的第 5 项 `添加到播放列表`，其子菜单 5 项 `老歌 / 列表 2 / 列表 3 / 列表 4 / 列表 5`，与面板列表名一致。
+- **帧里没有任何一帧出现「插件项从 1 回落到 0」**（`anyGoneBeforeHold:false`）：上一版（95655 B）约 1 s 后自我撤掉的形态在本包**没有复现**。
+
+### 长持有单行（8 s）与截图
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\d48-hold.mjs`（同样硬前置六文件 + 只读）：
+
+- 右键第 1 行后按 400 / 800 / 1200 / 2000 / 3000 / 4000 / 5000 / 6000 / 8000 ms 九次采样：`pluginLis` 自 t=932806 起恒为 **1**，一直保持到 t=939657（**约 6.8 s**），`active` 恒 `true`、`contextMissing` 恒 `false`、`ctxHash` 恒 `5484366036…`、`calls`/`invocations` 恒 6。
+- 截图 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d48-hold-8s.png`：宿主菜单里第 5 项为 `➕ 添加到播放列表 >`，此时菜单已开了约 8 s。
+
+### 零写入核对（操作前后逐项比）
+
+| 项 | 前 | 后 | 结果 |
+| --- | --- | --- | --- |
+| `lists` 规范哈希 | `C9CC0481…EFECB` | `C9CC0481…EFECB` | 同 |
+| `lists` 字节 | 58406 | 58406 | 同 |
+| `covers` 条数 | 335 | 335 | 同 |
+| `covers` 中 `url:null` | 1 | 1 | 同 |
+| 五列表计数 | 409 / 30 / 16 / 1 / 1 | 409 / 30 / 16 / 1 / 1 | 同 |
+| `browsing` / `current` | 1 / 1 | 1 / 1 | 同 |
+| `records` 五个 hash | `8A926A2A…` / `52ED380B…` / `1033C3B1…` / null / null | 同 | 同 |
+| 队列行数 / 字节 / SHA | 32 / 2092 / `BD5627C0…1F2BAB` | 32 / 2092 / `BD5627C0…1F2BAB` | 同 |
+| `img` 三态 | 0 / 0 / 32 | 0 / 0 / 32 | 同 |
+
+`verdict.zeroWrite: true`。这一轮只右键、只读，任何写入都没有发生。
+
+### 新增的观测（本节不下结论）
+
+- **菜单关闭后 `dataset.menu` 不复位**：左键点空白关掉菜单后，`.context-menu` 节点已消失（`menuCount:0`、`pluginLis:0`），但 `aside.dataset.menu` 仍保留 `active:true, root:true` 与最后一次的 `context`（`5484366036…` 华旦 - 富饶之地），此后 1 / 2 / 4 s 采样都不变。这只是面板上的状态字段，**没有观察到它导致错误写入**（零写入已核），是否算缺陷交回 #41 设计方判，本文件不当缺陷记。
+- **每行的帧成对出现**：每一行都是 4 帧，两帧一组（`menuId` 1&2、3&4、5&6、7&8、9&10），而同一帧里 `menuCount` 恒为 1、插件项 0→1 的两次跳变在同一毫秒。推断是宿主每次右键**新建菜单节点**、旧节点在 `MutationObserver` 回调里仍可见（上一节已记 `.context-menu` 每次右键都新建节点）。按节点 id 缓存插件项的实现要按 id 判，不能假定复用。
+
+### 判定
+
+**【真】通过**：5 行全部出现插件项（延迟 393–1165 ms、本机观测值），`context.hash` 5/5 逐行正确且互不相同，`lease` 正确，`calls` 单调递增、`rejected` 0，插件项**存活到菜单关闭**（3.4 s 窗口无回落；单行 8 s 持有仍在），全程零写入。上一版的 **#41-③（约 1 s 后自我撤掉）在本包未复现**。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（5 行逐帧时间线 + 零写入 + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d47-observe.json.json` | 59149 | `DE769FE0B7AF7906A6A5AA246A0631F47E5ED361F68DC858A7ADF1962DF23641` |
+| dump（同上，汇总 + zero + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d47-summary.json.json` | 8377 | `605E529D8012D148B8D09CBFF51FA62F587E836FD63C5973D75D72385D1B69AD` |
+| dump（8 s 长持有九次采样 + 关菜单后状态） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d48-hold.json.json` | 4637 | `74160A7F937C2FAFBBD4A6EB72A37C4EF224E22894A41D6A21D2A07B7BCC4404` |
+| 截图（菜单开约 8 s，第 5 项仍在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d48-hold-8s.png` | 340537 | `D90269F54858624B82EDF71BAED0A2BD9FBF184B304EEE43B6EB953AE28A9E7E` |
+
+### 观测限制
+
+- 延迟数字（+393 / +1165 / +970 / +784 / +576 ms）是**本机观测值**：同一台机器、同一进程、同一页面，不能外推成阈值；第一次右键前 `dataset.menu` 还是上一轮遗留状态（首帧 `asked:3`、`calls:0`），插件项出现后立刻变为 `asked:1`、`calls:1`。
+- 上一节那个教训继续适用：**单点采样会漏掉短命状态**，所以本节改成 MutationObserver 逐帧 + 3.4 s 持有 + 8 s 长持有三重取样，任何一项单独都不足以下结论。
+- `lists` 规范哈希含 `browsing`，本节前后都在「列表 2」（`browsing:1`），比对成立。
