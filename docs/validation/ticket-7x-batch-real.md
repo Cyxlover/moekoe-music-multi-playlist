@@ -3,6 +3,10 @@
 本文件记录在**真实 MoeKoe Music 1.7.2 客户端**上，对 `#37` 第一阶段缺陷所对应修复的复验结果。
 每格单独一节、单独一笔提交；判据来自 `docs/validation/ticket-7x5-real-matrix.md` 第 7 节（A–D 判据表）。
 
+**本文件跨了三个被测包，每节的「被测包」小节各自声明字节与哈希，跨节数据不可混用**：
+§0–§C 与 §B/§A 是 **91552 B** 包（`FF5B13F4…`）；§D 与「第二轮」开头记的是 **95655 B** 包（`6E15C47C…`）；
+「第二轮」之后各节是 **95957 B** 包（`328FB389676DF506457C1EFEDD6D75D46DD1E33663E2D79F92D6916D62485322`，#41-③ 返工）。
+
 ## §0 前置
 
 ### 被测包
@@ -102,7 +106,7 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 | --- | --- | --- |
 | A：宿主切歌后插件面板跟随（≤2 s 出现新曲行，hash 与 `current_song` 一致，`lists`/队列不变） | #33 | 已做，**通过**（三条路径里两条有效；另一条观测无效）+ 零写入**不成立**（见下节「A 格」） |
 | B：贴底行右键、子菜单上移、末项可见可点（submenuRect + 5 个 `li` rect + 逐项 `elementFromPoint` + 实点末项） | #34 | 已做，**缺陷**（见下节「B 格」） |
-| D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | 已做，**部分通过**（连续 5 行身份互不相同且逐行对应、换行跟得上、包装逐次被调用、取不到上下文时不再残留旧身份、零写入；但插件项延迟约 1 s 出现、再约 1 s 自己撤掉 = 缺陷 #41-③）+ 搜索页结果行**未复验** + 写入核验（判据 4）**未跑**（见下节「D 格」） |
+| D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | 已做，**部分通过**（连续 5 行身份互不相同且逐行对应、换行跟得上、包装逐次被调用、取不到上下文时不再残留旧身份、零写入；但插件项延迟约 1 s 出现、再约 1 s 自己撤掉 = 缺陷 #41-③）+ 搜索页与「取不到身份的行」已验（第二击起正常、无身份时不出项且 `context` 为 `null`）+ **缺陷 #41-④：路由切换后第一次右键必定没有插件项**（4 次首击 3 次复现、`capture.calls` 增量 0）+ 写入核验（判据 4）**未跑**（见「D 格」与「第三轮」两节） |
 
 ## B 格（#34 子菜单贴底上移）：缺陷——插件项自己先落到视口外
 
@@ -361,3 +365,401 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 - **未通过**：判据 ① —— 插件项延迟约 1 s 才出现、再约 1 s 自己撤掉（缺陷 **#41-③**，已交回 #41 原设计代理修，修完需复验）。
 - **未复验**：搜索页结果行的右键注入（数据来自假阴性那一版采样）。
 - **未覆盖**：判据 ④ 写入核验。
+
+## 第二轮：装 #41 返工包 `2b0fd31`（95957 B）并核装后零写入
+
+上一轮（95655 B 包）暴露的 #41-③「守卫自我摧毁」交回 #41 原设计代理后，出了新包。本节只记**装机与装后零写入核对**，5 行复验、搜索页、写入核验分别记在后面几节。
+
+### 被测包
+
+- 文件：`C:\Users\USER\.codex\scratch\moekoe-ticket-41-package3\moekoe-multi-playlist-1.0.0.zip`
+- 字节：**95957**
+- SHA-256：`328FB389676DF506457C1EFEDD6D75D46DD1E33663E2D79F92D6916D62485322`
+- 与上一节（95655 B 包）**不是同一个包**，两节数据不可混用：本包 `capability-main.js` 字节未变，`isolated.js` 由 67061 变为 **67788**（修 #41-③ 的守卫）。
+
+解包后六条目（`C:\Users\USER\.codex\scratch\moekoe-7x7b-tools\zipx\moekoe-multi-playlist\`）：
+
+| 文件 | 字节 | SHA-256 |
+| --- | --- | --- |
+| `capability-main.js` | 49598 | `DA2FB1B0546D82497ADDE777AA0055AAC94323598FCAF2A6D9FDDE1D15C7362A` |
+| `isolated.js` | **67788** | `157B1C1B2ED5EA4E5A1B99514343DF150EB2BD504E46CB99B689803E95211E82` |
+| `lists-bundle.js` | 97673 | `3816C8156064EF2B0B470E343991324B7C3A38B5A50E5BF6C9675B8BC808207D` |
+| `manifest.json` | 783 | `FB53BDD25529E644A4E5DF18D5CD9F25F466B28B0144A521CA9DC26E63BC1766` |
+| `panel.css` | 12037 | `1E9AE40661565165760B518C5B4A1279CAD364DE29A00A8CB2DB85ACB9BEA4DB` |
+| `worker.js` | 38033 | `3213B3AA68EB89B7DEDC9F55406D6F432851F197A28CE4978BF71B662B42ABC7` |
+
+### 装前备份
+
+`C:\Users\USER\.codex\scratch\moekoe-7x7b-backup\`：
+
+- `plugin-dir\`：覆盖前的六个文件（即上一节 95655 B 包：`capability-main.js` 49598 `DA2FB1B0…`、`isolated.js` 67061 `ACE4A6FF570AFFF60A784450BFBAC5681812C8214CF374B79EE6DC08F5988741`、`lists-bundle.js` 97673 `3816C815…`、`manifest.json` 783 `FB53BDD2…`、`panel.css` 12037 `1E9AE406…`、`worker.js` 38033 `3213B3AA…`）
+- `MANIFEST-backup-sha256.txt`：506 B，清单自身 SHA-256 `E78684FD9759C163E3E7C7CA34964A10407FFA15075745BD2471C0B512713C41`
+- `RESTORE.md`：2398 B，`6364E89EB897F18FA3F9F3DDC4BD4F566DE6B32AD8C7CE386335EE7784D9AFE1`（最短回滚 = 退出客户端后覆盖六文件再重启；**不在范围**：`E:\酷狗音乐概念版\` 程序目录、宿主 localStorage、`extensions\` 下另外两个第三方插件目录、插件自己的 `chrome.storage`）
+
+### 装前基线（只读）
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\pre-95957.mjs`（只读，用 `Runtime.evaluate {contextId: 插件上下文}` 读 `chrome.storage.local`，用 Pinia `MusicQueue.getQueue()` 读宿主队列）。
+
+| dump | 字节 | SHA-256 |
+| --- | --- | --- |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\pre-95957.json` | 1721 | `9C870DCC58264C761D24041189E899ED244EA4A735670862321EE87A309BB0B2` |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\pre-95957-queue.json` | 2355 | `83CE896E68EA2ABEA2462F7AD1046D435DD76AFCC0F7F7F003E10AD5648D91DF` |
+
+- `lists` 规范 JSON：**58406 B** / `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB`
+- `covers`：335 条（其中 `url: null` 1 条，是历史负缓存，与本轮操作无关）
+- 五个列表：`[老歌 409, 列表 2 30, 列表 3 16, 列表 4 1, 列表 5 1]`；`browsing = 1`；`current = 1`
+- `records`：`[拯救, 等一分钟, 向日葵的微笑, null, null]`；`active {accountId [REDACTED_ACCOUNT_ID], generation 1}`；`imported {accountId [REDACTED_ACCOUNT_ID], done true}`；`version 1`
+- 宿主队列：**32 行 / 2092 B / `BD5627C0E49C6F4E3CAF495242C1C0E9105039237EAE501F22AB47C6511F2BAB`**（无尾换行 `BF7FDC34E8CD9B7A860A9FADB663FB5FD859B27ADF14F3CC51F59174279942C9`）
+- `img` 三态：empty 0 / missing 0 / **http 32**；首条 `归期雨抄 (Live)` `B649C9BBE148167AED7B6E18D4B04E8D`，末条 `你走` `153A5202E6300B26049C319DAC7EE452`
+- 当前曲：`红尘误此生 / 宋晓峰`，hash `9F882DE24A9C98FE3F793B0CECFD3B42`
+
+这七项与派单给定的期望值逐项一致（`lists` 哈希/字节、`covers` 335、五列表计数、`browsing 1`、`records` 五项、队列 32 行/2092 B/`BD5627C0…`）。
+
+### 退出、覆盖、重启
+
+- 退出：对宿主主窗口 hwnd `8198648`（主进程 pid **77932**）发一次 `Ctrl+Q`（`windows_computer_use_keypress`，method `sendkeys`，`sendKeys "^q"`），**没有按路径/名字杀任何进程**。
+- 4 s 后核对：命令行含 `酷狗音乐概念版` 的 `MoeKoe Music.exe` 进程数 **0**；`http://127.0.0.1:9333` 拒绝连接。
+- `main.log` 第 13473–13476 行（10:46:28）：`卸载插件: 多播放列表` / `卸载插件: MoeKoe Music 累计听歌时长插件` / `卸载插件: MoeKoe Smart Artist Search` / `插件 IPC 处理程序已注销`。
+- 覆盖：把解包目录的六个文件 `Copy-Item` 到 `%APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\`（不删目录、不动同级的两个第三方插件目录）；覆盖后逐文件与 ZIP 内条目比 SHA-256，**六项全 True**（`all equal: True`），落盘字节 49598 / **67788** / 97673 / 783 / 12037 / 38033。
+- 重启：`Start-Process 'E:\酷狗音乐概念版\MoeKoe Music\MoeKoe Music.exe' --remote-debugging-port=9333`（工作目录同目录）。新主进程 pid **65464**（另有 gpu 53364 / network 66408 / renderer 61780、69944 / audio 78272）。
+- `main.log` 第 13477–13480 行（10:49:22）：`插件 IPC 处理程序已注册` / `成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)` / `成功加载插件: MoeKoe Music 累计听歌时长插件 (donpolckidgcgofhpjbponocihjbiioa)` / `成功加载插件: MoeKoe Smart Artist Search (nkjidiikmfehomdhghlolfhcaocedcig)`。
+- CDP：page target **`5C3E81576EE12C68CF902A2455E0C603`**（`file:///E:/…/app.asar/dist/index.html#/`）；service_worker `4FBA0CA38A8F2EEA0EB42191941A4348`（`chrome-extension://doiejbiaefndbbonfdbfgiefgalocnhk/worker.js`）。
+
+### 装后零写入核对
+
+装后 dump：
+
+| dump | 字节 | SHA-256 |
+| --- | --- | --- |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\post-95957.json` | 1657 | `EBF9BA680E496A4A3052C39B2197B525670255EF88A457D3F20162012F4E9C97` |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\post-95957-queue.json` | 2355 | `83CE896E68EA2ABEA2462F7AD1046D435DD76AFCC0F7F7F003E10AD5648D91DF` |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\post-95957-panel.json` | 897 | `3F25F022FA892FD0A91DC1A24E1B7CDE81CBA5832F6BED9C79E7C97762F32EAF` |
+
+逐项对比（装前 → 装后）：
+
+| 项 | 装前 | 装后 | 结果 |
+| --- | --- | --- | --- |
+| `lists` 字节 | 58406 | 58406 | 同 |
+| `lists` 规范哈希 | `C9CC0481…EFECB` | `C9CC0481…EFECB` | 同 |
+| `covers` 条数 | 335 | 335 | 同 |
+| `covers` 中 `url:null` | 1 | 1 | 同 |
+| 五列表计数 | 409 / 30 / 16 / 1 / 1 | 409 / 30 / 16 / 1 / 1 | 同 |
+| `browsing` | 1 | 1 | 同 |
+| `current` | 1 | 1 | 同 |
+| `records` | 拯救 / 等一分钟 / 向日葵的微笑 / null / null | 同 | 同 |
+| 队列行数 | 32 | 32 | 同 |
+| 队列字节 | 2092 | 2092 | 同 |
+| 队列 SHA-256 | `BD5627C0…1F2BAB` | `BD5627C0…1F2BAB` | 同 |
+| `img` 三态 | 0 / 0 / 32 | 0 / 0 / 32 | 同 |
+| 当前曲 | 红尘误此生 / 宋晓峰 | 红尘误此生 / 宋晓峰 | 同 |
+| 队列首条 | 归期雨抄 (Live) | 归期雨抄 (Live) | 同 |
+| 队列末条 | 你走 | 你走 | 同 |
+
+`post-95957-queue.json` 与 `pre-95957-queue.json` 的 SHA-256 完全相同（`83CE896E…`），即宿主队列**逐字节未变**。
+
+面板（`post-95957-panel.json`）：`aside[data-moekoe-writable]` **1** 个、`.moekoe-panel` **1** 个、行 **30**（面板停在「列表 2」，与该列表 30 首一致）；`data-ready` 里 `accountId [REDACTED_ACCOUNT_ID]`、`instance dab22ba1-06c1-4170-9fef-6aec435a985d`、五个列表 409/30/16/1/1、`records` 哈希 `8A926A2A…` / `52ED380B…` / `1033C3B1…` / null / null。
+
+`dataset` 键为 `adopt, collapsed, moekoeWritable, ready`——**没有 `menu`**。这一形态与上一轮一致：`dataset.menu` 只在右键路径真正跑过之后才写，刚装完的冷页面本来就没有，**不构成异常**。
+
+### 判定
+
+**【真】装机成功且升级零写入**：六文件逐字节等于 ZIP；`lists` 规范哈希与字节、`covers` 条数、五列表计数、`records`、`browsing` 全部不变；宿主队列 32 行逐字节不变（dump 哈希相同）；日志出现本插件的 `成功加载插件: 多播放列表`。插件在同一进程里重新注册后行为是否正常，由后面几节（5 行复验 / 搜索页 / 写入核验）回答，本节不预先判。
+
+### 本节观测限制
+
+- 装后核对发生在**冷页面**（刚启动、停在 `#/`、没有右键过），因此 `dataset.menu` 尚不存在；这不是 #41 行为的数据点，本节不据此下任何 #41 结论。
+- `data-ready.instance` 每次启动都新生成，与 `lists` 存储无关，不能拿来判「是否有写入」。
+
+## 第二轮 · 5 行右键身份与插件项存活复验（`2b0fd31` / 95957 B）
+
+票：#41（含 #41-③ 守卫自我摧毁）。判据（派单原文）：每行等到插件项出现或 3000 ms 超时，记宿主菜单出现时刻 / 插件项出现时刻或 null / 存续时长 / `context.hash`+`name`+`lease` / `capture.calls`+`rejected`+`reason`；**5 行都要出现、hash 逐行正确互不相同、存活到菜单关闭不再约 1 s、`calls` 单调递增、`rejected` 0**。
+
+### 方法（与上一节同一套，窗口加长）
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\d47-observe.mjs`：
+
+- 硬前置 `D41_EXPECT_FILES`：六个落地文件字节与期望逐项比对（capability-main 49598 / **isolated 67788** / lists-bundle 97673 / manifest 783 / panel.css 12037 / worker 38033），六项全 `ok:true` 才运行，并记录各文件 SHA-256。
+- 右键**前**装 `MutationObserver(document.body, {childList, subtree, attributes, attributeFilter:['data-moekoe-menu','class','style']})` + `document` 捕获阶段 `contextmenu` 监听；每次 DOM 变化**当下**抄 `.context-menu` 里所有 `li`、插件项个数、`aside.dataset.menu` 全文（`active` / `root` / `context.hash` / `context.name` / `context.lease` / `contextMissing` / `seen` / `probe.asked` / `probe.ok` / `probe.invocations` / `probe.capture.calls` / `rejected` / `reason` / `keys`）。
+- 右键用 CDP 真实输入（`Input.dispatchMouseEvent` mouseMoved → mousePressed → mouseReleased，button `right`），命中元素 `SPAN.track-title-text`，`closest('.track-title-container')` 为 true，事件 `isTrusted:true`。
+- 每行右键后**持有 3400 ms**（比派单的 3000 ms 上限更久）再读最终态，然后左键点 `(760,150)` 空白关菜单（宿主菜单不响应 Escape），关后再读一次复位情况。
+- 全程只读：不点任何列表项、不写 `chrome.storage`、不碰宿主队列；前后各读一次存储与队列做零写入比对。
+
+### 5 行实测结果
+
+| 行 | 行文本（截断） | `context.hash` | `context.name` | 插件项出现（相对 contextmenu 事件） | 3400 ms 时仍在 | 存活 | `calls` | `asked` | `rejected` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1（y=455） | `富饶之地HQMV 华旦` | `5484366036DA2085CAC3C9C3EF815682` | 华旦 - 富饶之地 | **+393 ms** | 是（`pluginLis:1`） | 直到 3.4 s 未消失 | 1 | 1 | 0 |
+| 2（y=505） | `金山之家MV 成立措、勒毛索南卓玛` | `C552DCBA6A86819A54A7C2D9E4046E3D` | 成立措、勒毛索南卓玛 - 金山之家 | **+1165 ms** | 是 | 直到 3.4 s 未消失 | 2 | 1 | 0 |
+| 3（y=555） | `章盖糌粑SQ 南措卓玛` | `F274043248D4420D81720141C758979E` | 南措卓玛 - 章盖糌粑 | **+970 ms** | 是 | 直到 3.4 s 未消失 | 3 | 1 | 0 |
+| 4（y=605） | `阿则《父母也会变老》SQ 彭毛卓么` | `070B75DF4B2DC47194BC5FAF9EE9BD23` | 彭毛卓么 - 阿则《父母也会变老》 | **+784 ms** | 是 | 直到 3.4 s 未消失 | 4 | 1 | 0 |
+| 5（y=655） | `写给环礁的歌VIPSQMV 周毛卡、先巴才让` | `5138AB3FA3197C37E087CE9A17080290` | 周毛卡、先巴才让 - 写给环礁的歌 | **+576 ms** | 是 | 直到 3.4 s 未消失 | 5 | 1 | 0 |
+
+- 5 个 hash **互不相同**且逐行对应（`distinct:5`、`allDistinct:true`）；`lease` 全部 `{id:"[REDACTED_ACCOUNT_ID]", generation:1}`。
+- `probe.capture.calls` **逐行单调 +1**（1→2→3→4→5），`rejected` 全 **0**、`reason` 全空字符串，说明每一次右键都经过了被包装的 `openContextMenu`。
+- `probe.asked` 全部 **1**：新包里这次一次问准，没有走重试（上一版出现过 `asked:3`）。
+- 每一行 `capture.keys` 都是 `OriSongName,FileHash,fileid,userid,timeLength,cover,mvhash` 七个字段。
+- 每一行的插件项文本都是宿主原有 4 项之后多出的第 5 项 `添加到播放列表`，其子菜单 5 项 `老歌 / 列表 2 / 列表 3 / 列表 4 / 列表 5`，与面板列表名一致。
+- **帧里没有任何一帧出现「插件项从 1 回落到 0」**（`anyGoneBeforeHold:false`）：上一版（95655 B）约 1 s 后自我撤掉的形态在本包**没有复现**。
+
+### 长持有单行（8 s）与截图
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\d48-hold.mjs`（同样硬前置六文件 + 只读）：
+
+- 右键第 1 行后按 400 / 800 / 1200 / 2000 / 3000 / 4000 / 5000 / 6000 / 8000 ms 九次采样：`pluginLis` 自 t=932806 起恒为 **1**，一直保持到 t=939657（**约 6.8 s**），`active` 恒 `true`、`contextMissing` 恒 `false`、`ctxHash` 恒 `5484366036…`、`calls`/`invocations` 恒 6。
+- 截图 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d48-hold-8s.png`：宿主菜单里第 5 项为 `➕ 添加到播放列表 >`，此时菜单已开了约 8 s。
+
+### 零写入核对（操作前后逐项比）
+
+| 项 | 前 | 后 | 结果 |
+| --- | --- | --- | --- |
+| `lists` 规范哈希 | `C9CC0481…EFECB` | `C9CC0481…EFECB` | 同 |
+| `lists` 字节 | 58406 | 58406 | 同 |
+| `covers` 条数 | 335 | 335 | 同 |
+| `covers` 中 `url:null` | 1 | 1 | 同 |
+| 五列表计数 | 409 / 30 / 16 / 1 / 1 | 409 / 30 / 16 / 1 / 1 | 同 |
+| `browsing` / `current` | 1 / 1 | 1 / 1 | 同 |
+| `records` 五个 hash | `8A926A2A…` / `52ED380B…` / `1033C3B1…` / null / null | 同 | 同 |
+| 队列行数 / 字节 / SHA | 32 / 2092 / `BD5627C0…1F2BAB` | 32 / 2092 / `BD5627C0…1F2BAB` | 同 |
+| `img` 三态 | 0 / 0 / 32 | 0 / 0 / 32 | 同 |
+
+`verdict.zeroWrite: true`。这一轮只右键、只读，任何写入都没有发生。
+
+### 新增的观测（本节不下结论）
+
+- **菜单关闭后 `dataset.menu` 不复位**（定性：*诊断元数据不自洽*，**不是缺陷**，记入「已知限制」）：
+  - **现象**：左键点空白关掉菜单后，`.context-menu` 节点已消失（`menuCount:0`、`pluginLis:0`），但 `aside.dataset.menu` 仍保留 `active:true, root:true` 与最后一次的 `context`（`5484366036…` 华旦 - 富饶之地），此后 1 / 2 / 4 s 采样都不变。
+  - **影响**：**无产品影响**。依据是产品源码里 `dataset.menu` 只有一处——`mv3-writable/isolated.js:867` 的 `box.dataset.menu = JSON.stringify({...})`，且是**写入侧**；全仓（`Get-ChildItem -Recurse -Include *.js,*.mjs` 排除 `test\`）**零读取**。没有任何产品路径消费这个字段。
+  - **保留原因**：它是取证用的元数据，方便事后复盘「最后一次右键是谁」；若要修，应在 `menu.hide()` 里把 `active` 清掉，但本票不改。
+  - **风险（必须留在已知限制里、不能被忘掉）**：将来若有人开始读 `dataset.menu.active` 来判状态，就会踩到这条陈旧值。
+- **每行的帧成对出现（观测噪声，不影响判据）**：每一行都是 4 帧，两帧一组（`menuId` 1&2、3&4、5&6、7&8、9&10），而同一帧里 `menuCount` 恒为 1、插件项 0→1 的两次跳变在同一毫秒。推断是宿主每次右键**新建菜单节点**、旧节点在 `MutationObserver` 回调里仍可见（上一节已记 `.context-menu` 每次右键都新建节点）。按节点 id 缓存插件项的实现要按 id 判，不能假定复用。
+
+### 判定
+
+**【真】通过**：5 行全部出现插件项（延迟 393–1165 ms、本机观测值），`context.hash` 5/5 逐行正确且互不相同，`lease` 正确，`calls` 单调递增、`rejected` 0，插件项**存活到菜单关闭**（3.4 s 窗口无回落；单行 8 s 持有仍在），全程零写入。上一版的 **#41-③（约 1 s 后自我撤掉）在本包未复现**。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（5 行逐帧时间线 + 零写入 + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d47-observe.json.json` | 59149 | `DE769FE0B7AF7906A6A5AA246A0631F47E5ED361F68DC858A7ADF1962DF23641` |
+| dump（同上，汇总 + zero + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d47-summary.json.json` | 8377 | `605E529D8012D148B8D09CBFF51FA62F587E836FD63C5973D75D72385D1B69AD` |
+| dump（8 s 长持有九次采样 + 关菜单后状态） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d48-hold.json.json` | 4637 | `74160A7F937C2FAFBBD4A6EB72A37C4EF224E22894A41D6A21D2A07B7BCC4404` |
+| 截图（菜单开约 8 s，第 5 项仍在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d48-hold-8s.png` | 340537 | `D90269F54858624B82EDF71BAED0A2BD9FBF184B304EEE43B6EB953AE28A9E7E` |
+
+### 观测限制
+
+- 延迟数字（+393 / +1165 / +970 / +784 / +576 ms）是**本机观测值**：同一台机器、同一进程、同一页面，不能外推成阈值；第一次右键前 `dataset.menu` 还是上一轮遗留状态（首帧 `asked:3`、`calls:0`），插件项出现后立刻变为 `asked:1`、`calls:1`。
+- 上一节那个教训继续适用：**单点采样会漏掉短命状态**，所以本节改成 MutationObserver 逐帧 + 3.4 s 持有 + 8 s 长持有三重取样，任何一项单独都不足以下结论。
+- `lists` 规范哈希含 `browsing`，本节前后都在「列表 2」（`browsing:1`），比对成立。
+
+## 第三轮 · 搜索页右键与「取不到身份的行」（`2b0fd31` / 95957 B）
+
+票：#41。判据（派单原文）：①搜索页结果行右键（此前从未正经验过），等插件项出现或 3000 ms 超时；②**取不到身份的行**必须「无插件项 + `dataset.menu.context` 为空或键不存在 + 无写入」。全程只读：只右键、只读 `dataset.menu` 与 `chrome.storage.local`，不点任何列表项、不写存储、不碰宿主队列。
+
+### 方法
+
+四个脚本都在 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\`，都带同一道硬前置 `D41_EXPECT_FILES`（六文件字节与期望逐项比对，不符 `process.exit(2)`）：
+
+| 脚本 | 做什么 |
+| --- | --- |
+| `d50-search.mjs` | 导航到 `#/search?q=周杰伦`，对前两条**可命中**的结果行各右键一次，MutationObserver 逐帧 + 3400 ms 持有 + 关菜单后再读 |
+| `d51-route.mjs` | 两条路由（详情页 / 搜索页）各做「切路由后 400 ms 首次右键」与「3 s 后第二次右键」 |
+| `d52-timing.mjs` | 切到详情页后按绝对时刻 500 / 1200 / 2000 / 2800 / 3600 ms 各右键一次第一行，看失败窗口有多长 |
+| `d53-first-click.mjs` | 两条路由 × 两轮，每轮「切走再切回 → 第一击 → 关菜单 → 第二击」，并记每击的 `capture.calls` 前后差 |
+
+每击都记：宿主菜单项文本、插件项个数（帧内最大值与持有结束时值）、`context.hash` / `context.name`、`contextMissing`、`context` 键是否存在、`probe.asked`、`capture.calls` 前后差、帧数。
+
+### 搜索页两行对照（`d50-search.mjs`，页面 30 条结果、行高 71）
+
+| 行 | 行文本（截断） | 点 | 命中 | 宿主菜单 | 插件项（帧内最大 / 3.4 s 时） | `context.hash` | `context.name` | `contextMissing` | `asked` | `calls` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | `发如雪原唱周杰伦4分59秒2005-11-01` | `(308,714)` | `DIV`，行内 | 3 项：添加到歌单 / 分享 / 添加到下一首 | **0 / 0** | `null` | `null` | **true** | 3 | 6 |
+| 1 | `晴天原唱周杰伦4分29秒2003-07-31` | `(308,785)` | `DIV`，行内 | 宿主 3 项 + `添加到播放列表` + 5 个列表项 | **1 / 1** | `B3A52A7A958BF0AED0EBFBA2E9A818B7` | 周杰伦 - 晴天 | false | 1 | 7 |
+
+第 3 行（`稻香`，中心 `(308,855)`）`elementFromPoint` **不落在结果行上**（落在播放条区域），未测——这一条只记「未测」，不当结论。
+
+- **搜索页本身是可以注入的**：第 1 行插件项出现并一直持有到 3.4 s，身份 `周杰伦 - 晴天 / B3A52A7A…` 正确。此前 7x5 阶段记的「搜索页结果行整页不注入」**不成立**，本轮撤回该说法。
+- 但同一页第 0 行没有插件项，且 `asked:3`（1 次 + 2 次重试）、`calls` 停在 6（**没有 +1**）——这一行的失败原因见下一节，与「这一行没有身份」无关：第二轮再右键同一行就能拿到 `1F7E7659B9FFF4FB6F71562A61BBC25F / 周杰伦 - 发如雪`。
+
+### 判据②的核对：取不到身份的行
+
+- 第 0 行满足全部三项：**无插件项**（帧内最大 0、持有结束时 0）、`dataset.menu.context` **是 `null`**（键存在、值为 null，不是上一首的 hash，`contextMissing:true`）、**零写入**（见下）。
+- 关菜单后再读一次：`.context-menu` 节点已消失（`menuCount:0`、`pluginLis:0`），`context` 仍为 `null`、`contextMissing` 仍 `true`——**没有回填旧身份**。
+- 因此「取不到身份时宁可不出项、也不留旧 hash」这条在搜索页上成立。
+
+### 本轮新发现的缺陷 #41-④：**路由切换后的第一次右键必定没有插件项**
+
+这是把「搜索页失败」和 d51/d52 串起来之后才看清的形态：失败与「哪一页、哪一行」无关，只与「这一页是不是切换路由后第一次右键」有关。
+
+`d53-first-click.mjs` 两条路由 × 两轮（每轮先切到另一条路由再切回来，保证这一击前一定发生过路由变化）：
+
+| 路由 | 轮次 | 第一击：插件项 | 第一击 `context.hash` | 第一击 `calls` 增量 | 第二击：插件项 | 第二击 `context.hash` | 第二击 `calls` 增量 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 详情页 | 1 | **0** | `null` | **0** | 1 | `5484366036DA2085CAC3C9C3EF815682` 华旦 - 富饶之地 | **1** |
+| 详情页 | 2 | **0** | `null` | **0** | 1 | `5484366036…` 华旦 - 富饶之地 | **1** |
+| 搜索页 | 1 | **0** | `null` | **0** | 1 | `1F7E7659B9FFF4FB6F71562A61BBC25F` 周杰伦 - 发如雪 | **1** |
+| 搜索页 | 2 | 1 | `1F7E7659…` 周杰伦 - 发如雪 | 1 | 1 | `1F7E7659…` 周杰伦 - 发如雪 | 1 |
+
+**4 次第一击里 3 次没有插件项，4 次第二击全部正常**；同一套跑了两遍，两遍结果一致。第一击的 `asked` 恒为 **3**（问满 1 + 2 次重试都拿不到），第二击恒为 **1**。
+
+决定性的是 `calls` 增量：**第一击 `0`、第二击 `1`**。`capture.calls` 只可能由我们自己包装过的 `openContextMenu` 增加，所以「第一击 = 0」说明**宿主这次右键根本没有经过我们的包装**——不是「包装被调用但载荷里没 hash」（那种情况 `calls` 会 +1 且 `capture.reason` 会有值，本轮 `rejected` 全程 0）。`d51-route.mjs` 两次第一击也是同一形态（详情页 `calls` 停在 7、搜索页停在 8，第二击各 +1）。
+
+`d52-timing.mjs`（切到详情页后按绝对时刻右键同一行）给出失败窗口的边界：第一次（实际 ≈6.9 s 时）`pluginLis:0`、仍是上一次搜索页留下的 `1F7E7659…`；之后 18.6 / 30.3 / 42.1 / 53.8 s 四次全部 `pluginLis:1`、身份正确 `5484366036…`。即**失败只发生在「这一页的第一次」，不是「前几秒」**——一旦有过一次成功，后续每次都正常。
+
+代码侧的对应关系（供 #41 设计方核对，本节不据此下结论）：`capability-main.js:686-730` 的 `installMenuCapture` 把包装装在「当前组件树里找到的那个 `ContextMenu` 实例」上，每次安装还会 `releaseMenuCapture(other)` 把其它实例上的包装撤掉（`capability-main.js:696-699`）；触发安装的路径只有两条——`capability-main.js:572` 的 `context` 动作（即隔离层在菜单出现后才来问身份）与 `capability-main.js:736-747` 的 500 ms 轮询，而**轮询在第一次装成功后就把定时器清掉了**（`capability-main.js:739`、`:744`）。按这个结构，换路由后新页面的 `ContextMenu` 要等到「菜单已经开出来、隔离层来问身份」时才被装上，而这一问发生在宿主已经调用过 `openContextMenu` 之后——所以第一击必然丢，且丢法与实测的 `calls` 增量 0 一致。
+
+### 零写入
+
+`d53` 前后各读一次（`d50` 独立同法核对，结论相同）：
+
+| 项 | 前 | 后 |
+| --- | --- | --- |
+| `lists` 规范哈希 | `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB` | 同 |
+| `lists` 字节 | 58406 | 58406 |
+| `covers` 条数 / 其中 `url:null` | 335 / 1 | 335 / 1 |
+| 五列表计数 + `browsing` + `records` | 409/30/16/1/1、`browsing:1`、`[拯救, 等一分钟, 向日葵的微笑, null, null]` | 同（`summarySame:true`） |
+| 队列 行数 / 字节 / SHA | 32 / 2092 / `BD5627C0E49C6F4E3CAF495242C1C0E9105039237EAE501F22AB47C6511F2BAB` | 同 |
+| `img` 三态 | 0 / 0 / 32 | 0 / 0 / 32 |
+
+`zero.unchanged: true`。本轮只右键、只读，任何写入都没有发生。
+
+### 判定
+
+- 判据①（搜索页右键）：**【真】可以做，但只在该页第二击之后**——第二击起插件项正常、身份正确（`1F7E7659… 周杰伦 - 发如雪`）；第一击落在 #41-④ 里。
+- 判据②（取不到身份的行）：**【真】成立**——无插件项、`context` 为 `null`、关菜单后不回填、零写入。
+- 缺陷 **#41-④「路由切换后第一次右键必定没有插件项」**：4 次第一击 3 次复现、第二击 100% 正常、两轮独立跑一致、`calls` 增量为 0 可证明「包装当时不在位」。已交回 #41 原设计代理修，**修完需复验**（复验至少要覆盖：换路由后第一击、keep-alive 来回切、第一次点搜索页、以及 `asked` 是否仍为 3）。
+
+### 观测限制
+
+- 「第一击 / 第二击」里的「击」是按 CDP 真实输入算的（`Input.dispatchMouseEvent`，`isTrusted:true`），不是页内 `dispatchEvent`；但两次之间我固定左键点 `(760,150)` 空白关菜单，这一步本身会不会触发宿主重画、从而影响第二击的成功率，本轮没有分离。
+- 搜索页只测了前两条能命中的行；第 3 行的中心点落在播放条上（`hitInRow:false`），**未测**，不能算「这一行也失败」。
+- `d52` 的「绝对时刻」实际漂移很大（500 → 6.9 s、1200 → 18.6 s…）：每次右键后能力往返会把渲染进程的 `Runtime.evaluate` 排到后面（上一节已记同一现象），所以 `d52` 只能读作「第一击失败、之后全部成功」，**不能**读成「失败窗口约 6.9 s」。
+- 第一击失败时 `dataset.menu` 有时是 `null`（`d53`），有时残留上一次的身份（`d51` 详情页读到 `B3A52A7A…` 周杰伦 - 晴天、`d52` 读到 `1F7E7659…` 发如雪）。后者不是「把旧身份注入」，因为同一击没有插件项——但两个脚本读到的残留形态不同，说明「菜单关掉后 `dataset.menu` 不复位」（第二轮已记的观察①）会让第一击的取证读数不稳定；判「有没有插件项」不受影响（帧内最大值与持有结束时值都是 0）。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（搜索页两行逐帧 + 零写入 + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d50-search.json.json` | 14440 | `9EE722461DF76C92198032ACCDD3A5FBA8B831D802C106C9737C72607A99F6A8` |
+| dump（同上，汇总） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d50-search-summary.json.json` | 3797 | `FC762584AEEBB5CEBDDFCF2231D3A3EC179688F89FC6F12E4C10B21F57618E18` |
+| dump（两条路由首击/第二击） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d51-route.json.json` | 5316 | `E89B4C32C4DEDBA39F7050B89B85DFA6CE4D6EE211832F2095D52340F2D4EC6C` |
+| dump（切路由后按时刻扫） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d52-timing.json.json` | 5011 | `58B01F93BCA4B195D59064C441894B266F9D74F82140526BE22FB2A4C72E16F2` |
+| dump（两路由 × 两轮首击对照 + `calls` 增量 + 零写入） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d53-first-click.json.json` | 20257 | `63635A25F4760F8B57090B69D62511B31C29A22AF39D57885F21E941844ED7A5` |
+| 截图（搜索页第 0 行：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d50-search-row0.png` | 204702 | `3F235C8A9A16D64A9751C2B124C3AB3BC0EFF80F4CF9BDA0186464FD57E4EEC6` |
+| 截图（搜索页第 1 行：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d50-search-row1.png` | 234130 | `7D8F896C32822C2D4E66C293B60F13F5BCCD2BB2422F5F11F1AEAAF022E89FD5` |
+| 截图（详情页首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-detail-first.png` | 236703 | `07E4C2203642EFA0A67675858AC12395E721CBF0A7C8458D0C984CAD164489A1` |
+| 截图（详情页第二击：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-detail-second.png` | 328803 | `F23D3B285B2AF3B4384EE1A42BEE2609A9E814490DCB650D83C7EF682DB15806` |
+| 截图（搜索页首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-search-first.png` | 184023 | `F3CA4E096A1EA72D4694AD2C7124635D481613819119C2AB7D6BA65AA7444B67` |
+| 截图（搜索页第二击：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-search-second.png` | 236525 | `C57D2BD62C6EC8FFBEF984FDD5E1B75D2A621560BD8E9EEF7A3040E923D2BAB0` |
+| 截图（d52 第一次：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d52-at500.png` | 253244 | `72C2B5B099824BB63CA98088B67C585E69EF284FD3AF81281609D48DD86292E7` |
+| 截图（d53 详情页 r1 首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-detail-r1-first.png` | 259766 | `2AB489467597306F2CECAFED52F317202C905EE3627B6C737C6523328A25620F` |
+| 截图（d53 详情页 r1 第二击：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-detail-r1-second.png` | 328803 | `F23D3B285B2AF3B4384EE1A42BEE2609A9E814490DCB650D83C7EF682DB15806` |
+| 截图（d53 搜索页 r1 首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-search-r1-first.png` | 185097 | `636C7760FF673C1294561CC419D175D61A5435E24F7133B52CEDB7EF2EDB0D25` |
+| 截图（d53 搜索页 r2 首击：正常） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-search-r2-first.png` | 178470 | `FA77AEE05A2D3448B771959A9A49F48C43DE9D0736CFB12F067A8BCB2B73BAF8` |
+
+`d53-first-click.json.json` 的哈希是**重跑那一遍**的文件（两遍跑出同样的 3/4 形态；第一遍的副本为 20257 B / `8DA274259E0E7F925765E685939DB90708E4EF5C3E421493E2DE5973CF7BF06C` 已被覆盖，此处只作注记，不作为证据）。
+
+## 第四轮 · 贴底右键的子菜单溢出：现场几何（2b0fd31 / 95957 B）
+
+> 触发原因：用户在真机报告「偏底部右键，子菜单还是超出屏幕」。本轮**只读取证**，不改代码、不点任何列表项。
+
+### 环境与方法
+
+| 项 | 值 |
+| --- | --- |
+| 被测包 | 95957 B / `328FB389676DF506457C1EFEDD6D75D46DD1E33663E2D79F92D6916D62485322`（`capability-main.js` 49598 `DA2FB1B0…`、`isolated.js` 67788 `157B1C1B…`、`lists-bundle.js` 97673 `3816C815…`、`manifest.json` 783、`panel.css` 12037、`worker.js` 38033） |
+| 页面 | `#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`（雪藏秘境：藏歌之声，94 首） |
+| 视口 | `innerHeight 912`、`devicePixelRatio 1.25` |
+| 滚动容器 | `MAIN.app-main-scroll`（`scrollHeight 3609 / clientHeight 912 / max 2697`）——**不是 document**；`window.scrollBy` 对它无效 |
+| 右键方式 | CDP 受信输入（`Input.dispatchMouseEvent` mouseMoved → mousePressed → mouseReleased，`button:'right'`），落点 `x=300` |
+| 插件项等待 | 每 180 ms 轮询，≤3200 ms；读到 `li[data-moekoe-online-menu]` 即为出现 |
+| 悬停 | CDP `mouseMoved` 到插件项矩形中心，再等 700–800 ms 读我方子菜单 |
+
+**「最靠下的可见行」怎么找**：按 `elementFromPoint(300, y)` 从 y=150 步长 2 扫到 y=830（播放条上沿），取 `.track-title-container`（`width≥200 && height≥20`），`top` 相差 <5 px 视为同一行。滚动扫描（`scrollTop` 0→2550 步长 150）结果：`v=0` 最低行 y=814「阿龙洛VIPHQ」；`v=150/300/450` 最低行依次换成阿若耶HQMV / 夏日女神SQ / 梦中情人SQMV，bottom 都还是 825；`v=600` 起最低行掉到 714/563/414；**`v≥1050` 起命中 0 行**（虚拟列表滚过头后不再渲染可见行）。所以「最贴底」这一格只能在 `scrollTop=0` 上做。
+
+### 五个贴底行的几何（`d62-clamp.json`）
+
+| 行 top | 行文本 | 宿主菜单 rect（内联 top） | 插件项 rect | 中心点 `elementFromPoint` | 我方子菜单 `display` | 我方 `inlineTop` | 我方子菜单 rect | 我方 `overflowBottom` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 802 | 阿龙洛VIPHQ | 745–903（`744.8px`） | 863–902 | `IMG`（播放条封面） | `none` | `""` | 0–0 | — |
+| 752 | 悲喜与共SQMV | 706–903（`705.6px`） | 863–902 | `IMG` | `none` | `""` | 0–0 | — |
+| 702 | 挤奶歌HQ | 714–872（`714px`） | 832–872 | `IMG` | `none` | `""` | 0–0 | — |
+| 652 | 写给环礁的歌… | 664–862（`664px`） | 822–861 | `IMG` | `none` | `""` | 0–0 | — |
+| 602 | 阿则《父母也会变老》 | 614–772（`614px`） | 732–772 | **`LI`（插件项自身）** | **`block`** | **`-27px`** | **705–903** | **−9（在视口内）** |
+
+前四行我方子菜单**从未展开**（`display:none`、`styleAttr` 恒为 `display: none;`、5 个 `li[data-moekoe-list]` 的 rect 全 0、命中全是 `HEADER.app-header`）——原因是插件项矩形的中心点被**播放条**占住了（命中 `IMG`），`mouseenter` 根本没有送到插件项上。
+
+第五行（y=602）是唯一能真正展开的一行：`fitInViewport` **确实跑了**——我方 `ul` 的内联样式被写成 `display: block; top: -27px;`（`732 − 27 = 705`），子菜单 705–903 整体收进视口（`overflowBottom = −9`），5 项 rect 依次 706–745 / 745–785 / 785–824 / 824–863 / 863–902。**但末两项仍然不可点**：`elementFromPoint` 在第 4 项中心命中 `DIV.player-bar`、第 5 项中心命中 `DIV.artist`（`self=false`），前 3 项 `self=true` 可点。
+
+我方 `ul` 的固定样式（`display:none` 时也读得到）：`computedMaxHeight 320px`（CSS 写死，非内联）、`computedOverflowY auto`、无内联 `max-height`；5 项实际只要 196 px（`scrollHeight 196 = clientHeight 196`），所以这一次的溢出与「高度撑爆」无关。
+
+### 宿主自己的子菜单确实溢出（同一位置，`d61-overflow3.json`）
+
+在同一个贴底行（y=814）上把鼠标移到**宿主的**「添加到歌单」项：
+
+| 项 | 值 |
+| --- | --- |
+| 宿主子菜单 rect | **786–983**（`innerHeight` 912 → 超出 71 px） |
+| `inlineTop` / `inlineMaxHeight` / `styleAttr` | `""` / `""` / `""`（**宿主完全没做视口夹取**） |
+| `class` / `display` | `submenu` / `block` |
+| 5 项 rect | 默认收藏 786–826 / 我喜欢 826–865 / 苏音唯美，爱泷不悔 865–904 / 北京欢迎你 904–943 / 考研数学必考曲目 943–982 |
+| 超出视口项数 | 5 项里 2 项（904–943、943–982）整块在 912 之下 |
+
+### 为什么「夹进视口」还是点不到：层叠上下文
+
+`d63-stack.json` 在插件项中心（383, 883）读到的命中链：
+
+```
+IMG（rect 840–904，播放条封面）
+→ DIV.album-art（842–902）
+→ DIV.player-bar（832–912）
+→ DIV.player-container（830–912，position fixed，z-index 98）
+→ DIV → DIV → BODY → HTML
+```
+
+而 `.context-menu` 自己的计算样式是 `position: fixed; z-index: 1000`，**挂在 `DIV.detail-page` 下**，`detail-page` 的祖先 `DIV.page-route-view` 带 **`will-change: opacity`**（`rect 80–3459`，`position static`，`z-index auto`）。`will-change: opacity` 会建立层叠上下文，于是菜单那 `z-index: 1000` **只在 `page-route-view` 内部有效**；对 `player-container`（z-index 98，与 `page-route-view` 同级或更外层）来说，整个 `page-route-view` 子树都在它下面。这就是为什么菜单矩形明明在视口内（903 < 912），鼠标也点不到下面那两项。
+
+### 三问的直接回答
+
+1. **超出屏幕的是谁**：真机上「超出屏幕」的那块是**宿主自己的子菜单**（786–983，超 71 px，宿主不做任何夹取）；我方子菜单在贴底行**根本没有展开**（`display:none`），不存在「我方子菜单超出」的现场。
+2. **我方 `fitInViewport` 跑没跑**：**跑了**。唯一能展开的那一行（y=602）内联 `top: -27px` 被写入，子菜单 rect 被夹进 705–903（`overflowBottom = −9`）。底部四行没跑，是因为**插件项自己先被播放条盖住**，`mouseenter` 没触发，子菜单从未 `display:block`。
+3. **跑了仍超是不是量时高度为 0 / 夹完又被撑高**：**都不是**。`scrollHeight === clientHeight === 196`（高度是真实的），夹取后 rect 就在视口内；不可点的是**层叠顺序**——`.page-route-view` 的 `will-change: opacity` 把菜单的 `z-index:1000` 关在子层叠上下文里，播放条（`z-index:98`，fixed，830–912）依然压在菜单下沿之上。
+
+### 判定
+
+**「#44 的修法没生效」这个说法不成立，但用户的报告是真的，且根因有两个、都不在 #44 覆盖范围内。**
+
+| 编号 | 面 | 现象 | 层级 | 归属 |
+| --- | --- | --- | --- | --- |
+| #44-① | 贴底行右键 | 插件项自己落进播放条区域（`863–902` 中心命中 `IMG`），`mouseenter` 收不到，我方子菜单永远不展开 | 几何：宿主把菜单翻到光标上方后仍与播放条重叠 | 插件侧（`#44` 修法只夹子菜单，没夹菜单本体/插件项） |
+| #44-② | 子菜单展开后 | 子菜单已夹进视口（`705–903`），末两项仍命中 `DIV.player-bar` / `DIV.artist` | 层叠：`.page-route-view { will-change: opacity }` 建立层叠上下文，菜单 `z-index:1000` 被关在里面，低于 `player-container z-index:98` | 插件侧（要改菜单的挂载点或提升层级策略） |
+| 宿主 | 宿主「添加到歌单」子菜单 | 786–983，超视口 71 px，无内联 `top`/`max-height` | 宿主自身未做视口夹取 | **宿主**（不归本插件；用户看到的「超出屏幕」很可能是这个） |
+
+三条都**未修**，需另开票；本票（#41）只验右键身份，不改这几处。
+
+### 写入核对（**注意：本轮队列被宿主自己改了，不能写「零写入」**）
+
+- **插件存储未变**：本轮结束后 `moekoe-multi-playlist:lists` 仍是 `C9CC0481…` / 58406 B / `[409,30,16,1,1]` / `browsing 1` / `records [拯救, 等一分钟, 向日葵的微笑, null, null]`、`covers` 335 —— 与第三轮结束时逐字节相同（`d64-verify`：`sha C9CC0481…`、`counts [409,30,16,1,1]`）。
+- 本轮动作只有 CDP 右键（`mousePressed/mouseReleased` 右键）与 `mouseMoved` 悬停，**没有点任何 `[data-moekoe-list]`、没有写 `chrome.storage.local`**。
+- **但宿主队列从 32 行变成 33 行**：新增 `26\t76E1ECB9806973E376122C107087B06A\t33\tundefined\t悲喜与共`（插在第 26 个位置），其余 32 行顺序与内容不变；指纹 `32 行 / 2092 B / BD5627C0…` → `33 行 / 2153 B / A143DB2867DD3A79F88A1B10543E7F9ABDC922EABCB2882C37238F810EA29E05`。同时 `current_song` 从「红尘误此生」变成「亲爱的你啊」，`main.log` 在 11:53:16 / 11:56:30 / 11:59:33 / 12:03:20 各有一次 `/privilege/lite` + `/song/url` + `/user/listen/report` + `/song/climax?hash=…` 的完整播放周期 —— 即**宿主在这一小时内自己在连续播放并自行插入了一条**（与前几轮「宿主插入 id 32 于索引 3」同型）。
+- 因此本节只能说**「本节的取证动作没有写入队列，插件存储零变化」**；队列那一行变化**归因于宿主自身播放**，不是本节的右键/悬停造成（依据：32 行内容与顺序全同、只多一条且 `id` 为新的 33、时间上与 `main.log` 的播放周期吻合）。这条归因是**推断**，没有做「不右键只等待同样时长」的对照实验来排除。
+
+### 观测限制
+
+- 只有 `scrollTop=0` 能拿到「最贴底且可右键」的行；`scrollTop≥1050` 后虚拟列表不渲染任何行，无法在「真正滚动到底」的位置取证，所以「滚到列表最底再右键」这一场景本轮**未覆盖**（滚到底拿到的是空列表）。
+- `scrollTop 600–900` 区间最低行会跳到 714/563/414，说明虚拟列表在滚动中会重排；这些位置的几何没有逐个记录。
+- 我方子菜单的 `max-height` 是 CSS 里的 `320px`，本轮 5 项只用 196 px，**「列表多到超过 320 px 时会不会出现滚动条」未验证**。
+- `will-change: opacity` 是宿主的样式，本轮只读了计算值与命中链，没有做「移除该属性后是否可点」的对照实验，所以「层叠上下文导致不可点」是**命中链推断**，不是消融验证。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（5 个贴底行的右键/悬停几何 + 我方子菜单逐项命中） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d62-clamp.json` | 21151 | `8F57304A4FD7BC4E565EF066CC87EE0DAC247C3330A19504224CA0F942E9ABA7` |
+| dump（同一行：我方子菜单 + 宿主子菜单 + 滚动扫描） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d61-overflow3.json` | 5001 | `4CC1BE9C88F4F9D8E2DE32B86E498B0E0DB300D6199645F92537270E7C1F6B91` |
+| dump（命中链 + 播放条/路由容器/菜单的计算样式） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d63-stack.json` | 2404 | `415EB8B1380A53399E264C403DFA2B0DB7D4CEEF3EE981EDF02A3785A18172D5` |
+| dump（滚动容器与 max 值、第一轮贴底探针） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d59-overflow.json` | 25158 | `9AF7F484B4B559E40FDA829D8C333466AC3D0C24C0EA523E43BEAC67418F28BD` |
+| 截图（y=602：我方子菜单展开并夹进视口，末两项在播放条下） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-614.png` | 331160 | `C5B66DEB0A1D3146ED2FD93132BC497DA0F8D20C918766E31223DD5B7A0EB409` |
+| 截图（y=802：贴底行，插件项被播放条盖住，我方子菜单未展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-814.png` | 320744 | `E2FC6A07856647F4660FE75BEC288D9D9270622ED5739A165283EE668CE29C97` |
+| 截图（同一行悬停宿主「添加到歌单」：宿主子菜单溢出 71 px） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d61-host-802.png` | 320051 | `53716EFC07BB2275C94F8D2CFBCDF194AE351BB8954E7061305F00254E6B435E` |
+| 截图（y=602 我方子菜单同上，另一帧） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-664.png` | 324859 | `8738E04C8BAF7D45D4B2FBA72D52A90BFA67C82BA6E2437CC2BB0ECE7CE39733` |
