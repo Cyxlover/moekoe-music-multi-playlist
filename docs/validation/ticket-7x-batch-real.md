@@ -658,3 +658,108 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 | 截图（d53 搜索页 r2 首击：正常） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-search-r2-first.png` | 178470 | `FA77AEE05A2D3448B771959A9A49F48C43DE9D0736CFB12F067A8BCB2B73BAF8` |
 
 `d53-first-click.json.json` 的哈希是**重跑那一遍**的文件（两遍跑出同样的 3/4 形态；第一遍的副本为 20257 B / `8DA274259E0E7F925765E685939DB90708E4EF5C3E421493E2DE5973CF7BF06C` 已被覆盖，此处只作注记，不作为证据）。
+
+## 第四轮 · 贴底右键的子菜单溢出：现场几何（2b0fd31 / 95957 B）
+
+> 触发原因：用户在真机报告「偏底部右键，子菜单还是超出屏幕」。本轮**只读取证**，不改代码、不点任何列表项。
+
+### 环境与方法
+
+| 项 | 值 |
+| --- | --- |
+| 被测包 | 95957 B / `328FB389676DF506457C1EFEDD6D75D46DD1E33663E2D79F92D6916D62485322`（`capability-main.js` 49598 `DA2FB1B0…`、`isolated.js` 67788 `157B1C1B…`、`lists-bundle.js` 97673 `3816C815…`、`manifest.json` 783、`panel.css` 12037、`worker.js` 38033） |
+| 页面 | `#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`（雪藏秘境：藏歌之声，94 首） |
+| 视口 | `innerHeight 912`、`devicePixelRatio 1.25` |
+| 滚动容器 | `MAIN.app-main-scroll`（`scrollHeight 3609 / clientHeight 912 / max 2697`）——**不是 document**；`window.scrollBy` 对它无效 |
+| 右键方式 | CDP 受信输入（`Input.dispatchMouseEvent` mouseMoved → mousePressed → mouseReleased，`button:'right'`），落点 `x=300` |
+| 插件项等待 | 每 180 ms 轮询，≤3200 ms；读到 `li[data-moekoe-online-menu]` 即为出现 |
+| 悬停 | CDP `mouseMoved` 到插件项矩形中心，再等 700–800 ms 读我方子菜单 |
+
+**「最靠下的可见行」怎么找**：按 `elementFromPoint(300, y)` 从 y=150 步长 2 扫到 y=830（播放条上沿），取 `.track-title-container`（`width≥200 && height≥20`），`top` 相差 <5 px 视为同一行。滚动扫描（`scrollTop` 0→2550 步长 150）结果：`v=0` 最低行 y=814「阿龙洛VIPHQ」；`v=150/300/450` 最低行依次换成阿若耶HQMV / 夏日女神SQ / 梦中情人SQMV，bottom 都还是 825；`v=600` 起最低行掉到 714/563/414；**`v≥1050` 起命中 0 行**（虚拟列表滚过头后不再渲染可见行）。所以「最贴底」这一格只能在 `scrollTop=0` 上做。
+
+### 五个贴底行的几何（`d62-clamp.json`）
+
+| 行 top | 行文本 | 宿主菜单 rect（内联 top） | 插件项 rect | 中心点 `elementFromPoint` | 我方子菜单 `display` | 我方 `inlineTop` | 我方子菜单 rect | 我方 `overflowBottom` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 802 | 阿龙洛VIPHQ | 745–903（`744.8px`） | 863–902 | `IMG`（播放条封面） | `none` | `""` | 0–0 | — |
+| 752 | 悲喜与共SQMV | 706–903（`705.6px`） | 863–902 | `IMG` | `none` | `""` | 0–0 | — |
+| 702 | 挤奶歌HQ | 714–872（`714px`） | 832–872 | `IMG` | `none` | `""` | 0–0 | — |
+| 652 | 写给环礁的歌… | 664–862（`664px`） | 822–861 | `IMG` | `none` | `""` | 0–0 | — |
+| 602 | 阿则《父母也会变老》 | 614–772（`614px`） | 732–772 | **`LI`（插件项自身）** | **`block`** | **`-27px`** | **705–903** | **−9（在视口内）** |
+
+前四行我方子菜单**从未展开**（`display:none`、`styleAttr` 恒为 `display: none;`、5 个 `li[data-moekoe-list]` 的 rect 全 0、命中全是 `HEADER.app-header`）——原因是插件项矩形的中心点被**播放条**占住了（命中 `IMG`），`mouseenter` 根本没有送到插件项上。
+
+第五行（y=602）是唯一能真正展开的一行：`fitInViewport` **确实跑了**——我方 `ul` 的内联样式被写成 `display: block; top: -27px;`（`732 − 27 = 705`），子菜单 705–903 整体收进视口（`overflowBottom = −9`），5 项 rect 依次 706–745 / 745–785 / 785–824 / 824–863 / 863–902。**但末两项仍然不可点**：`elementFromPoint` 在第 4 项中心命中 `DIV.player-bar`、第 5 项中心命中 `DIV.artist`（`self=false`），前 3 项 `self=true` 可点。
+
+我方 `ul` 的固定样式（`display:none` 时也读得到）：`computedMaxHeight 320px`（CSS 写死，非内联）、`computedOverflowY auto`、无内联 `max-height`；5 项实际只要 196 px（`scrollHeight 196 = clientHeight 196`），所以这一次的溢出与「高度撑爆」无关。
+
+### 宿主自己的子菜单确实溢出（同一位置，`d61-overflow3.json`）
+
+在同一个贴底行（y=814）上把鼠标移到**宿主的**「添加到歌单」项：
+
+| 项 | 值 |
+| --- | --- |
+| 宿主子菜单 rect | **786–983**（`innerHeight` 912 → 超出 71 px） |
+| `inlineTop` / `inlineMaxHeight` / `styleAttr` | `""` / `""` / `""`（**宿主完全没做视口夹取**） |
+| `class` / `display` | `submenu` / `block` |
+| 5 项 rect | 默认收藏 786–826 / 我喜欢 826–865 / 苏音唯美，爱泷不悔 865–904 / 北京欢迎你 904–943 / 考研数学必考曲目 943–982 |
+| 超出视口项数 | 5 项里 2 项（904–943、943–982）整块在 912 之下 |
+
+### 为什么「夹进视口」还是点不到：层叠上下文
+
+`d63-stack.json` 在插件项中心（383, 883）读到的命中链：
+
+```
+IMG（rect 840–904，播放条封面）
+→ DIV.album-art（842–902）
+→ DIV.player-bar（832–912）
+→ DIV.player-container（830–912，position fixed，z-index 98）
+→ DIV → DIV → BODY → HTML
+```
+
+而 `.context-menu` 自己的计算样式是 `position: fixed; z-index: 1000`，**挂在 `DIV.detail-page` 下**，`detail-page` 的祖先 `DIV.page-route-view` 带 **`will-change: opacity`**（`rect 80–3459`，`position static`，`z-index auto`）。`will-change: opacity` 会建立层叠上下文，于是菜单那 `z-index: 1000` **只在 `page-route-view` 内部有效**；对 `player-container`（z-index 98，与 `page-route-view` 同级或更外层）来说，整个 `page-route-view` 子树都在它下面。这就是为什么菜单矩形明明在视口内（903 < 912），鼠标也点不到下面那两项。
+
+### 三问的直接回答
+
+1. **超出屏幕的是谁**：真机上「超出屏幕」的那块是**宿主自己的子菜单**（786–983，超 71 px，宿主不做任何夹取）；我方子菜单在贴底行**根本没有展开**（`display:none`），不存在「我方子菜单超出」的现场。
+2. **我方 `fitInViewport` 跑没跑**：**跑了**。唯一能展开的那一行（y=602）内联 `top: -27px` 被写入，子菜单 rect 被夹进 705–903（`overflowBottom = −9`）。底部四行没跑，是因为**插件项自己先被播放条盖住**，`mouseenter` 没触发，子菜单从未 `display:block`。
+3. **跑了仍超是不是量时高度为 0 / 夹完又被撑高**：**都不是**。`scrollHeight === clientHeight === 196`（高度是真实的），夹取后 rect 就在视口内；不可点的是**层叠顺序**——`.page-route-view` 的 `will-change: opacity` 把菜单的 `z-index:1000` 关在子层叠上下文里，播放条（`z-index:98`，fixed，830–912）依然压在菜单下沿之上。
+
+### 判定
+
+**「#44 的修法没生效」这个说法不成立，但用户的报告是真的，且根因有两个、都不在 #44 覆盖范围内。**
+
+| 编号 | 面 | 现象 | 层级 | 归属 |
+| --- | --- | --- | --- | --- |
+| #44-① | 贴底行右键 | 插件项自己落进播放条区域（`863–902` 中心命中 `IMG`），`mouseenter` 收不到，我方子菜单永远不展开 | 几何：宿主把菜单翻到光标上方后仍与播放条重叠 | 插件侧（`#44` 修法只夹子菜单，没夹菜单本体/插件项） |
+| #44-② | 子菜单展开后 | 子菜单已夹进视口（`705–903`），末两项仍命中 `DIV.player-bar` / `DIV.artist` | 层叠：`.page-route-view { will-change: opacity }` 建立层叠上下文，菜单 `z-index:1000` 被关在里面，低于 `player-container z-index:98` | 插件侧（要改菜单的挂载点或提升层级策略） |
+| 宿主 | 宿主「添加到歌单」子菜单 | 786–983，超视口 71 px，无内联 `top`/`max-height` | 宿主自身未做视口夹取 | **宿主**（不归本插件；用户看到的「超出屏幕」很可能是这个） |
+
+三条都**未修**，需另开票；本票（#41）只验右键身份，不改这几处。
+
+### 写入核对（**注意：本轮队列被宿主自己改了，不能写「零写入」**）
+
+- **插件存储未变**：本轮结束后 `moekoe-multi-playlist:lists` 仍是 `C9CC0481…` / 58406 B / `[409,30,16,1,1]` / `browsing 1` / `records [拯救, 等一分钟, 向日葵的微笑, null, null]`、`covers` 335 —— 与第三轮结束时逐字节相同（`d64-verify`：`sha C9CC0481…`、`counts [409,30,16,1,1]`）。
+- 本轮动作只有 CDP 右键（`mousePressed/mouseReleased` 右键）与 `mouseMoved` 悬停，**没有点任何 `[data-moekoe-list]`、没有写 `chrome.storage.local`**。
+- **但宿主队列从 32 行变成 33 行**：新增 `26\t76E1ECB9806973E376122C107087B06A\t33\tundefined\t悲喜与共`（插在第 26 个位置），其余 32 行顺序与内容不变；指纹 `32 行 / 2092 B / BD5627C0…` → `33 行 / 2153 B / A143DB2867DD3A79F88A1B10543E7F9ABDC922EABCB2882C37238F810EA29E05`。同时 `current_song` 从「红尘误此生」变成「亲爱的你啊」，`main.log` 在 11:53:16 / 11:56:30 / 11:59:33 / 12:03:20 各有一次 `/privilege/lite` + `/song/url` + `/user/listen/report` + `/song/climax?hash=…` 的完整播放周期 —— 即**宿主在这一小时内自己在连续播放并自行插入了一条**（与前几轮「宿主插入 id 32 于索引 3」同型）。
+- 因此本节只能说**「本节的取证动作没有写入队列，插件存储零变化」**；队列那一行变化**归因于宿主自身播放**，不是本节的右键/悬停造成（依据：32 行内容与顺序全同、只多一条且 `id` 为新的 33、时间上与 `main.log` 的播放周期吻合）。这条归因是**推断**，没有做「不右键只等待同样时长」的对照实验来排除。
+
+### 观测限制
+
+- 只有 `scrollTop=0` 能拿到「最贴底且可右键」的行；`scrollTop≥1050` 后虚拟列表不渲染任何行，无法在「真正滚动到底」的位置取证，所以「滚到列表最底再右键」这一场景本轮**未覆盖**（滚到底拿到的是空列表）。
+- `scrollTop 600–900` 区间最低行会跳到 714/563/414，说明虚拟列表在滚动中会重排；这些位置的几何没有逐个记录。
+- 我方子菜单的 `max-height` 是 CSS 里的 `320px`，本轮 5 项只用 196 px，**「列表多到超过 320 px 时会不会出现滚动条」未验证**。
+- `will-change: opacity` 是宿主的样式，本轮只读了计算值与命中链，没有做「移除该属性后是否可点」的对照实验，所以「层叠上下文导致不可点」是**命中链推断**，不是消融验证。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（5 个贴底行的右键/悬停几何 + 我方子菜单逐项命中） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d62-clamp.json` | 21151 | `8F57304A4FD7BC4E565EF066CC87EE0DAC247C3330A19504224CA0F942E9ABA7` |
+| dump（同一行：我方子菜单 + 宿主子菜单 + 滚动扫描） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d61-overflow3.json` | 5001 | `4CC1BE9C88F4F9D8E2DE32B86E498B0E0DB300D6199645F92537270E7C1F6B91` |
+| dump（命中链 + 播放条/路由容器/菜单的计算样式） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d63-stack.json` | 2404 | `415EB8B1380A53399E264C403DFA2B0DB7D4CEEF3EE981EDF02A3785A18172D5` |
+| dump（滚动容器与 max 值、第一轮贴底探针） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d59-overflow.json` | 25158 | `9AF7F484B4B559E40FDA829D8C333466AC3D0C24C0EA523E43BEAC67418F28BD` |
+| 截图（y=602：我方子菜单展开并夹进视口，末两项在播放条下） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-614.png` | 331160 | `C5B66DEB0A1D3146ED2FD93132BC497DA0F8D20C918766E31223DD5B7A0EB409` |
+| 截图（y=802：贴底行，插件项被播放条盖住，我方子菜单未展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-814.png` | 320744 | `E2FC6A07856647F4660FE75BEC288D9D9270622ED5739A165283EE668CE29C97` |
+| 截图（同一行悬停宿主「添加到歌单」：宿主子菜单溢出 71 px） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d61-host-802.png` | 320051 | `53716EFC07BB2275C94F8D2CFBCDF194AE351BB8954E7061305F00254E6B435E` |
+| 截图（y=602 我方子菜单同上，另一帧） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d62-664.png` | 324859 | `8738E04C8BAF7D45D4B2FBA72D52A90BFA67C82BA6E2437CC2BB0ECE7CE39733` |
