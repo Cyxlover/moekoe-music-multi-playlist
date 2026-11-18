@@ -170,6 +170,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 真页面里那个节点由宿主组件渲染；夹具里由测试显式挂上/摘掉，才能确定性地造出
   // 「应答还在路上、菜单已经换成另一个节点」这种时序。
   let menuRootNode = null;
+  // 宿主真正「打开一次菜单」的次数（= 一次 openContextMenu 调用）。MAIN 侧包装的调用计数应当
+  // 与它同步增长；不同步就说明这一次右键没经过我们的包装，拿到的身份是上一次的。
+  let menuOpens = 0;
   const document = {
     activeElement: null,
     listeners: [],
@@ -287,13 +290,20 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
             : { ok: true, hash: message.payload?.hash, kind: 'missing' })
           // #41：MAIN 侧包装捕获到的「最近一次宿主右键的歌曲身份」。拿不到时必须照实说 null
           // （首次右键、或菜单不是从歌曲行开出来的），隔离层据此决定等一等还是什么都不加。
+          //
+          // #41 返工（真机）：应答里还要带上 MAIN 自己的捕获诊断——这次右键有没有经过我们的包装
+          // （invocations）、以及包装拒绝了什么（capture.reason / capture.keys，只有字段名没有值）。
+          // 真机上「有些行始终没有插件项」要么是包装没被调用，要么是载荷里没有可用身份，两者必须能分开。
           : message.action === 'context'
             ? (contextCalls.push(true), (() => {
               const answer = typeof contextAnswerNow === 'function'
                 ? contextAnswerNow(contextCalls.length)
                 : { hash: contextDefault?.hash, name: contextDefault?.name };
-              if (!answer || !answer.hash) return { ok: true, context: null, skippedRestores: 0 };
-              return { ok: true, context: { hash: answer.hash, name: answer.name ?? answer.hash }, skippedRestores: 0 };
+              // 默认把「这次菜单打开」记成一次包装调用；要用例造「宿主没经过包装」就显式给 invocations。
+              const invocations = answer && typeof answer.invocations === 'number' ? answer.invocations : menuOpens;
+              const capture = answer && answer.capture ? { ...answer.capture } : { calls: invocations, rejected: 0, reason: '', keys: 'hash,FileHash,OriSongName' };
+              if (!answer || !answer.hash) return { ok: true, context: null, skippedRestores: 0, invocations, capture };
+              return { ok: true, context: { hash: answer.hash, name: answer.name ?? answer.hash }, skippedRestores: 0, invocations, capture };
             })())
             : { ok: false, error: 'unsupported action' };
   const send = (message, result) => panelListeners.message({ source: window, origin: 'http://127.0.0.1', data: { channel: 'moekoe-capability-response', id: message.id, result } });
@@ -386,6 +396,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 宿主渲染出自己的 .context-menu 节点（右键了一行歌）。返回那个节点，测试可以据此断言
     // 我们的项挂在哪个菜单上、被换掉之后旧项有没有跟着消失。
     mountMenu() {
+      menuOpens += 1;
       const root = node('div');
       root.className = 'context-menu';
       // 宿主的菜单里本来就有自己的项：够 buildItem 挑一个模板克隆（真实形状：图标 + 文案 + 图标）。
@@ -2211,6 +2222,88 @@ test('an answer that arrives after the menu was replaced never lands on the new 
   assert.equal(ui.menuShows().length, 1);
   assert.equal(ui.menuShows()[0].root, second);
   assert.equal(ui.menuShows()[0].context.hash, 'NEW_SONG', '挂上去的必须是屏幕上这首歌');
+});
+
+// #41 返工（真机）：取不到上下文时，上一行的身份还留在 dataset.menu 里。
+//
+// 现场：右键「发如雪原唱」那一次菜单只有宿主 3 项（hasPlugin:false、contextMissing:true），
+// 而 ctxHash 却是上一行「华旦 - 富饶之地」的 hash。菜单模块的 current 没被清掉，
+// 取证读到的就是上一次注入绑的那首。这一条必须清干净——只要身份还留在面板上，
+// 将来任何一个重试恰好补上插件项，用户点下去写的就是上一行那首歌。
+test('a menu whose context could not be captured drops the previous song instead of keeping it', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+
+  // 第一次右键：正常拿到身份，插件项挂上了。
+  ui.setContext({ hash: 'SONG_A', name: '上一行那首歌' });
+  ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.menuShows().length, 1, '第一次右键要先把项挂上，这条用例才有对照');
+  assert.equal(ui.menuView().context.hash, 'SONG_A');
+
+  // 第二次右键：宿主换了菜单节点，而这一次的身份没有捕获到。
+  ui.unmountMenu();
+  ui.setContext(null);
+  const second = ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+
+  assert.equal(ui.menuShows().filter(show => show.root === second).length, 0, '拿不到身份时一项都不许加');
+  assert.equal(ui.menuView().contextMissing, true, '要如实记下这一次没拿到身份');
+  assert.equal(ui.menuView().context, null, '不许把上一行那首歌的身份留在菜单取证里');
+  assert.equal(ui.menuView().seen, null, '也不许留上一次问到的影子');
+  assert.equal(ui.menuView().active, false, '拿不到身份的菜单上不该还有我们的一项');
+});
+
+// #41 返工：真机上「有些行始终没有插件项」，到底是包装没被调用，还是载荷里没有可用身份，
+// 面板取证必须能分开说清楚——所以把能力层的返回原样记下来（错误的照写，空的就是空）。
+test('what the bridge answered about a missing context is recorded as it came', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  ui.setContextAnswer(() => ({
+    hash: '', name: '',
+    capture: { calls: 7, rejected: 3, reason: 'no-hash', keys: 'OriSongName,FileHash,mvhash' }
+  }));
+  ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+
+  const probe = ui.menuView().probe;
+  assert.ok(probe, '拿不到上下文时也要把能力层的返回记下来，不然真机上没得查');
+  assert.equal(probe.ok, true);
+  assert.equal(probe.context, null);
+  assert.equal(probe.asked, 3, '记下这一次一共问了几回（1 次 + 重试 2 次）');
+  assert.equal(probe.capture.reason, 'no-hash', '包装拒绝的原因要原样带回来');
+  assert.equal(probe.capture.keys, 'OriSongName,FileHash,mvhash', '载荷有哪些字段也要带回来，但不带值');
+});
+
+// #41 返工：这一条是把「写错歌」的地雷堵死。
+//
+// 真机上有的右键根本没经过我们的包装（宿主走了别的一条路），MAIN 手里留的还是上一次的身份。
+// 只要重试窗口里恰好问到它，就会把上一行那首歌挂到这一次的菜单上——用户点下去写错歌。
+// 判据：这一次右键有没有让包装的调用计数增长；没有增长就说明这个身份不是本次的，宁可没有项。
+test('a context captured for an earlier menu is never used for the one on screen', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+
+  ui.setContext({ hash: 'SONG_A', name: '上一行那首歌' });
+  ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.menuShows().length, 1);
+
+  // 第二次右键：宿主没有经过包装（invocations 停在 1），MAIN 手里还是上一首。
+  ui.unmountMenu();
+  ui.setContextAnswer(() => ({ hash: 'SONG_A', name: '上一行那首歌', invocations: 1 }));
+  const second = ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+
+  assert.equal(
+    ui.menuShows().filter(show => show.root === second).length,
+    0,
+    '这一次右键没经过包装时，宁可没有插件项，也绝不许把上一首挂上去'
+  );
+  assert.equal(ui.menuView().contextMissing, true);
+  assert.equal(ui.menuView().context, null);
 });
 
 // ---- #35：歌词是宿主的第二个 BrowserWindow，同一个 dist/index.html，只是 hash 不同 ----
