@@ -66,7 +66,7 @@
 
 - **任务栏缩略图点击**：未验证（观测手段限制——`list_windows` 里始终没有 `TaskListThumbnailWnd`，`docs/validation/ticket-7d-real-playback-and-system-entries.md` §7.5）。注意**托盘「下一首」是另一条**，已在真机上复验（同文件 §7.4）。
 - **实体媒体键**：不适用，不是缺口——宿主 ASAR 内 `MediaPlayPause` / `MediaNextTrack` / `MediaPreviousTrack` / `MediaStop` 四个符号计数全为 0，宿主根本没有注册系统媒体键（`docs/validation/final-acceptance-matrix.md` 终态表第 1 行）。
-- **13 条宿主原生「下一首」历史场景**：已从 `skip` 恢复成可跑的隔离证据（入口 `npm run test:retired`，13 条全绿、约 42 s），但**真机档一条未取**——当时真实客户端被 #37 矩阵占用（`docs/validation/ticket-7y-retired-sessions.md` §4 开头与 §5）。票面提到的「6 条无法构造 + 2 条需授权」这个拆分**未核对**：该文档没有这种分类，写在这里以免以讹传讹。
+- **13 条宿主原生「下一首」历史场景**：已从 `skip` 恢复成可跑的隔离证据（入口 `npm run test:retired`，13 条全绿、约 42 s）。真机侧已跑过 5 条（`docs/validation/ticket-7y-retired-real.md` §2、§6 结论表）：`native-fifo` 真机复现 1 条；`native-select`、`native-stale`、`native-reload` **真机无法取证** 3 条（分别缺稳定的队列行选中入口、缺 hold 在途请求与强制 remount 两个钩子、缺 hold 钩子）；`native-repeat` **真机否证** 1 条。其余 6 条**造不出**（同文件 §3：缺夹具钩子或真机无对应入口——`native-clear` 缺 `clear()`、`native-play-all` 缺 `playAllD()`、`native-switch` 无「切换预置队列」入口、`native-reorder` 只能拖拽且会写队列、`file-reload` 与 `file-clear` 依赖 `file://` 夹具页），另 2 条**需授权**（同文件 §4：`boundary` 要人为制造越界输入、`native-remount` 要强制重建播放器组件）。
 - **`#51` 播放条歌手来源**：修复中，**未发布**。
 - **真实云盘鉴权与真实文件权限**：未取证（`docs/validation/final-acceptance-matrix.md` 终态表第 15、40、50 行：`queryPermission` 在包装记录上不可用、全仓 `requestPermission` 调用 0 次）。
 
