@@ -1,5 +1,7 @@
 # 多播放列表任务拆分（合并版，已发布）
 
+后续范围修订：仅在线歌曲新增右键添加；本地/云盘保留队列播放、记录和恢复，不补菜单。见 [ADR-0004](../adr/0004-online-only-add-menu.md) 和当前 Issue #1/#5；以下正文保留首次发布依据，不作为更新后的菜单需求。
+
 日期：2026-11-14。状态：**用户已确认；已发布为 Issue #2–#7，6 个原生子任务和 5 条依赖已回读核对**。详见[发布记录](multi-playlist-ticket-publication.md)。
 
 来源：[父规格 Issue #1](https://github.com/Cyxlover/moekoe-music-multi-playlist/issues/1)。沿用已确认需求、路线 A、ADR-0003，以及原 to-tickets 草稿中读取的父规格和评论上下文；本次仅按用户“任务太细，请合并”的反馈调整拆分，不重新定义功能需求。

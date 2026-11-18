@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "MoeKoe isolated diagnostic prototype",
+  "version": "0.0.1",
+  "plugin_id": "moekoe-multi-playlist-diagnostic-prototype",
+  "moekoe": true,
+  "minversion": "1.7.2",
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [
+    { "matches": ["http://127.0.0.1/*"], "js": ["main.js"], "world": "MAIN", "run_at": "document_idle" },
+    { "matches": ["http://127.0.0.1/*"], "js": ["isolated.js"], "run_at": "document_idle" }
+  ]
+}

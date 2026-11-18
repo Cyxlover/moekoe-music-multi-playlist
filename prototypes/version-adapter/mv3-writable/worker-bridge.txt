@@ -1,0 +1,147 @@
+// Trusted persistence layer. Only same-extension senders are honoured; the storage key, the
+// account generation, the shape and the bounds are all decided here, so a page cannot name a
+// storage namespace of its own. The schema above is generated from ../list-store.mjs: the
+// format version, the five-list shape and the validation rules have exactly one definition.
+
+// 新的存储键：文档结构从 #2 的 {accountId, generation, lists} 换成了带版本号的根文档
+// （首次导入标记 + 按账号分区 + 活动账号代次）。故意换键，让 #2 的原型数据原样留在旧键下，
+// 既不会被误读成新格式，也不会被新代码覆盖。
+const KEY = 'moekoe-multi-playlist:lists';
+
+// Instance identity of this worker module evaluation, plus how many messages it has answered.
+// Both are memory-only on purpose: a fresh token after an idle period is evidence that the
+// worker was actually torn down and started again, and the stored lists surviving that is the
+// point of keeping state in storage rather than in the worker.
+const INSTANCE = (globalThis.crypto?.randomUUID?.() ?? String(Math.random()));
+let answered = 0;
+
+const read = async () => (await chrome.storage.local.get(KEY))[KEY] ?? null;
+const write = state => chrome.storage.local.set({ [KEY]: state });
+
+// ── 封面缓存（票 #27 / 7s） ────────────────────────────────────────────
+// 独立存储键：列表文档的 schema 一个字段都不加（SCHEMA_VERSION 不动），
+// 缓存是纯派生数据，坏了只丢一次网络请求。
+// 缓存本身不按账号分区——封面是公开的专辑图，不是用户数据；账号标识仍按统一的消息门校验，
+// 这样每条消息的形状只有一种，门也只有一道。
+const COVERS_STORAGE = 'moekoe-multi-playlist:covers';
+const readCovers = async () => (await chrome.storage.local.get(COVERS_STORAGE))[COVERS_STORAGE] ?? null;
+const writeCovers = covers => chrome.storage.local.set({ [COVERS_STORAGE]: covers });
+let coverWrite = Promise.resolve();
+function serializeCoverWrite(write) {
+  const result = coverWrite.then(write);
+  coverWrite = result.catch(() => {});
+  return result;
+}
+
+// 时间戳由调用方给（测试要可复现）。**没给**就取当前时间；**给了但非法**是调用方的编程错误，
+// 直接拒绝写入，而不是悄悄换成当前时间把 bug 藏起来——缓存里一条时间戳错乱的条目，
+// 会让这首歌的封面在错误的时间点被当成永久有效或永久过期。
+const coverNow = value => Number.isInteger(value) && value >= 0 ? value : Date.now();
+const coverStamp = value => value === undefined ? Date.now() : (Number.isInteger(value) && value >= 0 ? value : null);
+
+async function listCovers(message) {
+  const parsed = parseCovers(await readCovers());
+  if (parsed.status === 'corrupt') return { ok: false, kind: 'corrupt', reason: 'covers-unreadable', error: '封面缓存损坏：已忽略' };
+  const covers = pruneCovers(parsed.covers, coverNow(message.now));
+  return { ok: true, covers };
+}
+
+// 与列表数据相反：缓存坏了就地重建，不拒绝写入。
+// 规格 11 的「读不懂就不覆盖」是为用户数据定的（覆盖了就找不回来）；封面缓存丢了只多一次请求，
+// 而让一份坏缓存把封面功能永久锁死才是真损失。reset 如实回报，好让页面丢掉手里的旧镜像。
+async function putCover(message) {
+  const at = coverStamp(message.at);
+  if (at === null) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  const parsed = parseCovers(await readCovers());
+  const written = coverStore(parsed.covers, message.hash, message.url, at, message.singer);
+  if (!written) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  await writeCovers(written.covers);
+  return { ok: true, evicted: written.evicted, reset: parsed.status === 'corrupt' };
+}
+
+async function putQueueMetadata(message) {
+  if (!Array.isArray(message.entries) || message.entries.length > LIMITS.items) {
+    return { ok: false, error: '队列元数据格式无效' };
+  }
+  const root = parseRoot(await read());
+  if (root.status !== 'ok' || root.root.active.accountId !== message.accountId || root.root.active.generation !== message.generation) {
+    return { ok: false, error: '账号已切换或代次已过期：拒绝写入' };
+  }
+  const parsed = parseCovers(await readCovers());
+  const covers = storeQueueMetadata(parsed.covers, message.entries, Date.now());
+  await writeCovers(covers);
+  return { ok: true, covers };
+}
+
+// 读不懂的已存数据只报告，不迁移、不修补、不覆盖（规格 11）。
+function unreadable(parsed) {
+  if (parsed.status === 'unknown-version') return { ok: false, kind: 'unknown-version', version: parsed.version, error: '已存数据版本未知：拒绝写入' };
+  if (parsed.status === 'corrupt') return { ok: false, kind: 'corrupt', reason: parsed.reason, error: '已存数据损坏：拒绝写入' };
+  return null;
+}
+
+// 打开账号：取它的代次与文档；没有就建 5 个空列表。
+// 代次只在“活动账号变化”时前进：同一账号重复打开不推进，切走再切回一定推进，
+// 于是切走前拿到的代次在回来之后已经过期（规格 6）。
+async function open(accountId) {
+  const raw = await read();
+  const parsed = parseRoot(raw);
+  const refused = unreadable(parsed);
+  if (refused) return refused;
+  const root = parsed.status === 'empty' ? emptyRoot() : parsed.root;
+  const switched = root.active.accountId !== accountId;
+  if (switched) root.active = { accountId, generation: root.active.generation + 1 };
+  const known = Boolean(root.accounts[accountId]);
+  const account = accountFor(root, accountId);
+  if (parsed.status === 'empty' || switched || !known) await write(root);
+  return { ok: true, instance: INSTANCE, answered, generation: root.active.generation, account, lists: account.lists.map(list => list.items), imported: root.imported };
+}
+
+// #2 的旧协议只带 lists；保留它是为了不改动已经跑通的隔离场景，同时接受完整文档。
+function legacyAccount(root, message) {
+  if (!Array.isArray(message.lists) || message.lists.length > LIST_COUNT) return null;
+  const current = root.accounts[message.accountId] ?? emptyAccount();
+  const lists = Array.from({ length: LIST_COUNT }, (_value, index) => ({
+    name: current.lists[index]?.name ?? DEFAULT_NAMES[index],
+    items: message.lists[index] ?? []
+  }));
+  return accountShape({ current: current.current, browsing: current.browsing, lists, records: current.records });
+}
+
+async function save(message) {
+  const raw = await read();
+  const parsed = parseRoot(raw);
+  const refused = unreadable(parsed);
+  if (refused) return refused;
+  if (parsed.status === 'empty') return { ok: false, error: '账号已切换：拒绝写入' };
+  const root = parsed.root;
+  if (root.active.accountId !== message.accountId) return { ok: false, error: '账号已切换：拒绝写入' };
+  if (root.active.generation !== message.generation) return { ok: false, error: '代次已过期：拒绝写入' };
+  const account = message.account === undefined ? legacyAccount(root, message) : accountShape(message.account);
+  if (!account) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  const imported = message.imported === undefined ? root.imported : importedShape(message.imported);
+  if (!imported) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
+  // 只替换本账号的分区，其它账号的数据原样保留。
+  root.accounts[message.accountId] = account;
+  root.imported = imported;
+  await write(root);
+  return { ok: true, generation: root.active.generation };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  if (!message || typeof message !== 'object' || typeof message.action !== 'string') return false;
+  const run = async () => {
+    if (typeof message.accountId !== 'string' || !/^[1-9]\d*$/.test(message.accountId) || message.accountId.length > LIMITS.account) return { ok: false, error: '账号标识无效' };
+    answered += 1;
+    if (message.action === 'alive') return { ok: true, instance: INSTANCE, answered };
+    if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
+    if (message.action === 'save') return save(message);
+    if (message.action === 'covers') return listCovers(message);
+    if (message.action === 'cover-put') return serializeCoverWrite(() => putCover(message));
+    if (message.action === 'cover-put-queue') return serializeCoverWrite(() => putQueueMetadata(message));
+    return { ok: false, error: '未知动作' };
+  };
+  run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));
+  return true;
+});

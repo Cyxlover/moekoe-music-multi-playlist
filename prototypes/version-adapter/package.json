@@ -4,6 +4,14 @@
   "type": "module",
   "scripts": {
     "start": "node serve.mjs",
-    "test": "node --test test/*.test.mjs"
+    "build:worker": "node mv3-writable/build-worker.mjs",
+    "test": "node --test test/list-store.test.mjs test/cover-store.test.mjs test/cover-capability.test.mjs test/adapter.test.mjs test/append-rules.test.mjs test/menu-lists.test.mjs test/list-session.test.mjs test/isolated-lists.test.mjs test/isolated-session.test.mjs test/isolated-panel.test.mjs test/play-confirm-guards.test.mjs test/local-cloud-sources.test.mjs test/runtime-preflight.test.mjs test/writable-worker.test.mjs test/package.test.mjs test/panel-style.test.mjs test/lyrics-window.test.mjs test/capability-limits.test.mjs test/playback-metadata.test.mjs test/native-metadata-flow.test.mjs test/bridge-cache.test.mjs test/bridge-host-error.test.mjs test/wrapper-restore.test.mjs",
+    "test:mv3": "node --test test/mv3-session.test.mjs test/prepare-runtime.test.mjs",
+    "test:retired": "node --test \"--test-name-pattern=^retired:\" test/retired-sessions.mjs",
+    "test:all": "node --test --test-concurrency=1 test/list-store.test.mjs test/cover-store.test.mjs test/cover-capability.test.mjs test/adapter.test.mjs test/append-rules.test.mjs test/menu-lists.test.mjs test/list-session.test.mjs test/isolated-lists.test.mjs test/isolated-session.test.mjs test/isolated-panel.test.mjs test/play-confirm-guards.test.mjs test/local-cloud-sources.test.mjs test/runtime-preflight.test.mjs test/writable-worker.test.mjs test/package.test.mjs test/panel-style.test.mjs test/prepare-runtime.test.mjs test/mv3-session.test.mjs test/lyrics-window.test.mjs test/capability-limits.test.mjs test/playback-metadata.test.mjs test/native-metadata-flow.test.mjs test/bridge-cache.test.mjs test/bridge-host-error.test.mjs test/wrapper-restore.test.mjs",
+    "build:isolated": "node mv3-writable/build-isolated.mjs",
+    "build:package": "node build-package.mjs",
+    "verify:package": "node verify-package.mjs"
   }
 }
+

@@ -1,0 +1,30 @@
+{
+  "date": "2026-11-15",
+  "confirmed": [
+    "单曲循环不被新待播覆盖",
+    "播放失败沿用宿主，不新增一轮列表上限"
+  ],
+  "pending": "删除当前曲与清空后的原生行为方案，待用户审阅调研结果",
+  "issues": [
+    {
+      "number": 1,
+      "state": "open",
+      "bodyVerified": true
+    },
+    {
+      "number": 2,
+      "state": "open",
+      "bodyVerified": true
+    },
+    {
+      "number": 4,
+      "state": "open",
+      "bodyVerified": true
+    },
+    {
+      "number": 6,
+      "state": "open",
+      "bodyVerified": true
+    }
+  ]
+}
