@@ -106,7 +106,7 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 | --- | --- | --- |
 | A：宿主切歌后插件面板跟随（≤2 s 出现新曲行，hash 与 `current_song` 一致，`lists`/队列不变） | #33 | 已做，**通过**（三条路径里两条有效；另一条观测无效）+ 零写入**不成立**（见下节「A 格」） |
 | B：贴底行右键、子菜单上移、末项可见可点（submenuRect + 5 个 `li` rect + 逐项 `elementFromPoint` + 实点末项） | #34 | 已做，**缺陷**（见下节「B 格」） |
-| D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | 已做，**部分通过**（连续 5 行身份互不相同且逐行对应、换行跟得上、包装逐次被调用、取不到上下文时不再残留旧身份、零写入；但插件项延迟约 1 s 出现、再约 1 s 自己撤掉 = 缺陷 #41-③）+ 搜索页与「取不到身份的行」已验（第二击起正常、无身份时不出项且 `context` 为 `null`）+ **缺陷 #41-④：路由切换后第一次右键必定没有插件项**（4 次首击 3 次复现、`capture.calls` 增量 0）+ 写入核验（判据 4）**未跑**（见「D 格」与「第三轮」两节） |
+| D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | 已做，**部分通过**（连续 5 行身份互不相同且逐行对应、换行跟得上、包装逐次被调用、取不到上下文时不再残留旧身份、零写入；但插件项延迟约 1 s 出现、再约 1 s 自己撤掉 = 缺陷 #41-③）+ 搜索页与「取不到身份的行」已验（第二击起正常、无身份时不出项且 `context` 为 `null`）+ **缺陷 #41-④：路由切换后第一次右键必定没有插件项**（4 次首击 3 次复现、`capture.calls` 增量 0）+ 写入核验（判据 4）**未跑**；其中 **#41-④ 已在 99100 B 最终包上复验通过**（换路由后首击有插件项、`capture.calls` 增量 +1，见「第六轮」）（详见「D 格」「第三轮」「第六轮」三节） |
 
 ## B 格（#34 子菜单贴底上移）：缺陷——插件项自己先落到视口外
 
@@ -825,3 +825,61 @@ IMG（rect 840–904，播放条封面）
 | dump（队列逐行文本，装前=装后同哈希） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\final-pre-queue.json` / `final-post-queue.json` | 2420 | `E46DB9C895EB4492CF46EA0A67680DDD4752471F8A704B6A3126A0597D84E21B` |
 
 （两个 dump 的文件名以 `x-lib.mjs` 的 `dump()` 实际落盘名为准，本轮实测该函数**会无条件追加 `.json`**：传 `final-pre-install` 得到 `final-pre-install.json`。）
+
+## 第六轮 · #49 换路由后第一击（99100 B 最终包）
+
+**判定：通过。** 两条路由各一轮，切回歌单详情页后的**第一次**右键就带 `[data-moekoe-online-menu]`，且 `capture.calls` 增量为 **+1**（上一版 95957 B 包在这里是 **0**，正是本票要证的东西）。
+
+### 方法
+
+- 包：`moekoe-multi-playlist-1.0.0.zip` = **99100 B / `6834D20EC8DDCFDF7F5E3A6DB4B1194979B8CA90EC33E17936A8B9387F2510F4`**（见上一轮），六文件 capability-main 51552 / isolated 67788 / lists-bundle 104895 / manifest 783 / panel.css 12037 / worker 38033；脚本硬前置 `D41_EXPECT_FILES` 逐字节校验（不符 `exit(2)`）。
+- 路由：A = `#/PlaylistDetail?global_collection_id=collection_3_370528631_311_0`（8 行可渲染，行高 50）；两轮的"别处"分别是 `#/library`、`#/discover`。切走 1300 ms、切回 1900 ms 后立刻右键。
+- 目标行：两轮都取扫描到的**第一可见行**「富饶之地HQMV 华旦」（`elementFromPoint(300,y)` 命中 `.track-title-container`，坐标取行左 +120、行垂直中心）。
+- 计时：右键**前**注入页内取样器——`document.addEventListener('contextmenu', …, true)` 记 `ctxEvent`，`MutationObserver(document.body,{childList,subtree,attributes})` 每帧记 `.context-menu` 数量与 `li[data-moekoe-online-menu]` 数量，`firstMenu` / `firstPlugin` 取首次非零帧的 `performance.now()`。所有时间都是**页内单调时钟**，不经过 CDP，所以不受能力往返阻塞影响。
+- `capture.calls` 来源：`aside[data-moekoe-writable].dataset.menu` 的 `probe.invocations` / `probe.capture.calls`（右键后等 3000 ms 再读，让 dataset 写完）。
+- 每轮除首击外再做一次**对照第二击**（关菜单后同一行再右键），用来确认计数器正常单调递增、间隔正常。
+
+### 两轮实测
+
+| 轮 | 切去的路由 | 首击：宿主菜单出现 | 首击：插件项出现 | 首击有插件项 | `calls` 基线 → 首击后 | **增量** | `context.hash` / `name` | `contextMissing` / `asked` | 对照第二击：延迟 / `calls` 增量 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| r1 | `#/library` | +2 ms | +1030 ms | 是（1 项） | 无 dataset → 0 → **1** | **+1** | `5484366036DA2085CAC3C9C3EF815682` / 华旦 - 富饶之地 | `false` / 1 | 886 ms / 1→2（+1） |
+| r2 | `#/discover` | +1 ms | +855 ms | 是（1 项） | 2 → **3** | **+1** | `5484366036DA2085CAC3C9C3EF815682` / 华旦 - 富饶之地 | `false` / 1 | 1084 ms / 3→4（+1） |
+
+补充读数（同一 dump）：
+
+- 首击 `.context-menu` 里 `li` 数 = **5**（宿主 4 项 `添加到歌单 / 播放MV / 分享 / 添加到下一首` + 插件 1 项 `添加到播放列表`），插件项文本实测含 5 个列表名（`添加到播放列表老歌列表 2列表…`）。
+- `probe.capture.rejected` 两轮首击都是 **0**，`probe.capture.keys` = `OriSongName,FileHash,fileid,userid,timeLength,cover,mvhash` —— 即包装确实拿到了宿主传进来的 song 对象，不是"没载荷"。
+- `probe.asked` = **1**（两轮首击、两轮第二击都是 1）：即使取不到身份也不会走到重试分支，说明身份是**第一次问就有**。
+
+### 与上一版（95957 B）对照
+
+| 指标 | 95957 B（#49 未修） | 99100 B（本轮） |
+| --- | --- | --- |
+| 换路由后首击有插件项 | **无**（`pluginLisMax:0`） | **有**（两轮都有） |
+| 首击 `capture.calls` 增量 | **0**（`callsDelta:0`，宿主这次右键没经过包装） | **+1**（两轮） |
+| 首击 `context` | `null`，`contextMissing:true` | 正确 hash+name，`contextMissing:false` |
+| 首击 `asked` | 3（1 次 + 2 次重试） | **1** |
+| 插件项延迟 | 无（不出现） | 855 ms / 1030 ms |
+
+即：上一版是"包装没装上 → 隔离层问到的是空身份 → 三项重试也拿不到 → 按设计不出插件项"；本轮包装在首击前就已就位，增量 +1 直接证明宿主那次右键走了被包装的 `openContextMenu`。
+
+### `dataset.menu` 的 `contextMissing`（父代理要求区分两种失败）
+
+两轮首击读到的 `dataset.menu` 都是 `active:true`、`contextMissing:false`、`context` 为正确身份、`probe.ok:true`、`probe.asked:1`。因此本轮的"有插件项"不是靠重试补救出来的：**不存在"包装没装"**（calls 增量 +1）**也不存在"重试没拿到身份"**（asked 恒 1）。
+
+### 观测限制
+
+1. 855 / 1030 / 886 / 1084 ms 都是**本机观测值**（dpr 1.25、视口 1536×912、Electron 42.11.18 / moekoe 1.7.2），不能当跨机常数；宿主菜单本身在 contextmenu 后 1–2 ms 就出现，延迟全在"问身份 + 插节点"这一段。
+2. 计时起点是**页内 capture 阶段**的 `contextmenu` 事件，若将来宿主改在 capture 之前拦截，起点会偏。
+3. 两轮都只做了「切走 → 切回 → 首击」这一种形态；**keep-alive 来回切、冷启动（整页 reload）后首击**本轮未覆盖，不据此下结论。
+4. r2 的 `calls` 基线 2 是 r1 留下的 `dataset.menu`（`active:true` 残留，见第四轮"诊断元数据不自洽"那条已知限制），所以 r2 的增量是按「首击后读数 − 首击前读数」算的，不是从 0 起算。
+5. 每轮首击都已落一张截图，第二击只有读数没有截图。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（两轮首击/第二击全部读数） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\f49-first-click.json` | 8399 | `5C0810C2575ECDA722812254C00673A355CDB7972D0BBD00B398DEE1C486572F` |
+| 截图（r1 首击菜单展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f49-r1.png` | 339550 | `49A08B8F2AE0280B311EA1228BE7F61E246B3AB93AC0FDA90EC0505A1E4E53F7` |
+| 截图（r2 首击菜单展开） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\f49-r2.png` | 267159 | `2B0E8FA679D35ACD5CBB5813BF585E998127C0C54F4B8FCBDD04F44E727EAD64` |
