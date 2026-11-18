@@ -564,7 +564,20 @@ async function perform(action, payload) {
     // 菜单上下文：只回报最近一次宿主右键里的歌曲身份，不回报任何宿主对象。
     // 页面重建后再挂载的 ContextMenu 在这里补装（安装是幂等的）；skippedRestores 是
     // 「宿主自己换掉了方法、我们只记录不动」的次数，给真机取证用。
-    if (action === 'context') { installMenuCapture(host); return { ok: true, context: lastContext, skippedRestores: restoreSkips }; }
+    //
+    // #41 返工（真机）：还要回答两件事——这一次右键到底有没有经过我们的包装（invocations），
+    // 以及包装拒收了什么（capture.reason / capture.keys，只带字段名不带值）。
+    // 没有把握时隔离层宁可不出插件项，也不能拿上一次的身份去写列表。
+    if (action === 'context') {
+      installMenuCapture(host);
+      return {
+        ok: true,
+        context: lastContext,
+        skippedRestores: restoreSkips,
+        invocations: captureCalls,
+        capture: { calls: captureCalls, rejected: captureRejected, reason: captureReason, keys: captureKeys }
+      };
+    }
     if (action === 'append') {
       const target = song(payload);
       if (!target) return unsupported(payload);
@@ -636,6 +649,13 @@ let lastContext = null;
 let contextOwner = null;
 // 宿主自己把方法换成了别的函数时，清理不覆盖它，只在这里记一笔（本票要求「只记录不动」）。
 let restoreSkips = 0;
+// 包装被调用的次数、没拿到可用身份的载荷有几条、最近一次的拒收原因与载荷字段名。
+// 真机现场「有些行始终没有插件项」必须能区分「包装没被调用」与「载荷里没有 hash」，
+// 否则只能猜；keys 只记字段名，不记任何值。
+let captureCalls = 0;
+let captureRejected = 0;
+let captureReason = '';
+let captureKeys = '';
 
 function forgetCapture(owner) {
   captured.delete(owner);
@@ -686,14 +706,20 @@ function installMenuCapture(host) {
   }
   const original = owner.exposed.openContextMenu;
   const wrapper = function (event, song) {
+    captureCalls += 1;
+    let reason = '';
     try {
+      captureKeys = song && typeof song === 'object' ? Object.keys(song).slice(0, 24).join(',') : typeof song;
       const hash = song && (song.hash || song.FileHash);
       const name = song && (song.OriSongName || song.name);
-      if (typeof hash === 'string' && hash.length > 0 && hash.length <= LIMITS.hash) {
+      if (typeof hash !== 'string' || hash.length === 0) reason = 'no-hash';
+      else if (hash.length > LIMITS.hash) reason = 'hash-too-long';
+      else {
         lastContext = { hash, name: typeof name === 'string' ? name.slice(0, LIMITS.name) : '' };
         contextOwner = owner;
       }
-    } catch { /* 载荷读不到就不记：宁可没有上下文，也不猜身份 */ }
+    } catch { reason = 'unreadable'; }
+    if (reason) { captureRejected += 1; captureReason = reason; }
     return Reflect.apply(original, this, arguments);
   };
   // 只做观察与转交：不改变参数、不改变返回、不吞异常，原方法的语义与错误原样透传。

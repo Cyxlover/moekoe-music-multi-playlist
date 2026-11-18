@@ -860,6 +860,34 @@
   // 上一次问到的上下文：用来说明「菜单上这一项是谁」。仅用于取证与日志，不参与点击时的身份判断。
   let menuContext = null;
   let menuMissing = false;
+  // 最近一次 context 询问的原始应答（取证用）。真机上报「有些行始终没有插件项」时，
+  // 光看「没拿到」无法判断是包装没被调用、还是载荷里没有可用身份——这里把能力层的返回原样记下来。
+  let menuProbe = null;
+  // 上一次注入时 MAIN 报告的「宿主右键调用次数」。用它挡住一种地雷：这一次右键根本没经过
+  // 我们的包装时，MAIN 手里留的还是上一行那首歌的身份；只要拿它去注入，用户点下去就写错歌。
+  let menuInvocations = 0;
+
+  const contextProbe = (answer, asked) => {
+    const seen = answer && typeof answer === 'object' ? answer : {};
+    const capture = seen.capture && typeof seen.capture === 'object' ? seen.capture : null;
+    return {
+      asked,
+      ok: seen.ok === true,
+      error: typeof seen.error === 'string' ? seen.error : null,
+      context: seen.context && seen.context.hash
+        ? { hash: String(seen.context.hash).slice(0, 64), name: String(seen.context.name ?? '').slice(0, 200) }
+        : null,
+      invocations: typeof seen.invocations === 'number' ? seen.invocations : null,
+      capture: capture
+        ? {
+          calls: typeof capture.calls === 'number' ? capture.calls : null,
+          rejected: typeof capture.rejected === 'number' ? capture.rejected : null,
+          reason: typeof capture.reason === 'string' ? capture.reason.slice(0, 40) : '',
+          keys: typeof capture.keys === 'string' ? capture.keys.slice(0, 200) : ''
+        }
+        : null
+    };
+  };
 
   const reportMenu = () => {
     if (!menu) return;
@@ -868,8 +896,18 @@
       active: menu.active(), root: Boolean(menuRoot && menuRoot.isConnected),
       names: entries.map(entry => entry.name), entries, context: menu.context(),
       // #41：拿不到上下文时把事实写出来（第一次右键没有插件项的真机取证）。
-      contextMissing: menuMissing, seen: menuContext
+      contextMissing: menuMissing, seen: menuContext, probe: menuProbe
     });
+  };
+
+  // 拿不到身份时，必须把菜单上属于我们的东西和记着的身份一起撤掉。只置一个「拿不到」的标记、
+  // 却留着上一行的身份，等于给将来任何一次重试留下一颗地雷：一旦补上插件项，用户点下去写的就是上一首。
+  const abandonMenu = () => {
+    menuMissing = true;
+    menuContext = null;
+    menuRoot = null;
+    menu.hide();
+    reportMenu();
   };
 
   // 一次右键里宿主的菜单节点刚出现、而 MAIN 的上下文还没被包装捕获到，是正常的时序差
@@ -888,22 +926,32 @@
     menuTickBusy = true;
     try {
       let answer = null;
+      let probe = null;
       for (let attempt = 0; attempt <= CONTEXT_RETRIES; attempt += 1) {
-        answer = await capability('context');
-        if (answer.ok === true && answer.context && answer.context.hash) break;
+        const asked = await capability('context');
+        probe = contextProbe(asked, attempt + 1);
+        if (asked && asked.ok === true && asked.context && asked.context.hash) { answer = asked; break; }
         answer = null;
         if (attempt < CONTEXT_RETRIES) await menuDelay(CONTEXT_RETRY_MS);
         // 等的这段时间里用户可能已经关掉了菜单：那就不再为它忙了。
         if (closed) return;
       }
+      // 无论后面怎么处理，先把这一次问到的原样落到取证里：真机上查「为什么这一行没有项」全靠它。
+      menuProbe = probe;
       // 菜单不是从歌曲行开出来的（或始终没捕获到上下文）时什么都不加：宁可不出现，也不猜身份。
-      if (!answer) { menuMissing = true; reportMenu(); return; }
+      // 这里连身份面板一起清空——留着上一行的 hash 比没有更糟。
+      if (!answer) { abandonMenu(); return; }
       // 宿主在这段时间里可能已经换了一个菜单节点（关掉又打开、或换了一行重画）：
       // 迟到的应答只能作废，绝不能挂到此刻屏幕上的那个菜单上。
       if (document.querySelector('.context-menu') !== root) return;
+      // 这一次右键有没有经过我们的包装？包装的调用计数没有涨，说明 MAIN 手里这个身份
+      // 是上一次右键留下的——拿它注入就是把上一首歌写进列表。宁可没有项。
+      const invocations = typeof answer.invocations === 'number' ? answer.invocations : null;
+      if (invocations !== null && invocations <= menuInvocations) { abandonMenu(); return; }
       menuMissing = false;
       menuContext = { hash: answer.context.hash, name: answer.context.name };
       menuRoot = root;
+      if (invocations !== null) menuInvocations = invocations;
       // 上下文与租约一起交给菜单模块，成为这一项自己的身份（#41）。
       menu.show(root, view.lists, { hash: answer.context.hash, name: answer.context.name, lease: ui.lease() });
       reportMenu();
