@@ -106,7 +106,7 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 | --- | --- | --- |
 | A：宿主切歌后插件面板跟随（≤2 s 出现新曲行，hash 与 `current_song` 一致，`lists`/队列不变） | #33 | 已做，**通过**（三条路径里两条有效；另一条观测无效）+ 零写入**不成立**（见下节「A 格」） |
 | B：贴底行右键、子菜单上移、末项可见可点（submenuRect + 5 个 `li` rect + 逐项 `elementFromPoint` + 实点末项） | #34 | 已做，**缺陷**（见下节「B 格」） |
-| D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | 已做，**部分通过**（连续 5 行身份互不相同且逐行对应、换行跟得上、包装逐次被调用、取不到上下文时不再残留旧身份、零写入；但插件项延迟约 1 s 出现、再约 1 s 自己撤掉 = 缺陷 #41-③）+ 搜索页结果行**未复验** + 写入核验（判据 4）**未跑**（见下节「D 格」） |
+| D：右键身份（首次右键重试后出现插件项、连续右键换行 hash 对、连续三首分别点进三个不同列表核对写入） | #41 | 已做，**部分通过**（连续 5 行身份互不相同且逐行对应、换行跟得上、包装逐次被调用、取不到上下文时不再残留旧身份、零写入；但插件项延迟约 1 s 出现、再约 1 s 自己撤掉 = 缺陷 #41-③）+ 搜索页与「取不到身份的行」已验（第二击起正常、无身份时不出项且 `context` 为 `null`）+ **缺陷 #41-④：路由切换后第一次右键必定没有插件项**（4 次首击 3 次复现、`capture.calls` 增量 0）+ 写入核验（判据 4）**未跑**（见「D 格」与「第三轮」两节） |
 
 ## B 格（#34 子菜单贴底上移）：缺陷——插件项自己先落到视口外
 
@@ -526,8 +526,12 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 
 ### 新增的观测（本节不下结论）
 
-- **菜单关闭后 `dataset.menu` 不复位**：左键点空白关掉菜单后，`.context-menu` 节点已消失（`menuCount:0`、`pluginLis:0`），但 `aside.dataset.menu` 仍保留 `active:true, root:true` 与最后一次的 `context`（`5484366036…` 华旦 - 富饶之地），此后 1 / 2 / 4 s 采样都不变。这只是面板上的状态字段，**没有观察到它导致错误写入**（零写入已核），是否算缺陷交回 #41 设计方判，本文件不当缺陷记。
-- **每行的帧成对出现**：每一行都是 4 帧，两帧一组（`menuId` 1&2、3&4、5&6、7&8、9&10），而同一帧里 `menuCount` 恒为 1、插件项 0→1 的两次跳变在同一毫秒。推断是宿主每次右键**新建菜单节点**、旧节点在 `MutationObserver` 回调里仍可见（上一节已记 `.context-menu` 每次右键都新建节点）。按节点 id 缓存插件项的实现要按 id 判，不能假定复用。
+- **菜单关闭后 `dataset.menu` 不复位**（定性：*诊断元数据不自洽*，**不是缺陷**，记入「已知限制」）：
+  - **现象**：左键点空白关掉菜单后，`.context-menu` 节点已消失（`menuCount:0`、`pluginLis:0`），但 `aside.dataset.menu` 仍保留 `active:true, root:true` 与最后一次的 `context`（`5484366036…` 华旦 - 富饶之地），此后 1 / 2 / 4 s 采样都不变。
+  - **影响**：**无产品影响**。依据是产品源码里 `dataset.menu` 只有一处——`mv3-writable/isolated.js:867` 的 `box.dataset.menu = JSON.stringify({...})`，且是**写入侧**；全仓（`Get-ChildItem -Recurse -Include *.js,*.mjs` 排除 `test\`）**零读取**。没有任何产品路径消费这个字段。
+  - **保留原因**：它是取证用的元数据，方便事后复盘「最后一次右键是谁」；若要修，应在 `menu.hide()` 里把 `active` 清掉，但本票不改。
+  - **风险（必须留在已知限制里、不能被忘掉）**：将来若有人开始读 `dataset.menu.active` 来判状态，就会踩到这条陈旧值。
+- **每行的帧成对出现（观测噪声，不影响判据）**：每一行都是 4 帧，两帧一组（`menuId` 1&2、3&4、5&6、7&8、9&10），而同一帧里 `menuCount` 恒为 1、插件项 0→1 的两次跳变在同一毫秒。推断是宿主每次右键**新建菜单节点**、旧节点在 `MutationObserver` 回调里仍可见（上一节已记 `.context-menu` 每次右键都新建节点）。按节点 id 缓存插件项的实现要按 id 判，不能假定复用。
 
 ### 判定
 
@@ -547,3 +551,110 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 - 延迟数字（+393 / +1165 / +970 / +784 / +576 ms）是**本机观测值**：同一台机器、同一进程、同一页面，不能外推成阈值；第一次右键前 `dataset.menu` 还是上一轮遗留状态（首帧 `asked:3`、`calls:0`），插件项出现后立刻变为 `asked:1`、`calls:1`。
 - 上一节那个教训继续适用：**单点采样会漏掉短命状态**，所以本节改成 MutationObserver 逐帧 + 3.4 s 持有 + 8 s 长持有三重取样，任何一项单独都不足以下结论。
 - `lists` 规范哈希含 `browsing`，本节前后都在「列表 2」（`browsing:1`），比对成立。
+
+## 第三轮 · 搜索页右键与「取不到身份的行」（`2b0fd31` / 95957 B）
+
+票：#41。判据（派单原文）：①搜索页结果行右键（此前从未正经验过），等插件项出现或 3000 ms 超时；②**取不到身份的行**必须「无插件项 + `dataset.menu.context` 为空或键不存在 + 无写入」。全程只读：只右键、只读 `dataset.menu` 与 `chrome.storage.local`，不点任何列表项、不写存储、不碰宿主队列。
+
+### 方法
+
+四个脚本都在 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\`，都带同一道硬前置 `D41_EXPECT_FILES`（六文件字节与期望逐项比对，不符 `process.exit(2)`）：
+
+| 脚本 | 做什么 |
+| --- | --- |
+| `d50-search.mjs` | 导航到 `#/search?q=周杰伦`，对前两条**可命中**的结果行各右键一次，MutationObserver 逐帧 + 3400 ms 持有 + 关菜单后再读 |
+| `d51-route.mjs` | 两条路由（详情页 / 搜索页）各做「切路由后 400 ms 首次右键」与「3 s 后第二次右键」 |
+| `d52-timing.mjs` | 切到详情页后按绝对时刻 500 / 1200 / 2000 / 2800 / 3600 ms 各右键一次第一行，看失败窗口有多长 |
+| `d53-first-click.mjs` | 两条路由 × 两轮，每轮「切走再切回 → 第一击 → 关菜单 → 第二击」，并记每击的 `capture.calls` 前后差 |
+
+每击都记：宿主菜单项文本、插件项个数（帧内最大值与持有结束时值）、`context.hash` / `context.name`、`contextMissing`、`context` 键是否存在、`probe.asked`、`capture.calls` 前后差、帧数。
+
+### 搜索页两行对照（`d50-search.mjs`，页面 30 条结果、行高 71）
+
+| 行 | 行文本（截断） | 点 | 命中 | 宿主菜单 | 插件项（帧内最大 / 3.4 s 时） | `context.hash` | `context.name` | `contextMissing` | `asked` | `calls` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | `发如雪原唱周杰伦4分59秒2005-11-01` | `(308,714)` | `DIV`，行内 | 3 项：添加到歌单 / 分享 / 添加到下一首 | **0 / 0** | `null` | `null` | **true** | 3 | 6 |
+| 1 | `晴天原唱周杰伦4分29秒2003-07-31` | `(308,785)` | `DIV`，行内 | 宿主 3 项 + `添加到播放列表` + 5 个列表项 | **1 / 1** | `B3A52A7A958BF0AED0EBFBA2E9A818B7` | 周杰伦 - 晴天 | false | 1 | 7 |
+
+第 3 行（`稻香`，中心 `(308,855)`）`elementFromPoint` **不落在结果行上**（落在播放条区域），未测——这一条只记「未测」，不当结论。
+
+- **搜索页本身是可以注入的**：第 1 行插件项出现并一直持有到 3.4 s，身份 `周杰伦 - 晴天 / B3A52A7A…` 正确。此前 7x5 阶段记的「搜索页结果行整页不注入」**不成立**，本轮撤回该说法。
+- 但同一页第 0 行没有插件项，且 `asked:3`（1 次 + 2 次重试）、`calls` 停在 6（**没有 +1**）——这一行的失败原因见下一节，与「这一行没有身份」无关：第二轮再右键同一行就能拿到 `1F7E7659B9FFF4FB6F71562A61BBC25F / 周杰伦 - 发如雪`。
+
+### 判据②的核对：取不到身份的行
+
+- 第 0 行满足全部三项：**无插件项**（帧内最大 0、持有结束时 0）、`dataset.menu.context` **是 `null`**（键存在、值为 null，不是上一首的 hash，`contextMissing:true`）、**零写入**（见下）。
+- 关菜单后再读一次：`.context-menu` 节点已消失（`menuCount:0`、`pluginLis:0`），`context` 仍为 `null`、`contextMissing` 仍 `true`——**没有回填旧身份**。
+- 因此「取不到身份时宁可不出项、也不留旧 hash」这条在搜索页上成立。
+
+### 本轮新发现的缺陷 #41-④：**路由切换后的第一次右键必定没有插件项**
+
+这是把「搜索页失败」和 d51/d52 串起来之后才看清的形态：失败与「哪一页、哪一行」无关，只与「这一页是不是切换路由后第一次右键」有关。
+
+`d53-first-click.mjs` 两条路由 × 两轮（每轮先切到另一条路由再切回来，保证这一击前一定发生过路由变化）：
+
+| 路由 | 轮次 | 第一击：插件项 | 第一击 `context.hash` | 第一击 `calls` 增量 | 第二击：插件项 | 第二击 `context.hash` | 第二击 `calls` 增量 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 详情页 | 1 | **0** | `null` | **0** | 1 | `5484366036DA2085CAC3C9C3EF815682` 华旦 - 富饶之地 | **1** |
+| 详情页 | 2 | **0** | `null` | **0** | 1 | `5484366036…` 华旦 - 富饶之地 | **1** |
+| 搜索页 | 1 | **0** | `null` | **0** | 1 | `1F7E7659B9FFF4FB6F71562A61BBC25F` 周杰伦 - 发如雪 | **1** |
+| 搜索页 | 2 | 1 | `1F7E7659…` 周杰伦 - 发如雪 | 1 | 1 | `1F7E7659…` 周杰伦 - 发如雪 | 1 |
+
+**4 次第一击里 3 次没有插件项，4 次第二击全部正常**；同一套跑了两遍，两遍结果一致。第一击的 `asked` 恒为 **3**（问满 1 + 2 次重试都拿不到），第二击恒为 **1**。
+
+决定性的是 `calls` 增量：**第一击 `0`、第二击 `1`**。`capture.calls` 只可能由我们自己包装过的 `openContextMenu` 增加，所以「第一击 = 0」说明**宿主这次右键根本没有经过我们的包装**——不是「包装被调用但载荷里没 hash」（那种情况 `calls` 会 +1 且 `capture.reason` 会有值，本轮 `rejected` 全程 0）。`d51-route.mjs` 两次第一击也是同一形态（详情页 `calls` 停在 7、搜索页停在 8，第二击各 +1）。
+
+`d52-timing.mjs`（切到详情页后按绝对时刻右键同一行）给出失败窗口的边界：第一次（实际 ≈6.9 s 时）`pluginLis:0`、仍是上一次搜索页留下的 `1F7E7659…`；之后 18.6 / 30.3 / 42.1 / 53.8 s 四次全部 `pluginLis:1`、身份正确 `5484366036…`。即**失败只发生在「这一页的第一次」，不是「前几秒」**——一旦有过一次成功，后续每次都正常。
+
+代码侧的对应关系（供 #41 设计方核对，本节不据此下结论）：`capability-main.js:686-730` 的 `installMenuCapture` 把包装装在「当前组件树里找到的那个 `ContextMenu` 实例」上，每次安装还会 `releaseMenuCapture(other)` 把其它实例上的包装撤掉（`capability-main.js:696-699`）；触发安装的路径只有两条——`capability-main.js:572` 的 `context` 动作（即隔离层在菜单出现后才来问身份）与 `capability-main.js:736-747` 的 500 ms 轮询，而**轮询在第一次装成功后就把定时器清掉了**（`capability-main.js:739`、`:744`）。按这个结构，换路由后新页面的 `ContextMenu` 要等到「菜单已经开出来、隔离层来问身份」时才被装上，而这一问发生在宿主已经调用过 `openContextMenu` 之后——所以第一击必然丢，且丢法与实测的 `calls` 增量 0 一致。
+
+### 零写入
+
+`d53` 前后各读一次（`d50` 独立同法核对，结论相同）：
+
+| 项 | 前 | 后 |
+| --- | --- | --- |
+| `lists` 规范哈希 | `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB` | 同 |
+| `lists` 字节 | 58406 | 58406 |
+| `covers` 条数 / 其中 `url:null` | 335 / 1 | 335 / 1 |
+| 五列表计数 + `browsing` + `records` | 409/30/16/1/1、`browsing:1`、`[拯救, 等一分钟, 向日葵的微笑, null, null]` | 同（`summarySame:true`） |
+| 队列 行数 / 字节 / SHA | 32 / 2092 / `BD5627C0E49C6F4E3CAF495242C1C0E9105039237EAE501F22AB47C6511F2BAB` | 同 |
+| `img` 三态 | 0 / 0 / 32 | 0 / 0 / 32 |
+
+`zero.unchanged: true`。本轮只右键、只读，任何写入都没有发生。
+
+### 判定
+
+- 判据①（搜索页右键）：**【真】可以做，但只在该页第二击之后**——第二击起插件项正常、身份正确（`1F7E7659… 周杰伦 - 发如雪`）；第一击落在 #41-④ 里。
+- 判据②（取不到身份的行）：**【真】成立**——无插件项、`context` 为 `null`、关菜单后不回填、零写入。
+- 缺陷 **#41-④「路由切换后第一次右键必定没有插件项」**：4 次第一击 3 次复现、第二击 100% 正常、两轮独立跑一致、`calls` 增量为 0 可证明「包装当时不在位」。已交回 #41 原设计代理修，**修完需复验**（复验至少要覆盖：换路由后第一击、keep-alive 来回切、第一次点搜索页、以及 `asked` 是否仍为 3）。
+
+### 观测限制
+
+- 「第一击 / 第二击」里的「击」是按 CDP 真实输入算的（`Input.dispatchMouseEvent`，`isTrusted:true`），不是页内 `dispatchEvent`；但两次之间我固定左键点 `(760,150)` 空白关菜单，这一步本身会不会触发宿主重画、从而影响第二击的成功率，本轮没有分离。
+- 搜索页只测了前两条能命中的行；第 3 行的中心点落在播放条上（`hitInRow:false`），**未测**，不能算「这一行也失败」。
+- `d52` 的「绝对时刻」实际漂移很大（500 → 6.9 s、1200 → 18.6 s…）：每次右键后能力往返会把渲染进程的 `Runtime.evaluate` 排到后面（上一节已记同一现象），所以 `d52` 只能读作「第一击失败、之后全部成功」，**不能**读成「失败窗口约 6.9 s」。
+- 第一击失败时 `dataset.menu` 有时是 `null`（`d53`），有时残留上一次的身份（`d51` 详情页读到 `B3A52A7A…` 周杰伦 - 晴天、`d52` 读到 `1F7E7659…` 发如雪）。后者不是「把旧身份注入」，因为同一击没有插件项——但两个脚本读到的残留形态不同，说明「菜单关掉后 `dataset.menu` 不复位」（第二轮已记的观察①）会让第一击的取证读数不稳定；判「有没有插件项」不受影响（帧内最大值与持有结束时值都是 0）。
+
+### 证据
+
+| 类型 | 路径 | 字节 | SHA-256 |
+| --- | --- | --- | --- |
+| dump（搜索页两行逐帧 + 零写入 + verdict） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d50-search.json.json` | 14440 | `9EE722461DF76C92198032ACCDD3A5FBA8B831D802C106C9737C72607A99F6A8` |
+| dump（同上，汇总） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d50-search-summary.json.json` | 3797 | `FC762584AEEBB5CEBDDFCF2231D3A3EC179688F89FC6F12E4C10B21F57618E18` |
+| dump（两条路由首击/第二击） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d51-route.json.json` | 5316 | `E89B4C32C4DEDBA39F7050B89B85DFA6CE4D6EE211832F2095D52340F2D4EC6C` |
+| dump（切路由后按时刻扫） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d52-timing.json.json` | 5011 | `58B01F93BCA4B195D59064C441894B266F9D74F82140526BE22FB2A4C72E16F2` |
+| dump（两路由 × 两轮首击对照 + `calls` 增量 + 零写入） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\d53-first-click.json.json` | 20257 | `63635A25F4760F8B57090B69D62511B31C29A22AF39D57885F21E941844ED7A5` |
+| 截图（搜索页第 0 行：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d50-search-row0.png` | 204702 | `3F235C8A9A16D64A9751C2B124C3AB3BC0EFF80F4CF9BDA0186464FD57E4EEC6` |
+| 截图（搜索页第 1 行：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d50-search-row1.png` | 234130 | `7D8F896C32822C2D4E66C293B60F13F5BCCD2BB2422F5F11F1AEAAF022E89FD5` |
+| 截图（详情页首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-detail-first.png` | 236703 | `07E4C2203642EFA0A67675858AC12395E721CBF0A7C8458D0C984CAD164489A1` |
+| 截图（详情页第二击：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-detail-second.png` | 328803 | `F23D3B285B2AF3B4384EE1A42BEE2609A9E814490DCB650D83C7EF682DB15806` |
+| 截图（搜索页首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-search-first.png` | 184023 | `F3CA4E096A1EA72D4694AD2C7124635D481613819119C2AB7D6BA65AA7444B67` |
+| 截图（搜索页第二击：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d51-search-second.png` | 236525 | `C57D2BD62C6EC8FFBEF984FDD5E1B75D2A621560BD8E9EEF7A3040E923D2BAB0` |
+| 截图（d52 第一次：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d52-at500.png` | 253244 | `72C2B5B099824BB63CA98088B67C585E69EF284FD3AF81281609D48DD86292E7` |
+| 截图（d53 详情页 r1 首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-detail-r1-first.png` | 259766 | `2AB489467597306F2CECAFED52F317202C905EE3627B6C737C6523328A25620F` |
+| 截图（d53 详情页 r1 第二击：插件项在） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-detail-r1-second.png` | 328803 | `F23D3B285B2AF3B4384EE1A42BEE2609A9E814490DCB650D83C7EF682DB15806` |
+| 截图（d53 搜索页 r1 首击：无插件项） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-search-r1-first.png` | 185097 | `636C7760FF673C1294561CC419D175D61A5435E24F7133B52CEDB7EF2EDB0D25` |
+| 截图（d53 搜索页 r2 首击：正常） | `C:\Users\USER\.codex\scratch\moekoe-7x-batch-shots\d53-search-r2-first.png` | 178470 | `FA77AEE05A2D3448B771959A9A49F48C43DE9D0736CFB12F067A8BCB2B73BAF8` |
+
+`d53-first-click.json.json` 的哈希是**重跑那一遍**的文件（两遍跑出同样的 3/4 形态；第一遍的副本为 20257 B / `8DA274259E0E7F925765E685939DB90708E4EF5C3E421493E2DE5973CF7BF06C` 已被覆盖，此处只作注记，不作为证据）。
