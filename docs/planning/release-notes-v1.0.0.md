@@ -1,6 +1,6 @@
 # v1.0.0 发布说明
 
-状态：**v1.0.0 候选**（纯说明文档，不含安装包）。本文件面向使用者，写清这一版能做什么、已知限制、哪些没覆盖、以及验证口径。每条结论都指到票号或 `docs/validation/` 里的具体文档；指不到出处的写「未核对」。
+状态：**v1.0.0**（`integration/multi-playlist` 已完成、PR #52 待合并；本文件是说明文档，不含安装包二进制）。本文件面向使用者，写清这一版能做什么、已知限制、哪些没覆盖、以及验证口径。每条结论都指到票号或 `docs/validation/` 里的具体文档；指不到出处的写「未核对」。
 
 ## 1. 这是什么
 
@@ -28,7 +28,7 @@
 - **点歌之后面板立刻把那一行显示成「正在播放」**，不等下一轮观测（#23，`docs/validation/ticket-7n-playing-highlight.md`）。
 - **宿主自己换歌时面板跟着挪**，只挪「正在播放」这一行（#33，`docs/validation/ticket-7x-host-song-follow.md`）。
 - **播放条与歌单页封面的来源规则**：只给在线歌曲取封面，本地与云盘不取（#27，`docs/validation/ticket-7s-covers.md`）。
-- **播放条歌手来源**：`#51` 仍在做（`implement/ticket-51` 分支目前只有宿主侧只读源码取证，`docs/validation/ticket-51-playback-author-source.md`），**修复未发布，本版不含**。
+- **播放条歌手来源**：`#51` 已修完并合进集成，**含在本版**——从面板点播在线歌曲时，取图那一次 `/privilege/lite` 顺带取回 `singername` 并写进封面缓存，播放条不再回落到宿主的 `MoeJue` 兜底；终包上三个样本（主样本「成立措、勒毛索南卓玛 - 金山之家」、同一行复播、对照「华旦」）歌手全对，复播的 `/privilege/lite` 为 0 行（负缓存里已带 `singer`），没有任何一处 `MoeJue`（`docs/validation/ticket-51-playback-author.md` §10）。取不到 `singername` 时仍会回落，见同文件 §6 与本文 §4。
 
 ### 队列替换选取器
 
@@ -66,16 +66,16 @@
 
 - **任务栏缩略图点击**：未验证（观测手段限制——`list_windows` 里始终没有 `TaskListThumbnailWnd`，`docs/validation/ticket-7d-real-playback-and-system-entries.md` §7.5）。注意**托盘「下一首」是另一条**，已在真机上复验（同文件 §7.4）。
 - **实体媒体键**：不适用，不是缺口——宿主 ASAR 内 `MediaPlayPause` / `MediaNextTrack` / `MediaPreviousTrack` / `MediaStop` 四个符号计数全为 0，宿主根本没有注册系统媒体键（`docs/validation/final-acceptance-matrix.md` 终态表第 1 行）。
-- **13 条宿主原生「下一首」历史场景**：已从 `skip` 恢复成可跑的隔离证据（入口 `npm run test:retired`，13 条全绿、约 42 s），但**真机档一条未取**——当时真实客户端被 #37 矩阵占用（`docs/validation/ticket-7y-retired-sessions.md` §4 开头与 §5）。票面提到的「6 条无法构造 + 2 条需授权」这个拆分**未核对**：该文档没有这种分类，写在这里以免以讹传讹。
-- **`#51` 播放条歌手来源**：修复中，**未发布**。
+- **13 条宿主原生「下一首」历史场景**：已从 `skip` 恢复成可跑的隔离证据（入口 `npm run test:retired`，13 条全绿、约 42 s）。真机侧已跑过 5 条（`docs/validation/ticket-7y-retired-real.md` §2、§6 结论表）：`native-fifo` 真机复现 1 条；`native-select`、`native-stale`、`native-reload` **真机无法取证** 3 条（分别缺稳定的队列行选中入口、缺 hold 在途请求与强制 remount 两个钩子、缺 hold 钩子）；`native-repeat` **真机否证** 1 条。其余 6 条**造不出**（同文件 §3：缺夹具钩子或真机无对应入口——`native-clear` 缺 `clear()`、`native-play-all` 缺 `playAllD()`、`native-switch` 无「切换预置队列」入口、`native-reorder` 只能拖拽且会写队列、`file-reload` 与 `file-clear` 依赖 `file://` 夹具页），另 2 条**需授权**（同文件 §4：`boundary` 要人为制造越界输入、`native-remount` 要强制重建播放器组件）。
+- **`#51` 播放条歌手来源已修并含在本版**，但仍有回落路径：接口不回 `singername`、离线或取图超时（>600 ms）、换设备或清掉扩展存储之后，播放条仍显示宿主兜底串 `MoeJue`；同曲不同 hash 的双 hash 场景在真机上还没验（`docs/validation/ticket-51-playback-author.md` §6）。
 - **真实云盘鉴权与真实文件权限**：未取证（`docs/validation/final-acceptance-matrix.md` 终态表第 15、40、50 行：`queryPermission` 在包装记录上不可用、全仓 `requestPermission` 调用 0 次）。
 
 ## 5. 验证口径
 
-- **门禁数字**：`npm test` 22 个文件、373 项全绿；`npm run test:all` 24 个文件 / **437 项 / 424 pass / 0 fail / 13 skip / exit 0**（约 192 s）。这组数字取自 **#50 收口那一次**在集成树上的实测（`duration_ms 192544.7162`）；此后 `621b183` 只并入文档改动，**没有重跑**。`#51` 合并后数字会变，届时另行更新。
+- **门禁数字**：`npm test` 22 个文件、**393 项**全绿（本文件定稿时在 `23483a0` 上复跑，`duration_ms 2534.2145`）；`npm run test:all` 24 个文件 / **457 项 / 444 pass / 0 fail / 13 skip / exit 0**。`#51` 合并前在 `implement/ticket-51` 分支上的一次完整运行是 457 / 444 / 0 / 13（`duration_ms 193557.0118`，`docs/validation/ticket-51-playback-author.md` §9.4）；合并后（`23483a0`，`#51d`）复跑同样是 457 / 444 / 0 / 13（`duration_ms 188969.1282`）。
 - **13 条 skip 是什么**：全部是 `test/mv3-session.test.mjs` 的 `retiredPending`（宿主原生「下一首」历史场景，`test/mv3-session.test.mjs:1048`），不是失败、不是缺陷；单独入口 `npm run test:retired` 跑这 13 条，13/13 绿。
 - **真机证据在哪**：`docs/validation/ticket-7c-real-client-install.md`（安装与注入）、`ticket-7d-real-playback-and-system-entries.md`（面板几何、托盘、媒体键、系统项）、`ticket-7g-real-client-round.md`、`ticket-7k-real-client-round.md`（Esc 与回弹）、`ticket-7p-real-round3.md`（Esc 修后复验）、`ticket-7x-batch-real.md`（#37 四格与后续各轮）、`ticket-7x5-real-matrix.md`、`final-acceptance-matrix.md`（跨票终态表，改判主索引）。
-- **口径**：本版在真实客户端逐项复验，但**复验范围见各证据文档的「未覆盖」/「观测限制」一节**——本文件不复述单项结论，只指路；证据文档里写「未做」「未取证」的，这里不会被写成已通过。
+- **口径**：本版在真实客户端按轮次复验；**覆盖范围与未取证项见 `docs/validation/final-acceptance-matrix.md` 与各轮 `ticket-*` 证据文档**（以各文档的「未覆盖」/「观测限制」一节为准）——本文件不复述单项结论，只指路；证据文档里写「未做」「未取证」的，这里不会被写成已通过。
 
 ## 相关文档
 
