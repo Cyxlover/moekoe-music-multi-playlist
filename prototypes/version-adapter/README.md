@@ -2,7 +2,7 @@
 
 本目录是「多播放列表」插件的源码与本地打包位置。插件给 MoeKoe Music 增加五个可命名、可浏览、可点播的播放列表，数据按账号分开存在扩展自己的 `chrome.storage` 里。
 
-这是**本地安装包**（ZIP 由本目录的脚本生成，仓库里不提交二进制），不含上架、Release 或推送。真实客户端安装验证是后续独立任务。
+本目录包含插件源码和本地打包工具。可按下文生成安装 ZIP，仓库源码中不包含 ZIP 文件。插件已在 Windows 上的 MoeKoe Music 1.7.2 验证安装和在线点播。
 
 本文的说法分三类：**功能规则**来自 [`docs/requirements/limited-v1-scope.md`](../../docs/requirements/limited-v1-scope.md)（当前范围正文）；**实现细节**（指纹门、每列表 500 首上限、首次导入只做一次、面板登录后才挂载）来自本目录源码，有测试覆盖；**没有验证过的一律集中写在第 7 节**，不混在功能描述里。
 
@@ -42,6 +42,8 @@
 **不需要去 `chrome://extensions` 打开「允许访问文件网址」**：主窗口是 `file://` 页面，而宿主自己调 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`（`electron/extensions/extensionManager.js:49-50`、`:107-108`）加载扩展，`file://` 主窗口因此照常注入——插件的 `matches` 再负责只匹配主窗口。这一条已在真实客户端复核（[#10 真机证据](../../docs/validation/ticket-7c-real-client-install.md)：面板在 `file://` 页面上注入成功）。宿主不经过 Chromium 的扩展管理界面，所以那个开关既不需要、也找不到。
 
 **替换安装会先删掉目标目录**（宿主行为），要保留旧版本就先自己复制一份备份。
+
+**从旧版本更新**：先退出 MoeKoe Music，备份原插件目录及其扩展存储，再用安装包内的文件覆盖同名目录，重启客户端。保留 `moekoe-multi-playlist` 这个目录名和原扩展存储，已有列表无需重新导入。
 
 生成与校验：
 
@@ -84,6 +86,12 @@ npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-mul
 - 「清空」是两步：先点「清空」，按钮变成「确认清空」，再点才真的清。确认清空**当前**列表后停止播放并清掉内容与记录；其他列表的整理不影响正在播放的音乐。
 - 宿主自己播到下一首（含「播放全部」）只更新**当前列表**的记录，浏览中的列表不动。
 - 宿主把整个队列**整份换掉**（例如原生「播放全部」）时，面板弹出一个浮层让你选：用这 N 首覆盖哪一个列表。没确认之前一个列表都不写；不想同步就点「取消」或按 `Esc`。`Esc` 走 `document` 级监听（捕获阶段），**弹窗获得焦点时有效**；焦点不在弹窗上（比如在页面 `body` 上）时同样有效。确认时若宿主队列又变了，会拒绝这次同步，用中文说清「宿主队列已变化，已取消本次同步；请重新选择列表」并重读五个列表的数字，弹窗保持打开。
+
+**播放栏的歌手与封面**
+
+- 从「播放全部」承接在线歌曲时，会把原生队列已有的歌手和封面存入单独的缓存。点播仍优先使用宿主同一首歌已有的资料。
+- 点播或恢复在线歌曲时，如果需要查询，开播最多等 600 毫秒。查询最多保留 10 秒。有效结果晚到时，只补当前同账号、同一首在线歌曲缺失的字段。已切歌时，结果留在原歌曲的缓存里，供下次点播使用。
+- 旧列表不用重新导入，缺失的资料会在点播时按歌曲 hash 查询。接口未返回资料、请求失败或超过查询上限时，播放栏仍可能显示默认歌手或封面。
 
 **播放模式**
 
@@ -183,11 +191,11 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 
 | 命令 | 覆盖 | 实测 |
 | --- | --- | --- |
-| `npm test` | 22 个纯 Node 文件 | 358 项，358 pass / 0 fail / 0 skip（约 3 s） |
-| `npm run test:all` | 24 个文件（含 `mv3-session`、`prepare-runtime`） | 422 项，409 pass / 0 fail / 13 skip，exit 0（约 226 s） |
+| `npm test` | 23 个纯 Node 文件 | 399 项通过，0 失败，0 跳过 |
+| `npm run test:all` | 25 个文件（含 `mv3-session`、`prepare-runtime`） | 450 项通过，0 失败，13 跳过（约 195 秒） |
 | `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集，需要 Electron |
 
-- 上表两项的项数**随票增长**（新增用例、新测试文件都会变），以 `npm run test:all` 的实际输出为准；文件数要同时对上 `package.json` 里 `test` 与 `test:all` 两个清单。表里的数字取自 `implement/ticket-48` 分支上的一次实测（`npm test`：`tests 358 / pass 358 / fail 0`；`npm run test:all`：`tests 422 / pass 409 / fail 0 / skipped 13`，`duration_ms 226267.1987`），填表时请重跑，别照抄。
+- 上表为本次歌手与封面修复后的运行结果。新增用例后，以 `package.json` 和实际运行输出为准。
 - `test:all` 是**人工维护的显式文件名清单**（`package.json` 里逐个列出）。新增测试文件必须手工加进去，否则不会被跑到。
 - `test:all` 带 `--test-concurrency=1` 逐个文件串行跑：几个 Electron 场景共用同一份复制运行时，并行会互相干扰。
 - `mv3-session` 与 `prepare-runtime` 需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量会**明确失败并说明原因**，不会静默跳过。
