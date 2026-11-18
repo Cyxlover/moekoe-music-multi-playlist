@@ -66,31 +66,147 @@ function syncAttributes(document, item, root, candidates) {
 // 不用 !important，也不改宿主 CSS 与 DOM 结构。横向仍然交给宿主的 .submenu-left，这里只碰纵向。
 const EDGE = 8; // 离视口上下沿留的余量
 
+// ---- 「在视口里」不等于「点得到」（票 #50）----
+// 宿主把 .context-menu 挂在带 will-change:opacity 的祖先里，那个祖先会形成层叠上下文，把菜单的
+// z-index:1000 关在里面；播放条（position:fixed、z-index:98、横跨视口底部）在这个子树之外，照样压在
+// 菜单上面。于是矩形明明在视口内的插件项 / 子菜单项，elementFromPoint 命中的却是播放条：hover 收不到、
+// 点击也落空（真机现场：菜单夹成 707–904、插件项 864–903，插件项中心 883 命中的是播放条）。
+// 这里不写死任何宿主类名当边界（宿主改个类名就静默失效），只用命中测试问浏览器「这个点现在归谁」：
+// 命中的不是我们自己，就整体上移「被盖住的深度 + EDGE」；挪不动了就收高度，并如实记下哪里没够着。
+const FIT_ATTR = 'data-moekoe-fit';
+const UNREACHABLE_ATTR = 'data-moekoe-unreachable';
+const ATTEMPTS = 3; // 迭代上限：到顶就认账，不许假装调得动
+
+function boxOf(node) {
+  const rect = node?.getBoundingClientRect?.();
+  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) return null;
+  return rect;
+}
+
+function centreOf(rect) {
+  const x = Number.isFinite(rect.left) && Number.isFinite(rect.right) ? (rect.left + rect.right) / 2 : 0;
+  return { x, y: (rect.top + rect.bottom) / 2 };
+}
+
+// 这个点现在归谁。返回 null 表示量不出来（没有盒子 / 环境不支持），一律当作「没被盖住」——
+// 宁可什么都不做，也不许凭空虚构一个遮挡物。
+function hitAt(document, rect) {
+  if (typeof document?.elementFromPoint !== 'function') return null;
+  const { x, y } = centreOf(rect);
+  return document.elementFromPoint(x, y) ?? null;
+}
+
+// 命中测试：目标中心点上最上层的是谁。命中的不在我们自己的子树里，就说明这一点被别的层盖住了，
+// 返回「被盖住的深度」= 目标底边到遮挡物顶边的那一段。遮挡物量不到就至少挪一个 EDGE（已经知道被
+// 盖住了，总得动一下），挪完还不行就交给迭代上限。
+function coverDepth(document, rect, subtree) {
+  if (!rect) return 0; // 没有盒子（假 DOM / display:none）：不判、不动
+  const hit = hitAt(document, rect);
+  if (!hit || subtree.contains(hit)) return 0; // 命中的是我们自己（或量不出来）：这一点真的归我们
+  const cover = boxOf(hit);
+  if (!cover || !Number.isFinite(cover.top)) return EDGE;
+  return Math.max(0, Math.ceil(rect.bottom - cover.top)) + EDGE;
+}
+
+// 真 DOM 里子项要先滚进子菜单的可见框才算「现在点得到」：被 max-height 切到框外的，elementFromPoint
+// 在那个位置取到的不是它。这里按矩形判，不自己实现滚动。
+function insideBox(rect, box) {
+  if (!rect) return true; // 量不到就不判死
+  const slack = 0.5; // 亚像素取整
+  return !box || (rect.top >= box.top - slack && rect.bottom <= box.bottom + slack);
+}
+
+function reachableIn(document, entry, submenu, subtree) {
+  const rect = boxOf(entry);
+  if (!rect) return true; // 量不到就不判死
+  if (!insideBox(rect, boxOf(submenu))) return false;
+  if (!coverDepth(document, rect, subtree)) return true;
+  return false;
+}
+
 function clearFit(submenu) {
   submenu.style.top = '';
   submenu.style.maxHeight = '';
+  submenu.removeAttribute?.(UNREACHABLE_ATTR);
+}
+
+// 菜单本体：内联 top 是宿主坐标系里的**绝对**定位值（ContextMenu 的 p() 写 top:<clientY>px），
+// 挪动时只把差值加回宿主原本的值，不替宿主决定基准。
+function setMenuTop(root, clientTop) {
+  const rect = boxOf(root);
+  if (!rect) return null;
+  const base = Number.parseFloat(root.style.top);
+  const origin = Number.isFinite(base) ? base : rect.top;
+  root.style.top = origin + (clientTop - rect.top) + 'px';
+  return root.style.top;
+}
+
+// 子菜单的内联 top 是相对 CSS 锚点（top:0）的**偏移**，只叠加差值。#34 的第一段也是这个语义。
+function setSubmenuTop(submenu, clientTop) {
+  const rect = boxOf(submenu);
+  if (!rect) return null;
+  const base = Number.parseFloat(submenu.style.top);
+  submenu.style.top = (Number.isFinite(base) ? base : 0) + (clientTop - rect.top) + 'px';
+  return submenu.style.top;
 }
 
 // view 由调用方给（真浏览器里就是 document.defaultView = 这个页面的 window），不在这里猜全局。
-function fitInViewport(submenu, view) {
+// options.entries / options.document / options.subtree 给了才做命中测试那一半（票 #50）。
+function fitInViewport(submenu, view, options = {}) {
   // 每次从零开始量：上一次的偏移会跟着节点留着，不清掉就会越开越往上。
   clearFit(submenu);
   const innerHeight = Number(view?.innerHeight);
   if (!Number.isFinite(innerHeight) || innerHeight <= 0) return;
-  const rect = submenu.getBoundingClientRect?.();
-  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) return;
+  const rect = boxOf(submenu);
+  if (!rect) return;
 
   const floor = innerHeight - EDGE; // 底边允许到的最下面
   let shift = 0;
   if (rect.bottom > floor) shift = Math.floor(floor - rect.bottom); // 负数：整体上移超出的那部分
-  if (shift === 0) return; // 空间够：一条内联样式都不写
-  // 上移到装得下底边之后，顶边可能已经跑出上沿（矮窗口 / 子菜单很高）：夹回 8px，
-  // 剩下的高度交给 max-height，滚动仍由宿主的 overflow:auto 负责。
-  const lifted = rect.top + shift;
-  if (lifted < EDGE) shift += Math.ceil(EDGE - lifted);
-  const top = rect.top + shift;
-  submenu.style.top = shift + 'px';
-  if (rect.bottom + shift > floor) submenu.style.maxHeight = Math.max(0, floor - top) + 'px';
+  if (shift !== 0) {
+    // 上移到装得下底边之后，顶边可能已经跑出上沿（矮窗口 / 子菜单很高）：夹回 8px，
+    // 剩下的高度交给 max-height，滚动仍由宿主的 overflow:auto 负责。
+    const lifted = rect.top + shift;
+    if (lifted < EDGE) shift += Math.ceil(EDGE - lifted);
+    const top = rect.top + shift;
+    submenu.style.top = shift + 'px';
+    if (rect.bottom + shift > floor) submenu.style.maxHeight = Math.max(0, floor - top) + 'px';
+  }
+
+  const { document, entries = [], subtree = submenu } = options;
+  if (!document || !entries.length) return; // 没有可点项 / 没有命中测试能力：#34 的行为到此为止
+
+  // 第二段（票 #50）：视口里装得下不等于点得到。被别的层盖住的，整体上移「被盖深度 + EDGE」。
+  const blocked = () => entries.filter(entry => !reachableIn(document, entry, submenu, subtree));
+  let stuck = blocked();
+  for (let attempt = 0; attempt < ATTEMPTS && stuck.length; attempt += 1) {
+    // 被自己的 max-height 切在可见框外的子项，整体挪多少都没用（框跟着一起动），只能收高度让它可滚。
+    if (stuck.some(entry => !insideBox(boxOf(entry), boxOf(submenu)))) break;
+    const victim = stuck[0];
+    const depth = coverDepth(document, boxOf(victim), subtree);
+    if (!depth) break;
+    const target = boxOf(submenu).top - depth;
+    if (target < EDGE) { setSubmenuTop(submenu, EDGE); stuck = blocked(); break; } // 到顶了，再挪就出上沿
+    setSubmenuTop(submenu, target);
+    stuck = blocked();
+  }
+  if (!stuck.length) return; // 全点得到
+
+  // 迭代用完 / 到顶仍不够：把可见高度收到遮挡物顶边之上（能点的先能点），剩下的靠宿主的
+  // overflow:auto 滚动 —— 我们不自己实现滚动 —— 并把「第 N 项现在点不到」如实写出来，不许假装成功。
+  const box = boxOf(submenu);
+  if (!box) return;
+  let limit = floor;
+  for (const entry of stuck) {
+    const hit = hitAt(document, boxOf(entry));
+    const cover = hit && !subtree.contains(hit) ? boxOf(hit) : null;
+    if (cover && Number.isFinite(cover.top)) limit = Math.min(limit, cover.top);
+  }
+  const wanted = Math.max(0, Math.floor(limit) - box.top);
+  const existing = Number.parseFloat(submenu.style.maxHeight);
+  submenu.style.maxHeight = Math.min(Number.isFinite(existing) ? existing : wanted, wanted) + 'px';
+  const still = blocked();
+  if (still.length) submenu.setAttribute(UNREACHABLE_ATTR, still.map(entry => entries.indexOf(entry)).join(','));
 }
 
 // ---- 宿主菜单本体的纵向落点（票 #44）----
@@ -99,31 +215,48 @@ function fitInViewport(submenu, view) {
 // 漏到视口底边外，插件项连 hover 都收不到（真机现场：菜单 [746,943]、插件项 [903,942]、innerHeight 912，
 // 插件项中心 922 在视口外 → 没有 mouseenter → 子菜单永远不展开）。
 // 这里在追加之后量一次，超出就把菜单整体上移，顶到上沿就改收 max-height；横向一律不碰。
-function fitMenu(root, view) {
-  const fit = { savedTop: root.style.top, savedMaxHeight: root.style.maxHeight, top: null, maxHeight: null };
+function fitMenu(root, view, item, document) {
+  const fit = { savedTop: root.style.top, savedMaxHeight: root.style.maxHeight, top: null, maxHeight: null, cramped: false };
   const innerHeight = Number(view?.innerHeight);
   if (!Number.isFinite(innerHeight) || innerHeight <= 0) return fit;
-  const rect = root.getBoundingClientRect?.();
-  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) return fit;
-
   const floor = innerHeight - EDGE;
-  let shift = 0;
-  if (rect.bottom > floor) shift = Math.floor(floor - rect.bottom); // 负数：整体上移超出的那部分
-  if (shift === 0) return fit; // 装得下：一条内联样式都不写
 
-  // 宿主的 .context-menu 是定位元素，内联 top 是它自己的坐标系里的值。我们只该改「位移」，
-  // 不该替宿主决定基准：所以先按客户区坐标算出目标顶边，再把这个差值加回宿主原本的内联值。
-  // 宿主没写过内联 top 时，退回用当前 rect.top 当基准（两者在真机里本来就相等）。
-  const base = Number.parseFloat(root.style.top);
-  const origin = Number.isFinite(base) ? base : rect.top;
-  // 上移之后顶边会出界，就只能夹回上沿，剩下的高度交给 max-height（滚动仍由宿主自己的 overflow 负责）。
-  const lifted = rect.top + shift < EDGE;
-  const desired = lifted ? EDGE : rect.top + shift;
-  fit.top = origin + (desired - rect.top) + 'px';
-  root.style.top = fit.top;
-  if (lifted) {
-    fit.maxHeight = Math.max(0, floor - EDGE) + 'px';
-    root.style.maxHeight = fit.maxHeight;
+  // 第一段（票 #44）：按视口夹。
+  const rect = boxOf(root);
+  if (rect) {
+    let shift = 0;
+    if (rect.bottom > floor) shift = Math.floor(floor - rect.bottom); // 负数：整体上移超出的那部分
+    if (shift !== 0) {
+      // 上移之后顶边会出界，就只能夹回上沿，剩下的高度交给 max-height（滚动仍由宿主自己的 overflow 负责）。
+      const lifted = rect.top + shift < EDGE;
+      fit.top = setMenuTop(root, lifted ? EDGE : rect.top + shift);
+      if (lifted) {
+        fit.maxHeight = Math.max(0, floor - EDGE) + 'px';
+        root.style.maxHeight = fit.maxHeight;
+      }
+    }
+  }
+
+  // 第二段（票 #50）：在视口里不等于点得到 —— 被别的层压住的照样 hover 不到、点不中。
+  // 命中的不是插件项自己就整体上移「被盖深度 + EDGE」，最多 ATTEMPTS 次；到顶就夹回 EDGE 收高度。
+  if (document && item) {
+    const blocked = () => coverDepth(document, boxOf(item), item);
+    for (let attempt = 0; attempt < ATTEMPTS && blocked(); attempt += 1) {
+      const target = boxOf(root).top - blocked();
+      if (target < EDGE) { // 再往上就把菜单顶出上沿：夹回 EDGE，高度交给 max-height
+        fit.top = setMenuTop(root, EDGE);
+        if (!fit.maxHeight) {
+          fit.maxHeight = Math.max(0, floor - EDGE) + 'px';
+          root.style.maxHeight = fit.maxHeight;
+        }
+        break;
+      }
+      fit.top = setMenuTop(root, target);
+    }
+    // 迭代用完还压着 / 到顶也出不来：如实记「空间不足」，不再假装调得动。
+    fit.cramped = Boolean(boxOf(item)) && blocked() > 0;
+    if (fit.cramped) item.setAttribute?.(FIT_ATTR, 'cramped');
+    else item.removeAttribute?.(FIT_ATTR);
   }
   return fit;
 }
@@ -157,6 +290,9 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
     if (!current) return;
     // 先还宿主的定位，再摘节点：内联样式留在宿主菜单上会跟着它去下一次弹出。
     restoreMenu(current.root, current.menuFit);
+    // 可达性标记是我们写在自家节点上的：节点虽然要摘了，但调用方可能还留着引用，别让旧状态留在上面。
+    current.item.removeAttribute?.(FIT_ATTR);
+    current.submenu.removeAttribute?.(UNREACHABLE_ATTR);
     current.item.remove();
     current.hint?.remove();
     current = null;
@@ -234,7 +370,11 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
   function toggleSubmenu(show) {
     if (!current) return;
     current.submenu.style.display = show ? 'block' : 'none';
-    if (show) fitInViewport(current.submenu, document?.defaultView ?? globalThis); else clearFit(current.submenu);
+    if (show) {
+      fitInViewport(current.submenu, document?.defaultView ?? globalThis, {
+        document, entries: current.entries, subtree: current.item
+      });
+    } else clearFit(current.submenu);
   }
 
   // 菜单方向键不能落到播放器快捷键上：PlayerControl 在 document 上挂了冒泡阶段的 keydown
@@ -302,7 +442,7 @@ export function createOnlineMenu({ document, onPick, onDecide }) {
       ul.append(item);
       // 追加之后立刻夹：宿主 p() 早跑完了，只有这个时刻能补上。夹完再确认插件项自己看得见。
       const view = document?.defaultView ?? globalThis;
-      const menuFit = fitMenu(root, view);
+      const menuFit = fitMenu(root, view, item, document);
       revealItem(item, view);
       current = { root, item, submenu, entries, hint: null, context: bound, lists, menuFit };
       return true;

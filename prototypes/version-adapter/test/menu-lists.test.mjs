@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
   CONFLICT_ATTR, ENTRY_ATTR, HINT_ATTR, ITEM_ATTR, ITEM_LABEL, buildItem, createOnlineMenu
 } from '../menu-lists.mjs';
@@ -72,6 +73,12 @@ function createDom() {
       getAttribute(name) {
         const found = this.attributes.find(attr => attr.name === name);
         return found ? found.value : null;
+      },
+      // 真 DOM 的 removeAttribute 会让这个属性彻底消失（读回来是 null，不是空串）。#50 的
+      // 「这次没夹挤」标记就靠它清，用 '' 清不掉是因为空串仍然算「有值」。
+      removeAttribute(name) {
+        const at = this.attributes.findIndex(attr => attr.name === name);
+        if (at >= 0) this.attributes.splice(at, 1);
       },
       // 真 DOM 里 `el.className = 'x'` 就是写 class 属性，这里照做，免得模块用 className 时假 DOM 看不出来。
       get className() { return this.getAttribute('class') ?? ''; },
@@ -537,6 +544,175 @@ test('opening the submenu measures from the clamped menu position, not the origi
   assert.equal(submenu.style.display, 'block');
   assert.equal(submenu.style.top, '', '子菜单已经装得下，说明它量的是夹取之后的坐标系');
   assert.equal(submenu.style.maxHeight, '');
+});
+
+// ---- 票 #50（7x10）：「在视口里」不等于「点得到」----
+// 真机现场：宿主把 .context-menu 挂在带 will-change 的祖先里（形成层叠上下文），菜单的 z-index:1000 被
+// 关在里面；播放条（fixed、z-index:98、横跨视口底部 832–912）在子树之外，照样压在菜单上。于是 #44 把菜单
+// 夹到 707–904、插件项 864–903 之后，插件项中心 883 上的 elementFromPoint 命中的仍是播放条 —— hover 收不到，
+// 子菜单根本没展开。所以下界不能只用 innerHeight - EDGE，得用命中测试问「这个点现在归谁」。
+const FIT_ATTR = 'data-moekoe-fit';
+const UNREACHABLE_ATTR = 'data-moekoe-unreachable';
+
+// 压在菜单上的别的层（真机里是播放条 DIV.player-container）。假 DOM 里就是 body 下排在菜单之后的盒子：
+// elementFromPoint 取最后命中的那个，与「后画的在上面」一致。
+function coverLayer(dom, box) {
+  const layer = dom.element('div');
+  dom.mount(layer);
+  layer.getBoundingClientRect = () => ({
+    top: box.top, bottom: box.bottom, height: box.bottom - box.top, left: 0, right: 4000, width: 4000
+  });
+  return layer;
+}
+
+// 子菜单里的列表项跟着子菜单走（真 DOM 里是排版给的）：子菜单挪多少、内部滚多少，子项都跟着。
+// 不建模 overflow 裁剪：被 max-height 切到框外的子项由用例自己按矩形判断，与模块的判断口径一致。
+function stubEntries(submenu, { height, gap = 0 }) {
+  const entries = submenu.childNodes.filter(kid => kid.nodeType === 1);
+  entries.forEach((entry, index) => {
+    const offset = index * (height + gap);
+    entry.getBoundingClientRect = () => {
+      const box = submenu.getBoundingClientRect();
+      const top = box.top + offset - (submenu.scrollTop || 0);
+      return { top, bottom: top + height, height, left: box.left, right: box.right, width: box.width };
+    };
+  });
+  return entries;
+}
+
+// 真机现场的数字：菜单 [746,943]、插件项 [903,942]、视口 912、播放条 832–912。#44 先把菜单夹成 707–904，
+// 插件项跟着变成 864–903 —— 仍在播放条底下。
+const FIELD = { top: 746, height: 197, offset: 157, itemHeight: 39, innerHeight: 912 };
+
+function fieldMenu(dom) {
+  const fixture = bottomMenu(dom, FIELD);
+  coverLayer(dom, { top: 832, bottom: 912 });
+  return fixture;
+}
+
+const hitOf = (dom, node) => {
+  const rect = node.getBoundingClientRect();
+  return dom.document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+};
+
+test('the added item is lifted out from under the layer that covers it, not just into the viewport', () => {
+  const { dom, menu, host } = fieldMenu(createDom());
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const rect = added.getBoundingClientRect();
+  // 夹具自检：按 #44 的夹法它确实在视口里（864–903 都在 912 之内），只是被播放条盖住。
+  assert.ok(rect.bottom <= dom.view.innerHeight, '夹具自检：视口这一关 #44 已经过了');
+  const hit = hitOf(dom, added);
+  assert.ok(hit === added || added.contains(hit),
+    '插件项中心命中的是压在它上面的层（' + (hit ? hit.tagName : 'null') + '）：hover 与点击都落不到它身上');
+});
+
+test('the lift clears the covering layer entirely, and by exactly cover depth + EDGE', () => {
+  const { dom, menu, host } = fieldMenu(createDom());
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const rect = added.getBoundingClientRect();
+  assert.ok(rect.bottom <= 832, '插件项整块都得挪到遮挡物顶边之上，只挪中心点不算：bottom=' + rect.bottom);
+  assert.equal(host.root.style.top, '628px', '707 再上移 79（= (903 − 832) + 8），内联 top 写绝对值');
+  assert.equal(host.root.style.maxHeight, '', '上移就装得下，不该顺手收高度');
+  assert.equal(added.getAttribute(FIT_ATTR), null, '夹成功就不该留「空间不足」标记');
+});
+
+test('every list in the submenu is hit-testable at its own centre after it opens', () => {
+  // 子菜单 357–537（5 × 36），播放条从 480 起压上来：末两项本来会被盖住。
+  const { dom, menu, host } = bottomMenu(createDom(), { top: 200, height: 197, offset: 157, itemHeight: 39, innerHeight: 912 });
+  coverLayer(dom, { top: 480, bottom: 912 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  stubRect(submenu, { top: added.getBoundingClientRect().top, height: 180, left: 200, right: 400, width: 200 }, host.root);
+  stubEntries(submenu, { height: 36 });
+  added.dispatch('mouseenter', {});
+
+  assert.equal(submenu.style.display, 'block', '夹具自检：子菜单已展开');
+  for (const [index, entry] of submenu.childNodes.filter(kid => kid.nodeType === 1).entries()) {
+    const hit = hitOf(dom, entry);
+    assert.ok(hit === entry || entry.contains(hit),
+      '第 ' + index + ' 项点不到，命中的是 ' + (hit ? hit.tagName : 'null'));
+  }
+  assert.ok((Number.parseFloat(submenu.style.top) || 0) < 0, '要上移才能全部点到，内联 top 应为负');
+  assert.equal(submenu.style.maxHeight, '', '全点得到就不该收高度');
+});
+
+test('a submenu that cannot clear the layer is capped and says which rows are unreachable', () => {
+  // 矮窗口 300、播放条从 60 起：上移到顶也不够，只能收高度让可滚，并如实写出哪几项要滚才点得到。
+  const { dom, menu, host } = bottomMenu(createDom(), { top: 100, height: 197, offset: 157, itemHeight: 39, innerHeight: 300 });
+  coverLayer(dom, { top: 60, bottom: 300 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  stubRect(submenu, { top: added.getBoundingClientRect().top, height: 180, left: 200, right: 400, width: 200 }, host.root);
+  stubEntries(submenu, { height: 36 });
+  added.dispatch('mouseenter', {});
+
+  const box = submenu.getBoundingClientRect();
+  assert.ok(box.top >= EDGE_PX, '上移到顶也得留在上沿以内：top=' + box.top);
+  assert.equal(submenu.style.maxHeight, (60 - EDGE_PX) + 'px', '可用高度收到遮挡物顶边之上，剩下的交给宿主的 overflow:auto');
+  assert.equal(submenu.getAttribute(UNREACHABLE_ATTR), '1,2,3,4', '要如实写出「第 N 项现在点不到」，不许假装成功');
+  const first = submenu.childNodes.filter(kid => kid.nodeType === 1)[0];
+  const hit = hitOf(dom, first);
+  assert.ok(hit === first || first.contains(hit), '能点到的部分必须真的能点到');
+});
+
+test('a menu that cannot clear the layer records that it did not fit', () => {
+  // 遮挡物从 100 起盖到底：怎么上移都出不来，就得夹在上沿收高度，并在插件项上留标记。
+  const { dom, menu, host } = bottomMenu(createDom(), FIELD);
+  coverLayer(dom, { top: 100, bottom: 912 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  assert.equal(added.getAttribute(FIT_ATTR), 'cramped', '夹不开就要留「空间不足」标记，不许假装调得动');
+  assert.equal(host.root.style.top, '8px', '上移到顶只能夹回 EDGE');
+  assert.equal(host.root.style.maxHeight, (912 - 2 * EDGE_PX) + 'px', '剩下的高度交给 max-height，滚动仍归宿主');
+});
+
+test('a menu that nothing covers is not moved an extra pixel', () => {
+  // 反向用例：插件项本来就点得到，命中测试这一段一条内联样式都不许写，也不许留标记。
+  const { dom, menu, host } = bottomMenu(createDom(), { top: 300 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  assert.equal(host.root.style.top, '', '点得到就不该动菜单');
+  assert.equal(host.root.style.maxHeight, '');
+  assert.equal(added.getAttribute(FIT_ATTR), null);
+});
+
+test('hiding clears the reachability markers along with the inline fit', () => {
+  const { dom, menu, host } = bottomMenu(createDom(), { top: 100, height: 197, offset: 157, itemHeight: 39, innerHeight: 300 });
+  coverLayer(dom, { top: 60, bottom: 300 });
+  menu.show(host.root, FIVE_LISTS, { hash: 'X' });
+
+  const added = addedItem(host.ul);
+  const submenu = added.querySelectorAll('ul')[0];
+  stubRect(submenu, { top: added.getBoundingClientRect().top, height: 180, left: 200, right: 400, width: 200 }, host.root);
+  stubEntries(submenu, { height: 36 });
+  added.dispatch('mouseenter', {});
+  assert.equal(submenu.getAttribute(UNREACHABLE_ATTR), '1,2,3,4', '夹具自检：展开时确实不可达');
+
+  menu.hide();
+
+  assert.equal(submenu.getAttribute(UNREACHABLE_ATTR), null, 'hide 之后标记必须消失');
+  assert.equal(added.getAttribute(FIT_ATTR), null);
+  assert.equal(host.root.style.top, '', 'hide 之后必须是空串，不是 0px / auto');
+  assert.equal(host.root.style.maxHeight, '');
+});
+
+test('the clamp never hard-codes a host class name as a boundary', async () => {
+  // 票面硬要求：不许写死 .player-container / .player-bar 这类宿主内部类名当边界 —— 那是新的脆弱耦合，
+  // 宿主改个类名就静默失效。边界只能来自命中测试。
+  const source = await readFile(new URL('../menu-lists.mjs', import.meta.url), 'utf8');
+  for (const name of ['player-container', 'player-bar', 'album-art', 'detail-page', 'page-route-view']) {
+    assert.equal(source.includes(name), false, '边界不许写死宿主类名：' + name);
+  }
 });
 
 test('menu arrow keys never reach the document-level player shortcut listener', () => {
