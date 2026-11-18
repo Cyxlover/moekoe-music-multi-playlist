@@ -3,6 +3,10 @@
 本文件记录在**真实 MoeKoe Music 1.7.2 客户端**上，对 `#37` 第一阶段缺陷所对应修复的复验结果。
 每格单独一节、单独一笔提交；判据来自 `docs/validation/ticket-7x5-real-matrix.md` 第 7 节（A–D 判据表）。
 
+**本文件跨了三个被测包，每节的「被测包」小节各自声明字节与哈希，跨节数据不可混用**：
+§0–§C 与 §B/§A 是 **91552 B** 包（`FF5B13F4…`）；§D 与「第二轮」开头记的是 **95655 B** 包（`6E15C47C…`）；
+「第二轮」之后各节是 **95957 B** 包（`328FB389676DF506457C1EFEDD6D75D46DD1E33663E2D79F92D6916D62485322`，#41-③ 返工）。
+
 ## §0 前置
 
 ### 被测包
@@ -361,3 +365,107 @@ dump：`C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\c-baseline.json`（12
 - **未通过**：判据 ① —— 插件项延迟约 1 s 才出现、再约 1 s 自己撤掉（缺陷 **#41-③**，已交回 #41 原设计代理修，修完需复验）。
 - **未复验**：搜索页结果行的右键注入（数据来自假阴性那一版采样）。
 - **未覆盖**：判据 ④ 写入核验。
+
+## 第二轮：装 #41 返工包 `2b0fd31`（95957 B）并核装后零写入
+
+上一轮（95655 B 包）暴露的 #41-③「守卫自我摧毁」交回 #41 原设计代理后，出了新包。本节只记**装机与装后零写入核对**，5 行复验、搜索页、写入核验分别记在后面几节。
+
+### 被测包
+
+- 文件：`C:\Users\USER\.codex\scratch\moekoe-ticket-41-package3\moekoe-multi-playlist-1.0.0.zip`
+- 字节：**95957**
+- SHA-256：`328FB389676DF506457C1EFEDD6D75D46DD1E33663E2D79F92D6916D62485322`
+- 与上一节（95655 B 包）**不是同一个包**，两节数据不可混用：本包 `capability-main.js` 字节未变，`isolated.js` 由 67061 变为 **67788**（修 #41-③ 的守卫）。
+
+解包后六条目（`C:\Users\USER\.codex\scratch\moekoe-7x7b-tools\zipx\moekoe-multi-playlist\`）：
+
+| 文件 | 字节 | SHA-256 |
+| --- | --- | --- |
+| `capability-main.js` | 49598 | `DA2FB1B0546D82497ADDE777AA0055AAC94323598FCAF2A6D9FDDE1D15C7362A` |
+| `isolated.js` | **67788** | `157B1C1B2ED5EA4E5A1B99514343DF150EB2BD504E46CB99B689803E95211E82` |
+| `lists-bundle.js` | 97673 | `3816C8156064EF2B0B470E343991324B7C3A38B5A50E5BF6C9675B8BC808207D` |
+| `manifest.json` | 783 | `FB53BDD25529E644A4E5DF18D5CD9F25F466B28B0144A521CA9DC26E63BC1766` |
+| `panel.css` | 12037 | `1E9AE40661565165760B518C5B4A1279CAD364DE29A00A8CB2DB85ACB9BEA4DB` |
+| `worker.js` | 38033 | `3213B3AA68EB89B7DEDC9F55406D6F432851F197A28CE4978BF71B662B42ABC7` |
+
+### 装前备份
+
+`C:\Users\USER\.codex\scratch\moekoe-7x7b-backup\`：
+
+- `plugin-dir\`：覆盖前的六个文件（即上一节 95655 B 包：`capability-main.js` 49598 `DA2FB1B0…`、`isolated.js` 67061 `ACE4A6FF570AFFF60A784450BFBAC5681812C8214CF374B79EE6DC08F5988741`、`lists-bundle.js` 97673 `3816C815…`、`manifest.json` 783 `FB53BDD2…`、`panel.css` 12037 `1E9AE406…`、`worker.js` 38033 `3213B3AA…`）
+- `MANIFEST-backup-sha256.txt`：506 B，清单自身 SHA-256 `E78684FD9759C163E3E7C7CA34964A10407FFA15075745BD2471C0B512713C41`
+- `RESTORE.md`：2398 B，`6364E89EB897F18FA3F9F3DDC4BD4F566DE6B32AD8C7CE386335EE7784D9AFE1`（最短回滚 = 退出客户端后覆盖六文件再重启；**不在范围**：`E:\酷狗音乐概念版\` 程序目录、宿主 localStorage、`extensions\` 下另外两个第三方插件目录、插件自己的 `chrome.storage`）
+
+### 装前基线（只读）
+
+脚本 `C:\Users\USER\.codex\scratch\moekoe-7x-batch-tools\pre-95957.mjs`（只读，用 `Runtime.evaluate {contextId: 插件上下文}` 读 `chrome.storage.local`，用 Pinia `MusicQueue.getQueue()` 读宿主队列）。
+
+| dump | 字节 | SHA-256 |
+| --- | --- | --- |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\pre-95957.json` | 1721 | `9C870DCC58264C761D24041189E899ED244EA4A735670862321EE87A309BB0B2` |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\pre-95957-queue.json` | 2355 | `83CE896E68EA2ABEA2462F7AD1046D435DD76AFCC0F7F7F003E10AD5648D91DF` |
+
+- `lists` 规范 JSON：**58406 B** / `C9CC04819CC2F9CD8C9A4552970213D8290B2DD19199C95364D1E12C5A7EFECB`
+- `covers`：335 条（其中 `url: null` 1 条，是历史负缓存，与本轮操作无关）
+- 五个列表：`[老歌 409, 列表 2 30, 列表 3 16, 列表 4 1, 列表 5 1]`；`browsing = 1`；`current = 1`
+- `records`：`[拯救, 等一分钟, 向日葵的微笑, null, null]`；`active {accountId [REDACTED_ACCOUNT_ID], generation 1}`；`imported {accountId [REDACTED_ACCOUNT_ID], done true}`；`version 1`
+- 宿主队列：**32 行 / 2092 B / `BD5627C0E49C6F4E3CAF495242C1C0E9105039237EAE501F22AB47C6511F2BAB`**（无尾换行 `BF7FDC34E8CD9B7A860A9FADB663FB5FD859B27ADF14F3CC51F59174279942C9`）
+- `img` 三态：empty 0 / missing 0 / **http 32**；首条 `归期雨抄 (Live)` `B649C9BBE148167AED7B6E18D4B04E8D`，末条 `你走` `153A5202E6300B26049C319DAC7EE452`
+- 当前曲：`红尘误此生 / 宋晓峰`，hash `9F882DE24A9C98FE3F793B0CECFD3B42`
+
+这七项与派单给定的期望值逐项一致（`lists` 哈希/字节、`covers` 335、五列表计数、`browsing 1`、`records` 五项、队列 32 行/2092 B/`BD5627C0…`）。
+
+### 退出、覆盖、重启
+
+- 退出：对宿主主窗口 hwnd `8198648`（主进程 pid **77932**）发一次 `Ctrl+Q`（`windows_computer_use_keypress`，method `sendkeys`，`sendKeys "^q"`），**没有按路径/名字杀任何进程**。
+- 4 s 后核对：命令行含 `酷狗音乐概念版` 的 `MoeKoe Music.exe` 进程数 **0**；`http://127.0.0.1:9333` 拒绝连接。
+- `main.log` 第 13473–13476 行（10:46:28）：`卸载插件: 多播放列表` / `卸载插件: MoeKoe Music 累计听歌时长插件` / `卸载插件: MoeKoe Smart Artist Search` / `插件 IPC 处理程序已注销`。
+- 覆盖：把解包目录的六个文件 `Copy-Item` 到 `%APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\`（不删目录、不动同级的两个第三方插件目录）；覆盖后逐文件与 ZIP 内条目比 SHA-256，**六项全 True**（`all equal: True`），落盘字节 49598 / **67788** / 97673 / 783 / 12037 / 38033。
+- 重启：`Start-Process 'E:\酷狗音乐概念版\MoeKoe Music\MoeKoe Music.exe' --remote-debugging-port=9333`（工作目录同目录）。新主进程 pid **65464**（另有 gpu 53364 / network 66408 / renderer 61780、69944 / audio 78272）。
+- `main.log` 第 13477–13480 行（10:49:22）：`插件 IPC 处理程序已注册` / `成功加载插件: 多播放列表 (doiejbiaefndbbonfdbfgiefgalocnhk)` / `成功加载插件: MoeKoe Music 累计听歌时长插件 (donpolckidgcgofhpjbponocihjbiioa)` / `成功加载插件: MoeKoe Smart Artist Search (nkjidiikmfehomdhghlolfhcaocedcig)`。
+- CDP：page target **`5C3E81576EE12C68CF902A2455E0C603`**（`file:///E:/…/app.asar/dist/index.html#/`）；service_worker `4FBA0CA38A8F2EEA0EB42191941A4348`（`chrome-extension://doiejbiaefndbbonfdbfgiefgalocnhk/worker.js`）。
+
+### 装后零写入核对
+
+装后 dump：
+
+| dump | 字节 | SHA-256 |
+| --- | --- | --- |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\post-95957.json` | 1657 | `EBF9BA680E496A4A3052C39B2197B525670255EF88A457D3F20162012F4E9C97` |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\post-95957-queue.json` | 2355 | `83CE896E68EA2ABEA2462F7AD1046D435DD76AFCC0F7F7F003E10AD5648D91DF` |
+| `C:\Users\USER\.codex\scratch\moekoe-7x-batch-dumps\post-95957-panel.json` | 897 | `3F25F022FA892FD0A91DC1A24E1B7CDE81CBA5832F6BED9C79E7C97762F32EAF` |
+
+逐项对比（装前 → 装后）：
+
+| 项 | 装前 | 装后 | 结果 |
+| --- | --- | --- | --- |
+| `lists` 字节 | 58406 | 58406 | 同 |
+| `lists` 规范哈希 | `C9CC0481…EFECB` | `C9CC0481…EFECB` | 同 |
+| `covers` 条数 | 335 | 335 | 同 |
+| `covers` 中 `url:null` | 1 | 1 | 同 |
+| 五列表计数 | 409 / 30 / 16 / 1 / 1 | 409 / 30 / 16 / 1 / 1 | 同 |
+| `browsing` | 1 | 1 | 同 |
+| `current` | 1 | 1 | 同 |
+| `records` | 拯救 / 等一分钟 / 向日葵的微笑 / null / null | 同 | 同 |
+| 队列行数 | 32 | 32 | 同 |
+| 队列字节 | 2092 | 2092 | 同 |
+| 队列 SHA-256 | `BD5627C0…1F2BAB` | `BD5627C0…1F2BAB` | 同 |
+| `img` 三态 | 0 / 0 / 32 | 0 / 0 / 32 | 同 |
+| 当前曲 | 红尘误此生 / 宋晓峰 | 红尘误此生 / 宋晓峰 | 同 |
+| 队列首条 | 归期雨抄 (Live) | 归期雨抄 (Live) | 同 |
+| 队列末条 | 你走 | 你走 | 同 |
+
+`post-95957-queue.json` 与 `pre-95957-queue.json` 的 SHA-256 完全相同（`83CE896E…`），即宿主队列**逐字节未变**。
+
+面板（`post-95957-panel.json`）：`aside[data-moekoe-writable]` **1** 个、`.moekoe-panel` **1** 个、行 **30**（面板停在「列表 2」，与该列表 30 首一致）；`data-ready` 里 `accountId [REDACTED_ACCOUNT_ID]`、`instance dab22ba1-06c1-4170-9fef-6aec435a985d`、五个列表 409/30/16/1/1、`records` 哈希 `8A926A2A…` / `52ED380B…` / `1033C3B1…` / null / null。
+
+`dataset` 键为 `adopt, collapsed, moekoeWritable, ready`——**没有 `menu`**。这一形态与上一轮一致：`dataset.menu` 只在右键路径真正跑过之后才写，刚装完的冷页面本来就没有，**不构成异常**。
+
+### 判定
+
+**【真】装机成功且升级零写入**：六文件逐字节等于 ZIP；`lists` 规范哈希与字节、`covers` 条数、五列表计数、`records`、`browsing` 全部不变；宿主队列 32 行逐字节不变（dump 哈希相同）；日志出现本插件的 `成功加载插件: 多播放列表`。插件在同一进程里重新注册后行为是否正常，由后面几节（5 行复验 / 搜索页 / 写入核验）回答，本节不预先判。
+
+### 本节观测限制
+
+- 装后核对发生在**冷页面**（刚启动、停在 `#/`、没有右键过），因此 `dataset.menu` 尚不存在；这不是 #41 行为的数据点，本节不据此下任何 #41 结论。
+- `data-ready.instance` 每次启动都新生成，与 `lists` 存储无关，不能拿来判「是否有写入」。
