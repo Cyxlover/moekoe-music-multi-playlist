@@ -349,3 +349,231 @@ $ npm run test
 | `51-s3b-online-retry.png` | 313868 | `C3873F27B159ADD1B7DB0B8F9B4E0B404502533CCC681F8963F4E8328BFF1509` |
 | `51-cleanup2.json` | 3969 | `17A999008D43DAC8B19795D44CA5E4DB23209837B05771D54ADA93E6288DBA55` |
 | `51-cleanup-final2.png` | 317746 | `BB6B5B06DFF6E8807BDA64A2397DA2FBF3B75F846045144DB325DEE53B218785` |
+
+## 8. 返工：中毒的负缓存（对应 §7.2 现场）
+
+> §7 由主协调代理的真机验证追加；本节是对 §7.2 记下的那条后果的修复，§1–§7 一字未改。
+
+现场的因果链（§7.2 表格第一行）：`金山之家`（`C552DCBA…`）点播时 `/privilege/lite` 只回了 `[OK]`，
+既无 `image` 也无 `singername`。旧规则把「这次没说」判成了「确实没有」，于是写入
+`covers[C552DCBA…] = {at, url:null}`（无 `singer`，miss TTL 7 天）。此后 7 天内同一 hash 再点播
+直接命中这条负缓存、连请求都不发 —— **接口恢复了也仍然回落 `MoeJue`**。
+同页的 `章盖糌粑`（`F2740432…`）接口给了 `singername`，歌手正常，可见问题只在「判成没有」这一步。
+
+两处改动（都很小，都只读）：
+
+1. **负缓存只允许「确证无封面」**（`cover-store.mjs` 的 `coverAnswer`）。
+   只有 `data[0].info` 存在、且 `info.image` 是明确的空串（含全空白）才回 `missing`；
+   `data` 为空、`info` 缺失、`info` 为 `null`、没有 `image` 键、`image` 为 `null` 或不是字符串，
+   一律回 `failed` —— 不写缓存，下次播放再试。不写任何「未知」占位。
+   地址不可用（protocol-relative、`file:`、超长）仍然记 `missing`：这类地址此刻就已确定进不了
+   `<img>`，重试一辈子也不会变，与「这次没说」不是一回事。
+2. **中毒的旧条目会自愈**（`isolated-lists.mjs` 的 `coverFor`）。读到 `url === null` 且没有 `singer`
+   的条目时按未命中处理，照常用同样的 600 ms 预算再取一次（只一次，与没缓存时一样）；
+   取到就覆盖，取不到也不写新的负缓存、不刷新时间戳。带 `singer` 的负缓存不算中毒：
+   封面确实没有，歌手已经有答案，没有理由再问一遍。
+
+提交：`6e8a83e test(7y): 未知响应不写负缓存、中毒条目重试一次，附无封面与带歌手的旧行为护栏`、
+`ff24500 fix(7y): 只有明确空封面才记负缓存，中毒条目下次播放重取一次并自愈`。
+
+### 8.1 用例与红→绿原文
+
+新增六条（前四条是主协调代理指定的），改了一条既有用例、一条既有标题。
+
+红（实现前，`node --test test/cover-store.test.mjs test/isolated-panel.test.mjs`）：
+
+```
+✖ an empty image is a confirmed miss; a response that says nothing is a failure (1.0982ms)
+  AssertionError [ERR_ASSERTION]: 没有 image 键
+    actual: { kind: 'missing' },
+    expected: { kind: 'failed' },
+✖ a network failure is never written down as "no cover" (0.3409ms)
+  AssertionError [ERR_ASSERTION]: 有记录但没 info：这次没说，不是没有
+    actual: { kind: 'missing' },
+    expected: { kind: 'failed' },
+✖ a response that says nothing about the image is not written down as "no cover" (5.5253ms)
+  AssertionError [ERR_ASSERTION]: 「这次没说」不等于「没有」：一个字段都不许写进缓存
+    actual: { Z: { url: null, at: 1794992218866 } },
+    expected: undefined,
+✖ a poisoned negative entry without a singer is retried once and healed (11.6226ms)
+  AssertionError [ERR_ASSERTION]: 中毒的旧条目要再试一次，不能永远不问（只一次，与没缓存时一样）
+    actual: 0,
+    expected: 1,
+✖ a poisoned entry that still cannot be resolved is left alone, not re-poisoned (5.4087ms)
+  AssertionError [ERR_ASSERTION]: 还是要试一次
+    actual: 0,
+    expected: 1,
+ℹ tests 102
+ℹ pass 97
+ℹ fail 5
+```
+
+五条红正好是那两个缺陷的两种表现：规则层把「没说」判成 `missing`（前两条），
+隔离层据此写出 7 天负缓存、中毒条目再也不问（后三条，`actual: 0, expected: 1` 就是「一次请求都没发」）。
+
+两条**实现前就是绿的**，它们是「保住既有行为」的护栏，不是本次修复的证明：
+
+- `an explicitly empty image is still recorded as "no cover", as before`（明确空串仍写负缓存）；
+- `a negative entry that already carries a singer is still a hit`（`{url:null, singer:'俞灏明'}`
+  仍然命中、不发请求、第 4 参拿到歌手 —— 对应 §7.4「离线时歌手仍正确」那条现场）。
+
+绿（实现后，同样两条文件再加桥的 `cover-capability.test.mjs`）：
+
+```
+ℹ tests 107
+ℹ pass 107
+ℹ fail 0
+```
+
+改动的既有断言（**契约变更，不是放宽判据**）：`test/cover-store.test.mjs` 里
+`data: [{ info: {} }]`、`data: [{}]`、`data: [{ info: null }]`、`data: [{ AlbumImage: TEMPLATE }]`
+四处由 `{kind:'missing'}` 改为 `{kind:'failed'}`，用例标题也从
+`an empty or missing image is a confirmed miss, not a failure` 改成
+`an empty image is a confirmed miss; a response that says nothing is a failure`。
+判据是变严了：这些形状以前会被写进 7 天负缓存，现在一条都不写。
+`test/isolated-panel.test.mjs` 原有用例 `a negative cache entry suppresses the fetch entirely`
+（断言 `{url:null}` 无 `singer` 的条目「一次都不问」）正是这次要修的行为，
+已替换为 `a poisoned negative entry without a singer is retried once and healed`（断言问**一次**）。
+
+### 8.2 数字
+
+- `npm run test`：**388 tests / 388 pass / 0 fail**（首轮 384，本轮净增 4）。
+- `npm run test:all`（前台，`timeoutMs` 600000；跑前把本工作树 `test/mv3-electron.cjs` 覆盖到
+  复制运行时的 `resources/app/index.cjs`，两侧 SHA-256 都是 `B99D71B4…A525CC67`（138220 B）；
+  开跑前复制运行时 0 进程，在跑的 5 个都是真机客户端）：
+  **452 tests / 439 pass / 0 fail / 13 skipped / 0 todo / duration_ms 212015.1217**。
+- 包（**分支上的，仅供核对**；合并代理会从合并后 HEAD 重打）：
+  **101304 B** / SHA-256 `BE270045E6197B037AE0466356DA368952B09E21AFDBDD6AB8106A62377E568D`，
+  连跑两次同哈希，`node verify-package.mjs` = `ok: true / errors: []`；
+  六个条目与 `git cat-file blob HEAD:` 逐字节相同：manifest 783 B、panel.css 12037 B、
+  worker.js 38428 B、lists-bundle.js 106698 B、isolated.js 68711 B、capability-main.js 53889 B。
+- 生成物幂等：**本轮改动后三个脚本起初只各跑了一次**，幂等另行补证 ——
+  `build-isolated.mjs` / `build-worker.mjs` / `build-main.mjs` 各连跑两次，
+  两次的 `git hash-object --path=` 同值且等于 `HEAD:`：
+  `capability-main.js` `40413ba6` / `40413ba6`、`lists-bundle.js` `064510d1` / `064510d1`、
+  `worker.js` `886c594f` / `886c594f`；手写源 `isolated.js` 未被脚本改动（`66fe91ea`，工作树无改动）。
+
+## 9. 返工二：接口给了 `singername`，是我们在 `missing` 分支里丢掉的
+
+> 本节是对 §7.2 那条现场的**真因**修复。§8.2 的数字是上一轮的，已被本节取代。
+
+### 9.1 真因（真机只读证据）
+
+同一条请求、同一首歌（`C552DCBA6A86819A54A7C2D9E4046E3D`）的原始响应：
+
+- `status 200` / `body.status 1` / `data.length 1`；
+- **`singername = "成立措、勒毛索南卓玛"`**，`info.image = ""`（空串）；
+- 插件发的 URL 正确（`?hash=…`、32 位、每次 1 条），桥的应答却是 `{ ok:true, hash:C552DCBA…, kind:"missing" }` —— **没有 `author`**。
+
+`cover-store.mjs` 的两处 `missing` 只回 `{ kind: 'missing' }`，而 `cover` 分支才带
+`author: coverName(row.singername, 200)`。`capability-main.js` / `lists-bundle.js` 只是原样转发，
+所以下游 `isolated-lists.mjs` 的 `answer.author` 恒为 `undefined`：负缓存写成 `{url:null}`（无 `singer`），
+又被 §8 的「中毒」规则判成要重问 —— 每轮都白问一次，播放条始终是宿主的兜底串。
+
+### 9.2 改法（改在最上游的一处，下游全是转发）
+
+`cover-store.mjs` 的 `coverAnswer` 里加了两个局部规则：
+
+```js
+const singerOf = row => coverName(row.singername, 200);
+const withSinger = (result, row) => {
+  const author = singerOf(row);
+  return author === null ? result : { ...result, author };
+};
+```
+
+三个出口都走它：`image` 明确为空 → `withSinger({ kind: 'missing' }, row)`；
+地址不可用（protocol-relative / `file:` / 超长）→ 同样 `withSinger`；
+拿到可用地址 → `withSinger({ kind: 'cover', url, album }, row)`。
+
+- 封面与歌手是**同一条记录里的两件事**，各判各的：有封面没歌手、有歌手没封面，都把自己那半带出去。
+- `singername` 缺失 / 空白 / 非字符串 / 超 200 字 → **整个 `author` 键不出现**（不是 `null`，不是空串）。
+- `capability-main.js` 与 `lists-bundle.js` 一行没手改，只重跑 `build-main.mjs` / `build-isolated.mjs` /
+  `build-worker.mjs` 把 `cover-store.mjs` 重新装配进去（三份都读了它）。
+- 负缓存写入路径本来就认歌手（`coverShape` 的 `{at,singer,url}` 形状、`url` 可为 `null`），
+  这次只是第一次真的有值可写。
+
+### 9.3 用例与红→绿原文
+
+新增五条、改一条既有断言。
+
+红（把实现退回 `ff24500` 后跑 `node --test test/cover-store.test.mjs test/playback-metadata.test.mjs test/isolated-panel.test.mjs`）：
+
+```
+✖ a returned info.image is filled to 480 and keeps the artist (1.2838ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  +   author: null,
+    actual: { kind: 'cover', url: 'http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg', author: null, album: null },
+    expected: { kind: 'cover', url: 'http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg', album: null },
+✖ an empty image still carries the singername that came back with it (0.3655ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  -   author: '成立措、勒毛索南卓玛',
+    actual: { kind: 'missing' },
+    expected: { kind: 'missing', author: '成立措、勒毛索南卓玛' },
+✖ an empty image still brings the singername home, and it survives into the next play (6.1201ms)
+  AssertionError [ERR_ASSERTION]: 没有封面也要把歌手交给宿主 —— 播放条只认这个第 4 参
+  + actual - expected
+  -     author: '成立措、勒毛索南卓玛',
+    actual: [ { source: 'online', id: 'Z', hash: 'Z', name: 'Z' } ],
+    expected: [ { source: 'online', id: 'Z', hash: 'Z', name: 'Z', author: '成立措、勒毛索南卓玛' } ],
+✖ an old negative entry without a singer is still retried once (no cache clearing needed) (7.1886ms)
+  AssertionError [ERR_ASSERTION]: 这一次拿到的歌手立刻可用
+  + actual - expected
+  -     author: '刘嘉亮',
+    actual: [ { source: 'online', id: 'Z', hash: 'Z', name: 'Z' } ],
+    expected: [ { source: 'online', id: 'Z', hash: 'Z', name: 'Z', author: '刘嘉亮' } ],
+✖ 封面应答在 image 为空时也要带上 singername (1.6532ms)
+  AssertionError [ERR_ASSERTION]: 同一条记录里的歌手要一起带回来
+  + actual - expected
+  + undefined
+  - '成立措、勒毛索南卓玛'
+    actual: undefined,
+    expected: '成立措、勒毛索南卓玛',
+✖ 封面应答没有 singername 时，author 这个键整个不出现 (3.8251ms)
+ℹ tests 121
+ℹ pass 115
+ℹ fail 6
+```
+
+六条红覆盖整条链：规则层（`missing` 带不带 `author`、`cover` 有没有 `author: null`）、
+桥的应答（`author === '成立措、勒毛索南卓玛'`）、负缓存（`singer` 落不落得进去）、
+下一次播放的第 4 参（带不带），以及「没有歌手时键整个不出现」。最后一条在红态下是
+`true !== false`（键存在）—— 输出里被截断，只留标题。
+
+绿（实现后同样三条文件 + 桥的 `cover-capability.test.mjs`）：
+
+```
+ℹ tests 126
+ℹ pass 126
+ℹ fail 0
+```
+
+改动的既有断言（**契约变更，是收紧不是放宽**）：`a returned info.image is filled to 480 and keeps the artist`
+里的 `{ kind:'cover', url, author: null, album: null }` 改成 `{ kind:'cover', url, album: null }`，
+并补一句 `assert.equal(Object.hasOwn(bare, 'author'), false)`。
+理由是「没有歌手」必须表现为**键不出现**：`author: null` 会被下游一路传成「有值但为空」，
+而宿主播放条对空值同样回落兜底串。这个收紧正是 §9.1 那条缺陷的形状。
+
+### 9.4 数字
+
+- `npm run test`：**393 tests / 393 pass / 0 fail / 0 skipped**（上一轮 388，本轮 +5）。
+- `npm run test:all`（前台，`timeoutMs` 600000；跑前把本工作树 `test/mv3-electron.cjs` 覆盖到
+  复制运行时的 `resources/app/index.cjs`，两侧都是 `138220 B / B99D71B497E1B16AE0AD47A85E2F1B87F6A65999142EC6DC4939C2D3A525CC67`；
+  开跑前查过进程表：没有别人在跑 `--test`，复制运行时 0 进程，5 个 `MoeKoe Music.exe` 全部来自 `E:\酷狗音乐概念版\` 即真机客户端，未触碰）：
+  **457 tests / 444 pass / 0 fail / 13 skipped / 0 todo / duration_ms 193557.0118**。
+- 包（**分支上的，仅供核对**；合并代理会从合并后 HEAD 重打）：
+  **102489 B** / SHA-256 `8D2955F14D868954FCB2A4A9B9AD8375D790AF2CD9379902769725B977049DE1`，
+  连跑两次同哈希，`node verify-package.mjs <zip>` = `ok: true / errors: []`；
+  六个条目与 `git cat-file blob HEAD:` 逐字节相同：
+  manifest.json 783 B / `9e6894a0`、panel.css 12037 B / `dbc51102`、worker.js 39389 B / `f24b80fa`、
+  lists-bundle.js 107659 B / `11355feb`、isolated.js 68711 B / `66fe91ea`、
+  capability-main.js 54850 B / `edfe6a7e`。
+- 生成物幂等：`build-isolated.mjs`、`build-worker.mjs`、`build-main.mjs` **各连跑两次**，
+  两次的 `git hash-object --path=` 同值且等于 `HEAD:`：
+  `capability-main.js` `edfe6a7e` / `edfe6a7e`、`lists-bundle.js` `11355feb` / `11355feb`、
+  `worker.js` `f24b80fa` / `f24b80fa`；手写源 `isolated.js` `66fe91ea`，工作树无改动。
+- 取红原文时把实现退回 `ff24500` 取证，之后 `git checkout HEAD --` 还原并重跑三个构建脚本，
+  再核一次哈希仍与 `HEAD:` 相同（上表即还原后的值）。
+
