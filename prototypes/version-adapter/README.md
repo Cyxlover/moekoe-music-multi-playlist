@@ -183,11 +183,11 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 
 | 命令 | 覆盖 | 实测 |
 | --- | --- | --- |
-| `npm test` | 22 个纯 Node 文件 | 346 项，346 pass / 0 fail / 0 skip |
-| `npm run test:all` | 24 个文件（含 `mv3-session`、`prepare-runtime`） | 410 项，397 pass / 0 fail / 13 skip，exit 0（约 199 s） |
+| `npm test` | 22 个纯 Node 文件 | 358 项，358 pass / 0 fail / 0 skip（约 3 s） |
+| `npm run test:all` | 24 个文件（含 `mv3-session`、`prepare-runtime`） | 422 项，409 pass / 0 fail / 13 skip，exit 0（约 226 s） |
 | `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集，需要 Electron |
 
-- 上表两项的项数**随票增长**（新增用例、新测试文件都会变），以 `npm run test:all` 的实际输出为准；文件数要同时对上 `package.json` 里 `test` 与 `test:all` 两个清单。
+- 上表两项的项数**随票增长**（新增用例、新测试文件都会变），以 `npm run test:all` 的实际输出为准；文件数要同时对上 `package.json` 里 `test` 与 `test:all` 两个清单。表里的数字取自 `implement/ticket-48` 分支上的一次实测（`npm test`：`tests 358 / pass 358 / fail 0`；`npm run test:all`：`tests 422 / pass 409 / fail 0 / skipped 13`，`duration_ms 226267.1987`），填表时请重跑，别照抄。
 - `test:all` 是**人工维护的显式文件名清单**（`package.json` 里逐个列出）。新增测试文件必须手工加进去，否则不会被跑到。
 - `test:all` 带 `--test-concurrency=1` 逐个文件串行跑：几个 Electron 场景共用同一份复制运行时，并行会互相干扰。
 - `mv3-session` 与 `prepare-runtime` 需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量会**明确失败并说明原因**，不会静默跳过。
