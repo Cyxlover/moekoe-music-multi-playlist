@@ -137,6 +137,30 @@ test('载荷里的 author 也要过形状校验：空串、超长、非字符串
   assert.deepEqual(bridge.calls, [], '拒收的载荷一个宿主入口都不许碰');
 });
 
+// 空串与全空白：`??` 挡不住它们。宿主云盘条目可以是 `author: ''`，歌单页行映射是
+// `author: e.author_name || ''` —— 把空串原样传给宿主，播放条显示的还是兜底串，等于没修。
+// 所以第 4 参的语义是「取第一个真有值的」，三者都空才交给宿主的默认分支。
+test('宿主队列里的歌手是空串时，用载荷里的歌手顶上（不许把空串交给宿主）', async () => {
+  const bridge = bootBridge({ queue: [queueEntry(HASH, { author: '' })] });
+  const played = await bridge.ask('play', { ...online(HASH, '歌名'), author: '刘嘉亮' });
+  assert.equal(played.ok, true, played.error);
+  assert.equal(bridge.calls[0].args[3], '刘嘉亮', '空串不算有值');
+});
+
+test('宿主队列里的歌手全是空白时，同样用载荷里的歌手顶上', async () => {
+  const bridge = bootBridge({ queue: [queueEntry(HASH, { author: '   ' })] });
+  const played = await bridge.ask('play', { ...online(HASH, '歌名'), author: '刘嘉亮' });
+  assert.equal(played.ok, true, played.error);
+  assert.equal(bridge.calls[0].args[3], '刘嘉亮', '全空白不算有值');
+});
+
+test('宿主与载荷都没有歌手时，第 4 参必须是 undefined（空串会显示成兜底歌手）', async () => {
+  const bridge = bootBridge({ queue: [queueEntry(HASH, { author: '  ' })] });
+  const played = await bridge.ask('play', { ...online(HASH, '歌名') });
+  assert.equal(played.ok, true, played.error);
+  assert.equal(bridge.calls[0].args[3], undefined, '一个空串都不许交给宿主');
+});
+
 test('产品代码里不再出现 fixture 占位符（模板与生成物都要 0）', () => {
   // 这条是防回归：模板与生成物是两份文件，任何一份残留都说明改漏或没重建。
   assert.equal((bridgeTemplate.match(/fixture/g) || []).length, 0, 'capability-bridge.txt 里还有 fixture');

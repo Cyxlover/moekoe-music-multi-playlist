@@ -246,11 +246,17 @@
     return { started: false, why: sawTarget ? (sawPlaying ? 'position' : 'playing') : 'current' };
   };
 
-  // 封面只经会话层取（它持有缓存镜像、预算与「只有在线歌才查」的判断）：会话层没起来时就是「没有封面」。
-  // 这里**不吞**会话层内部的判断，只保证播放不会因为一张图而失败或变慢。
+  // 封面与歌手只经会话层取（它持有缓存镜像、预算与「只有在线歌才查」的判断）：会话层没起来时
+  // 两者都算「没有」。这里**不吞**会话层内部的判断，只保证播放不会因为一张图或一个歌手而失败或变慢。
+  // #51（7y）：`ui.cover` 现在回 `{ url, singer }` —— 歌手与封面来自同一次 /privilege/lite，
+  // 不再额外发请求；旧的字符串返回值一律当成「只有封面、没有歌手」，免得半旧半新时抛出。
   const coverOf = async item => {
     if (!ui || typeof ui.cover !== 'function') return null;
-    try { return await ui.cover(item.hash, item.name, item.source); } catch { return null; }
+    try {
+      const found = await ui.cover(item.hash, item.name, item.source);
+      if (typeof found === 'string') return { url: found, singer: null };
+      return found && typeof found === 'object' ? found : null;
+    } catch { return null; }
   };
 
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
@@ -263,10 +269,15 @@
     // 封面（#27）：播放前查缓存、未命中才取，预算 600ms。取不到就是「没有封面」，
     // 这次播放照常进行，也不许把原因写进结果行（票面验收 4）。
     // 本地/云盘歌在会话层就被拦成 null（那条接口只认在线 hash），所以这里只可能是在线歌的图。
-    const img = await coverOf(item);
+    const cover = await coverOf(item);
+    const img = cover && typeof cover.url === 'string' && cover.url !== '' ? cover.url : null;
+    // #51（7y）：同一次取图带回的歌手一起交给宿主（第 4 参）。取不到就不带这个键 ——
+    // 空串会被宿主原样写进 currentSong.author 并显示成空，等于没修；交给宿主自己的兜底才对。
+    const author = cover && typeof cover.singer === 'string' && cover.singer.trim() !== '' ? cover.singer : null;
     const played = await capability('play', {
       source: item.source, id: item.id, hash: item.hash, name: item.name,
-      ...(img ? { img } : {})
+      ...(img ? { img } : {}),
+      ...(author ? { author } : {})
     });
     if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
     // 宿主收下了调用，但记录与当前列表只能在看见它真的出声之后才提交：

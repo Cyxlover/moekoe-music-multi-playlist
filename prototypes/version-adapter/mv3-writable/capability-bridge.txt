@@ -120,7 +120,20 @@ const coverOf = value => {
   if (typeof value.cover === 'string' && value.cover !== '') return value.cover.replace('{size}', 480);
   return undefined;
 };
-const authorOf = value => value && typeof value.author === 'string' && value.author !== '' ? value.author : undefined;
+// 空串与全空白都当成「没有歌手」：云盘条目可以是 `author: ''`，歌单页行映射是
+// `author: e.author_name || ''`。把它们当成有效值传给宿主，播放条就显示成空/兜底串（#51 的现场）。
+const authorOf = value => {
+  if (!value || typeof value.author !== 'string') return undefined;
+  const trimmed = value.author.trim();
+  return trimmed === '' ? undefined : trimmed;
+};
+// 票面的优先级要的是「取第一个真有值的」，不是 `??`（它只挡 null/undefined，挡不住空串）。
+const firstAuthor = (...candidates) => {
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  }
+  return undefined;
+};
 const timeOf = value => value && typeof value.timeLength === 'number' && Number.isFinite(value.timeLength) && value.timeLength > 0 ? value.timeLength : undefined;
 // 三个字段各自独立降级：队列条目缺封面时，同 hash 的 currentSong 还能补上；都没有就是 undefined。
 const metadata = (host, hash) => {
@@ -238,7 +251,7 @@ async function perform(action, payload) {
       // #27：隔离层取到的封面优先；没有就用宿主自己队列里那一条的（#22 的既有降级链）。
       // #51：歌手反过来 —— 宿主队列 / currentSong 里那一首才是客户端里的真相，载荷里的
       // 缓存歌手只补空缺（票面优先级 ①宿主 ②缓存 ③本轮取到）。
-      await host.player.addSongToQueue(chosen.hash, chosen.name, chosen.img ?? meta.img, meta.author ?? chosen.author);
+      await host.player.addSongToQueue(chosen.hash, chosen.name, chosen.img ?? meta.img, firstAuthor(meta.author, chosen.author));
       return { ok: true, ...summary(host) };
     }
     if (chosen.source === 'local') {
@@ -265,7 +278,7 @@ async function perform(action, payload) {
     const before = host.account();
     const cloudMeta = metadata(host, chosen.hash);
     // #51：云盘的歌手同样先看宿主队列里那一条；载荷里的只补空缺（隔离层不为云盘取图，通常没有）。
-    await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, cloudMeta.author ?? chosen.author, cloudMeta.timeLength, cloudMeta.img);
+    await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, firstAuthor(cloudMeta.author, chosen.author), cloudMeta.timeLength, cloudMeta.img);
     const after = host.account();
     if (!isSameAccount(before, after)) return { ok: false, kind: 'stale-account', error: CLOUD_FAILURES['stale-account'] };
     const cloud = current(host);
