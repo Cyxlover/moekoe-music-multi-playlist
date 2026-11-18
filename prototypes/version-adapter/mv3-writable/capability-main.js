@@ -708,17 +708,44 @@ function installMenuCapture(host) {
 // 页面重建后再挂载的情况由 context 动作按需补装。
 let menuTimer = null;
 let menuAttempts = 0;
+let menuProof = null;
 async function menuTick() {
   menuAttempts += 1;
   if (menuHost && installMenuCapture(menuHost)) { if (menuTimer) { clearInterval(menuTimer); menuTimer = null; } return; }
   if (menuHost) return;
   let proof;
   try { proof = await verifiedBuild(); } catch { return; }
+  menuProof = proof;
   try { menuHost = connectHost(document, proof); } catch { menuHost = null; return; }
   if (installMenuCapture(menuHost) && menuTimer) { clearInterval(menuTimer); menuTimer = null; }
 }
 menuTimer = setInterval(() => { if (menuAttempts > 240) { clearInterval(menuTimer); menuTimer = null; return; } void menuTick(); }, 500);
 void menuTick();
+
+// ---- 右键的第一击也要经过包装（#49 / 7x9）----
+// 宿主每个页面各挂一个 ContextMenu 实例，而安装时机只有「context 动作」与上面那段 500 ms 轮询；
+// 轮询在第一次装成功后就停表了。于是换路由后新页面挂上的新实例，要等到「菜单已经开出来、
+// 隔离层来问身份」才被装 —— 这一页的**第一次右键必然丢**（真机证据：capture.calls 第一击 +0、
+// 第二击 +1；calls 只可能由包装过的 openContextMenu 增加）。
+//
+// 捕获阶段先于目标与冒泡：宿主自己的 oncontextmenu 挂在行元素上、走冒泡，所以在 document 的
+// 捕获阶段同步把「当前页面的那个实例」包上，宿主随后调用的就已经是包装过的函数。
+// 这里只借用已经建立的连接（menuHost 的 components() 每次按当前 vnode 树重新遍历，
+// 换页、换实例都跟着变），不新建定时器，也不改变任何既有守卫。
+function primeMenuCapture() {
+  if (cleaned) return;
+  try {
+    if (menuHost) { installMenuCapture(menuHost); return; }
+    // 指纹已经验过（例如面板早已在工作）时，直接同步建连接；还没有指纹就只能异步补。
+    if (!menuProof) { void menuTick(); return; }
+    menuHost = connectHost(document, menuProof);
+    installMenuCapture(menuHost);
+  } catch {
+    // 宿主结构变了、找不到实例、连接不上：静默返回。绝不抛错，也绝不拦下这次右键。
+    try { menuHost = null; } catch { /* 忽略 */ }
+  }
+}
+document.addEventListener('contextmenu', primeMenuCapture, { capture: true });
 
 // file 页的 location.origin 实测是字符串 'file://'，但同一个窗口收到的消息 event.origin 是 'null'
 // （不透明来源的序列化结果）。http 下两者相等，所以只在 file 页额外接受 'null'。
@@ -743,6 +770,8 @@ window.addEventListener('message', receive);
 let cleaned = false;
 function cleanup() {
   try { window.removeEventListener('message', receive); } catch { /* 已经移除就没事 */ }
+  // #49：捕获监听也是本插件挂的，必须和包装一起撤掉，否则卸载之后还在替宿主拦右键。
+  try { document.removeEventListener('contextmenu', primeMenuCapture, { capture: true }); } catch { /* 已经移除就没事 */ }
   if (menuTimer) { clearInterval(menuTimer); menuTimer = null; }
   // 幂等：releaseAllCaptures 里每个对象都按引用判断，重复调用是空操作。
   if (!cleaned) {
@@ -750,6 +779,7 @@ function cleanup() {
     cleaned = true;
   }
   try { menuHost = null; } catch { /* 忽略 */ }
+  menuProof = null;
   lastContext = null;
   contextOwner = null;
   delete window.__moekoeCapabilityBridge;
