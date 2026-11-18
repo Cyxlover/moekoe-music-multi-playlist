@@ -207,18 +207,29 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const createOnlineMenu = handlers => {
     menuHandlers = handlers || null;
     let current = null;
+    // 替身也要真的往宿主菜单里插一个节点：isolated.js 靠「这个节点还在不在」判断
+    // 这一次观测是不是我们自己那一项引起的（#41 返工：插件项注入后被自己的变化删掉）。
+    const marker = root => {
+      const ul = root.children.find(child => child.tagName === 'ul');
+      const item = node('li');
+      item.setAttribute('data-moekoe-online-menu', '');
+      item.append(document.createTextNode('添加到播放列表'));
+      if (ul) ul.append(item);
+      return item;
+    };
     return {
       show(root, lists, context) {
+        if (current && current.item) current.item.remove();
         menuShows.push({
           root,
           context: context ? { hash: context.hash, name: context.name } : null,
           names: lists.map(list => list.name),
           lease: context?.lease ?? null
         });
-        current = { root, context, names: lists.map(list => list.name) };
+        current = { root, context, names: lists.map(list => list.name), item: marker(root) };
         return true;
       },
-      hide() { current = null; return true; },
+      hide() { if (current && current.item) current.item.remove(); current = null; return true; },
       active() { return current !== null; },
       context() { return current ? current.context : null; },
       names() { return current ? current.names : []; }
@@ -2304,6 +2315,34 @@ test('a context captured for an earlier menu is never used for the one on screen
   );
   assert.equal(ui.menuView().contextMissing, true);
   assert.equal(ui.menuView().context, null);
+});
+
+// #41 返工（真机）：守卫把插件项自己删掉了。
+//
+// 现场：右键后 1-3 ms 宿主菜单出现（contextMissing:true），约 1 s 后插件项出现（context 是该行正确 hash），
+// 再约 1 s 后插件项消失（active:false、context:null、contextMissing:true），capture.calls 不再增长。
+// 机制：我们插进去的那一项本身也是 childList 变化，300 ms 去抖的 observe 事务又跑了一遍 menuTick；
+// 那一拍没有新的宿主右键，`invocations` 没涨，于是被「不许用上一次的身份」守卫当成过期身份撤掉。
+//
+// 这一拍不是新的右键：同一个菜单节点、我们的项还在，就只能刷新取证，不能重新注入、也不能撤。
+test('our own injected item does not look like a new right-click and must not remove itself', async () => {
+  const ui = await panel({ host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } } });
+  ui.setContext({ hash: 'SONG_A', name: '这一行那首歌' });
+  const root = ui.mountMenu();
+  ui.poke();
+  await ui.flush();
+  assert.equal(ui.menuShows().length, 1, '第一次观测要把项挂上，这条用例才有对照');
+  assert.equal(ui.menuView().active, true);
+
+  // 我们自己的注入让观察器再响一次：没有新的右键，也没有新的身份。
+  ui.poke();
+  await ui.flush();
+
+  assert.equal(ui.menuView().active, true, '插件项不许自己消失');
+  assert.equal(ui.menuView().contextMissing, false, '这一拍不是「拿不到身份」');
+  assert.equal(ui.menuView().context.hash, 'SONG_A', '身份仍是这一行那首，不许被清空');
+  assert.equal(ui.menuShows().filter(show => show.root === root).length, 1, '同一行不许被重复注入');
+  assert.equal(ui.contextCalls(), 1, '同一个菜单节点、项还在时，连能力往返都不该再发一次');
 });
 
 // ---- #35：歌词是宿主的第二个 BrowserWindow，同一个 dist/index.html，只是 hash 不同 ----
