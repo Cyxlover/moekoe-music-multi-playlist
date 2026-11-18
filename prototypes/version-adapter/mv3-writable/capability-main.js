@@ -357,19 +357,31 @@ function coverAnswer(answer) {
   const row = coverPlain(rows[0]) ? rows[0] : null;
   if (!row) return { kind: 'failed' };
   const info = coverPlain(row.info) ? row.info : null;
+  // #51 返工二（真机）：`/privilege/lite` 对 `C552DCBA…` 回了 `singername = "成立措、勒毛索南卓玛"`，
+  // 只是 `info.image` 是空串。旧规则只判 image，把同一条记录里的歌手丢了，
+  // 下游 `isolated-lists.mjs` 于是拿不到 `answer.author`，负缓存写成 `{url:null}`（无 singer），
+  // 播放条回落成宿主自己的兜底串。歌手与封面是**同一条记录里的两件事**，各判各的：
+  // 有封面没歌手、有歌手没封面，都得把自己那半带出去。
+  const singerOf = row => coverName(row.singername, 200);
+  // 没有歌手就整个键不出现（不是 `author: null`）：隔离层要的是「有没有这个键」。
+  const withSinger = (result, row) => {
+    const author = singerOf(row);
+    return author === null ? result : { ...result, author };
+  };
   // 只有「宿主明确说这一首没有封面」才写负缓存：info 存在，且 image 是明确的空串（含全空白）。
   // #51 返工（真机 §7）：info 缺失 / info 为 null / 没有 image 键 / image 为 null 或不是字符串，
   // 都是「这一次没说」——旧版本把它们判成 missing，写出 7 天负缓存，
   // 于是接口恢复之后那首歌也不会再被问一次，播放条一直显示宿主的兜底歌手。
   if (!info || typeof info.image !== 'string') return { kind: 'failed' };
-  if (info.image.trim().length === 0) return { kind: 'missing' };
+  if (info.image.trim().length === 0) return withSinger({ kind: 'missing' }, row);
   const url = info.image.trim().replace('{size}', '480');
   // 地址加载不出来也等于没有封面：protocol-relative 在 file 页会解析成 file://，
   // file: 地址与超长地址同样进不了 <img>。这些都稳定复现，所以按 missing 记住，别反复重查。
-  if (!/^https?:\/\//i.test(url) || url.length > COVER_URL_LIMIT) return { kind: 'missing' };
+  // 歌手照样带出去：地址不可用与「这个人不知道是谁」是两件事。
+  if (!/^https?:\/\//i.test(url) || url.length > COVER_URL_LIMIT) return withSinger({ kind: 'missing' }, row);
   // 歌手只在宿主自己没给出真实歌手时用来补位（「缺失时不要覆盖已有的 author」）；
   // 专辑名是可选展示信息。
-  return { kind: 'cover', url, author: coverName(row.singername, 200), album: coverName(row.albumname, 200) };
+  return withSinger({ kind: 'cover', url, album: coverName(row.albumname, 200) }, row);
 }
 
 // 两处放行：本地夹具的 127.0.0.1，和真实客户端 mainnet 的 file:// 主窗口。mainnet 走

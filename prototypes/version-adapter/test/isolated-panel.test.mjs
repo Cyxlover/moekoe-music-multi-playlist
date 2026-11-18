@@ -2204,6 +2204,62 @@ test('a negative entry that already carries a singer is still a hit', async () =
   );
 });
 
+// #51 返工二的真机现场：`/privilege/lite?hash=C552DCBA…` 回了 singername，只是 image 是空串。
+// 这一条从应答一路钉到缓存，再从缓存钉到下一次播放：四处（规则层 → 桥应答 → 负缓存 → 第 4 参）。
+test('an empty image still brings the singername home, and it survives into the next play', async () => {
+  const singer = '成立措、勒毛索南卓玛';
+  const first = await panel({
+    seed: coverSeed(),
+    coverBody: { status: 1, data: [{ singername: singer, info: { image: '' } }] },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(first);
+  assert.equal(first.coverCalls.length, 1, '这一次确实问了封面');
+  assert.deepEqual(
+    first.plays,
+    [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', author: singer }],
+    '没有封面也要把歌手交给宿主 —— 播放条只认这个第 4 参'
+  );
+  const stored = first.covers()?.Z;
+  assert.equal(stored.url, null, '封面是明确没有');
+  assert.equal(stored.singer, singer, '同一条记录里的歌手要落进负缓存');
+  assert.equal(typeof stored.at, 'number');
+
+  // 第二次播放同一首：负缓存里有歌手，就不许再问一次，第 4 参仍然是它。
+  const second = await panel({
+    seed: coverSeed(),
+    covers: first.covers(),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(second);
+  assert.deepEqual(second.coverCalls, [], '上次已经问过了：负缓存带 singer 就是命中');
+  assert.deepEqual(
+    second.plays,
+    [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', author: singer }],
+    '第 4 参还是它'
+  );
+});
+
+// 旧版本写歪的 `{url:null}` 没有 singer：它记的是「这次响应什么都没说」，不是「确实没有」。
+// 这条钉住「老条目下次播放仍按未命中处理、重取一次」——升级之后不需要用户清缓存。
+test('an old negative entry without a singer is still retried once (no cache clearing needed)', async () => {
+  const at = Date.now() - 60_000;
+  const ui = await panel({
+    seed: coverSeed(),
+    covers: { Z: { url: null, at } },
+    coverBody: { status: 1, data: [{ singername: '刘嘉亮', info: { image: '' } }] },
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  await playSecondList(ui);
+  assert.equal(ui.coverCalls.length, 1, '老条目要再问一次，用户不必手清缓存');
+  assert.deepEqual(
+    ui.plays,
+    [{ source: 'online', id: 'Z', hash: 'Z', name: 'Z', author: '刘嘉亮' }],
+    '这一次拿到的歌手立刻可用'
+  );
+  assert.equal(ui.covers().Z.singer, '刘嘉亮', '重取之后负缓存条目补上了歌手');
+  assert.notEqual(ui.covers().Z.at, at, '取到了新的答案就刷新时间戳');
+});
 // ---- 票 #51（7y）：播放条的歌手 ----
 // 现场：点播后播放条把歌手显示成 `MoeJue`（宿主自己的兜底串，bundle 偏移 557923）。
 // 宿主只认 currentSong.author，而 `addSongToQueue(hash, name, img, author)` 的第 4 参就是它；
