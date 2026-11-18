@@ -246,19 +246,24 @@ const coverName = (value, limit) => typeof value === 'string' && value.trim().le
 //
 // 歌手名是顺手存的：/privilege/lite 回的 singername 比条目里的 author 更规范
 // （实测有的条目 author 缺失或带噪声），面板要用同一份数据补歌手，就不必再取一次。
-// 字段集合只有两种合法形状：{at,url} 或 {at,singer,url}；多一个字段整条不认，
-// 与列表条目的「精确字段集合」同一套规矩。
+// 原有缓存为 {at,url} 或 {at,singer,url}。承接自原生队列且缺一个字段时，加 partial 标记。
 function coverShape(value) {
   if (!coverPlain(value)) return null;
   const keys = Object.keys(value).sort().join(',');
-  if (keys !== 'at,url' && keys !== 'at,singer,url') return null;
+  if (!['at,url', 'at,singer,url', 'at,partial,singer,url', 'at,partial,url'].includes(keys)) return null;
   if (!Number.isInteger(value.at) || value.at < 0) return null;
   let singer;
-  if (keys === 'at,singer,url') {
+  if (Object.hasOwn(value, 'singer')) {
     singer = coverName(value.singer, COVER_NAME_LIMIT);
     if (!singer) return null;
   }
   const head = singer === undefined ? { at: value.at } : { at: value.at, singer };
+  // A partial native entry does not tell us whether an omitted field exists in the catalog.
+  if (Object.hasOwn(value, 'partial')) {
+    const exactlyOneField = value.url === null ? singer !== undefined : singer === undefined;
+    if (value.partial !== true || !exactlyOneField) return null;
+    head.partial = true;
+  }
   if (value.url === null) return { url: null, ...head };
   if (typeof value.url !== 'string' || value.url.length === 0 || value.url.length > COVER_URL_LIMIT) return null;
   return { url: value.url, ...head };
@@ -291,7 +296,7 @@ function coverLookup(covers, hash, now) {
   if (!coverPlain(covers) || !coverHashOk(hash)) return { hit: false };
   const entry = coverShape(covers[hash]);
   if (!entry || !coverAlive(entry, now)) return { hit: false };
-  return { hit: true, url: entry.url, singer: entry.singer ?? null };
+  return { hit: true, url: entry.url, singer: entry.singer ?? null, ...(entry.partial ? { partial: true } : {}) };
 }
 
 function pruneCovers(covers, now) {
@@ -312,14 +317,34 @@ function coverStore(covers, hash, url, now, singer) {
   if (!entry) return null;
   const next = pruneCovers(covers, now);
   next[hash] = entry;
+  return { covers: next, evicted: evictCovers(next) };
+}
+
+function evictCovers(covers) {
   let evicted = 0;
-  const keys = Object.keys(next);
+  const keys = Object.keys(covers);
   if (keys.length > COVER_LIMIT) {
     // at 升序、同 at 按 hash 升序：淘汰顺序必须可复现，否则同一份数据两次运行留下不同的条目。
-    const order = keys.slice().sort((left, right) => next[left].at - next[right].at || (left < right ? -1 : left > right ? 1 : 0));
-    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete next[stale]; evicted += 1; }
+    const order = keys.sort((left, right) => covers[left].at - covers[right].at || (left < right ? -1 : left > right ? 1 : 0));
+    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete covers[stale]; evicted += 1; }
   }
-  return { covers: next, evicted };
+  return evicted;
+}
+
+function storeQueueMetadata(covers, entries, at) {
+  const next = pruneCovers(covers, at);
+  for (const item of entries) {
+    if (!coverPlain(item) || !coverHashOk(item.hash) || ['__proto__', 'constructor', 'prototype'].includes(item.hash)) continue;
+    if (item.url !== null && (typeof item.url !== 'string' || !/^https?:\/\//i.test(item.url))) continue;
+    const native = coverShape({ at, url: item.url, ...(item.singer === undefined ? {} : { singer: item.singer }) });
+    if (!native || (native.url === null && !native.singer)) continue;
+    const prior = next[item.hash];
+    const url = native.url ?? prior?.url ?? null;
+    const singer = native.singer ?? prior?.singer;
+    next[item.hash] = { at, url, ...(singer ? { singer } : {}), ...(!url || !singer ? { partial: true } : {}) };
+  }
+  evictCovers(next);
+  return next;
 }
 
 // /privilege/lite 是唯一「入参只有 hash」的封面通道（/images 与 /audio 均已实测否掉）。
@@ -398,7 +423,7 @@ window.__moekoeCapabilityBridge = true;
 
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause', 'cover']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause', 'cover', 'fill-current-metadata']);
 // 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
 // 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
 // （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
@@ -496,14 +521,16 @@ const current = host => {
 // author / timelen / img（偏移 417984）。所以点播与追加必须把**真实**元数据一起交给宿主，
 // 否则用户看到的就是占位歌手与默认封面（#22）。
 // 真实值只从宿主自己已有的数据里只读取：① 宿主队列里 hash 命中的那一条；② 同 hash 的
-// `currentSong`；③ 两处都没有就不传该字段（undefined），由宿主走它自己的默认分支
-// （img 回默认占位图、author 留空）。绝不编占位符，也不为显示去写宿主、订阅或包装。
+// `currentSong`；③ 两处都没有时，使用已查到的元数据或让宿主显示自己的占位值。
 // 封面字段名有两种：队列条目用 `img`；在线原始歌曲对象用 `cover`（形如「协议 + 主机 + 路径 +
 // `{size}.jpg`」的模板，宿主自己用 `cover.replace('{size}', 480)` 补尺寸）。两种都认，img 优先。
 const coverOf = value => {
   if (!value || typeof value !== 'object') return undefined;
-  if (typeof value.img === 'string' && value.img !== '') return value.img;
-  if (typeof value.cover === 'string' && value.cover !== '') return value.cover.replace('{size}', 480);
+  for (const candidate of [value.img, value.cover]) {
+    if (typeof candidate !== 'string') continue;
+    const url = candidate.trim().replace('{size}', '480');
+    if (url && url !== './assets/images/ico.png') return url;
+  }
   return undefined;
 };
 // 空串与全空白都当成「没有歌手」：云盘条目可以是 `author: ''`，歌单页行映射是
@@ -513,6 +540,32 @@ const authorOf = value => {
   const trimmed = value.author.trim();
   return trimmed === '' ? undefined : trimmed;
 };
+
+function fillCurrentMetadata(host, payload) {
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).some(key => !['accountId', 'hash', 'author', 'img'].includes(key))) return unsupported(payload);
+  const { accountId, hash, author, img } = payload;
+  if (!text(accountId, 64) || !/^[1-9]\d*$/.test(accountId) || !text(hash, LIMITS.hash)) return unsupported(payload);
+  if (author !== undefined && (!text(author, AUTHOR_LIMIT) || !author.trim())) return unsupported(payload);
+  if (img !== undefined && (!text(img, IMG_LIMIT) || !/^https?:\/\//i.test(img))) return unsupported(payload);
+  if (author === undefined && img === undefined) return unsupported(payload);
+  if (host.account().id !== accountId) return { ok: true, applied: false };
+  const playingSong = unref(host.player.currentSong);
+  const identity = current(host);
+  if (identity?.source !== 'online' || identity.hash !== hash) return { ok: true, applied: false };
+
+  // PlayerControl renders the reactive current song's img/author. Fill empty
+  // fields only; this cannot start playback, reorder the queue, or touch a later song.
+  let applied = false;
+  if (author !== undefined && !authorOf(playingSong)) {
+    playingSong.author = author;
+    applied = true;
+  }
+  if (img !== undefined && !coverOf(playingSong)) {
+    playingSong.img = img;
+    applied = true;
+  }
+  return { ok: true, applied };
+}
 // 票面的优先级要的是「取第一个真有值的」，不是 `??`（它只挡 null/undefined，挡不住空串）。
 const firstAuthor = (...candidates) => {
   for (const value of candidates) {
@@ -522,7 +575,7 @@ const firstAuthor = (...candidates) => {
 };
 const timeOf = value => value && typeof value.timeLength === 'number' && Number.isFinite(value.timeLength) && value.timeLength > 0 ? value.timeLength : undefined;
 // 三个字段各自独立降级：队列条目缺封面时，同 hash 的 currentSong 还能补上；都没有就是 undefined。
-const metadata = (host, hash) => {
+const metadata = (host, hash, source) => {
   const found = { author: undefined, img: undefined, timeLength: undefined };
   const take = value => {
     if (!value || typeof value !== 'object') return;
@@ -530,7 +583,10 @@ const metadata = (host, hash) => {
     if (found.img === undefined) found.img = coverOf(value);
     if (found.timeLength === undefined) found.timeLength = timeOf(value);
   };
-  const same = value => Boolean(value) && typeof value === 'object' && (value.hash || value.FileHash) === hash;
+  const same = value => {
+    if (!value || (value.hash || value.FileHash) !== hash) return false;
+    try { return describeSong(value).source === source; } catch { return false; }
+  };
   try { for (const item of host.rawQueue()) if (same(item)) take(item); } catch { /* 队列读不到就只用 currentSong */ }
   try { const item = unref(host.player.currentSong); if (same(item)) take(item); } catch { /* 读不到就不传 */ }
   return found;
@@ -549,13 +605,32 @@ const position = () => {
     return Number.isFinite(value) && value >= 0 ? value : null;
   } catch { return null; }
 };
-const summary = host => ({
+const summary = (host, rawQueue = host.rawQueue()) => ({
   accountId: host.account().id,
-  queue: host.rawQueue().map(entry => describeSong(entry)),
+  queue: rawQueue.map(entry => describeSong(entry)),
   current: current(host),
   playing: unref(host.player.playing) === true,
   position: position()
 });
+
+// Only explicit queue adoption needs public display fields across worlds. The
+// regular polling snapshot stays unchanged and never carries raw host objects.
+function queueDisplayMetadata(rawQueue) {
+  const entries = new Map();
+  for (const value of rawQueue) {
+    let item;
+    try { item = describeSong(value); } catch { continue; }
+    if (item.source !== 'online' || entries.has(item.hash)) continue;
+    const img = coverOf(value);
+    const author = authorOf(value);
+    const url = typeof img === 'string' && img.length <= COVER_URL_LIMIT && /^https?:\/\//i.test(img) ? img : null;
+    const singer = author && author.length <= COVER_NAME_LIMIT ? author : undefined;
+    if (url === null && singer === undefined) continue;
+    entries.set(item.hash, { hash: item.hash, url, ...(singer ? { singer } : {}) });
+    if (entries.size === 500) break;
+  }
+  return [...entries.values()];
+}
 
 // ---- 封面取图（票 #27 / 7s） ----
 // 宿主播放条只认 currentSong.img，没有按 hash 反查的兜底；/images 与 /audio 两条路已实测拿不到封面，
@@ -592,12 +667,16 @@ async function perform(action, payload) {
   let host = null;
   try {
     host = connectHost(document, proof);
+    if (action === 'fill-current-metadata') return fillCurrentMetadata(host, payload);
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
     // 这时如实报告「未登录」，而不是交回一个没有账号的快照：上层据此不启用列表功能（规格 7）。
     if (action === 'snapshot') {
       const accountId = host.account().id;
       if (typeof accountId !== 'string' || accountId === '') return { ok: false, kind: 'signed-out', error: '未登录' };
-      return { ok: true, ...summary(host) };
+      if (payload?.includeQueueMetadata !== true) return { ok: true, ...summary(host) };
+      if (Object.keys(payload).length !== 1) return unsupported(payload);
+      const rawQueue = host.rawQueue();
+      return { ok: true, ...summary(host, rawQueue), queueMetadata: queueDisplayMetadata(rawQueue) };
     }
     if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
     // 菜单上下文：只回报最近一次宿主右键里的歌曲身份，不回报任何宿主对象。
@@ -621,7 +700,7 @@ async function perform(action, payload) {
       const target = song(payload);
       if (!target) return unsupported(payload);
       // 菜单追加也走在线入口，参数顺序与在线点播相同（封面第 3、歌手第 4）；元数据同样只读取。
-      const meta = metadata(host, target.hash);
+      const meta = metadata(host, target.hash, 'online');
       await host.player.addSongToQueue(target.hash, target.name, meta.img, meta.author);
       return { ok: true, ...summary(host) };
     }
@@ -633,11 +712,9 @@ async function perform(action, payload) {
     const chosen = entry(payload);
     if (!chosen) return unsupported(payload);
     if (chosen.source === 'online') {
-      const meta = metadata(host, chosen.hash);
-      // #27：隔离层取到的封面优先；没有就用宿主自己队列里那一条的（#22 的既有降级链）。
-      // #51：歌手反过来 —— 宿主队列 / currentSong 里那一首才是客户端里的真相，载荷里的
-      // 缓存歌手只补空缺（票面优先级 ①宿主 ②缓存 ③本轮取到）。
-      await host.player.addSongToQueue(chosen.hash, chosen.name, chosen.img ?? meta.img, firstAuthor(meta.author, chosen.author));
+      const meta = metadata(host, chosen.hash, 'online');
+      // Match native playback. Saved or fetched display data only fills gaps.
+      await host.player.addSongToQueue(chosen.hash, chosen.name, meta.img ?? chosen.img, firstAuthor(meta.author, chosen.author));
       return { ok: true, ...summary(host) };
     }
     if (chosen.source === 'local') {
@@ -662,7 +739,7 @@ async function perform(action, payload) {
     // 云盘：解析是异步的，而宿主没有给云盘分支做 stale 守卫（在线分支有自增序号守卫）。
     // 所以把发起时的账号代次与返回后的代次比一次，代次变了就如实报告作废，不当成成功。
     const before = host.account();
-    const cloudMeta = metadata(host, chosen.hash);
+    const cloudMeta = metadata(host, chosen.hash, 'cloud');
     // #51：云盘的歌手同样先看宿主队列里那一条；载荷里的只补空缺（隔离层不为云盘取图，通常没有）。
     await host.player.addCloudMusicToQueue(chosen.hash, chosen.name, firstAuthor(cloudMeta.author, chosen.author), cloudMeta.timeLength, cloudMeta.img);
     const after = host.account();

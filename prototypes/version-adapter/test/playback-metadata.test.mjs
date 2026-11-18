@@ -116,6 +116,45 @@ test('宿主队列里已有这一首时以宿主为准，载荷里的 author 不
   assert.equal(bridge.calls[0].args[3], AUTHOR, '票面优先级：宿主队列 ①，缓存/现取 ②③');
 });
 
+test('当前队列的同来源真实封面优先，宿主占位封面允许缓存补齐', async () => {
+  const fallback = 'https://img.example/cached.jpg';
+  for (const [native, expected] of [[COVER, COVER], ['./assets/images/ico.png', fallback]]) {
+    const bridge = bootBridge({ queue: [queueEntry(HASH, { img: native })] });
+    const played = await bridge.ask('play', { ...online(HASH), img: fallback });
+    assert.equal(played.ok, true, played.error);
+    assert.equal(bridge.player.currentSong.img, expected);
+  }
+});
+
+test('在线歌曲不借用同 hash 的云盘歌手和封面', async () => {
+  const bridge = bootBridge({ queue: [queueEntry(HASH, { isCloud: true })] });
+  const img = 'https://img.example/online.jpg';
+  const played = await bridge.ask('play', { ...online(HASH), img, author: '在线版本歌手' });
+  assert.equal(played.ok, true, played.error);
+  assert.equal(bridge.player.currentSong.img, img);
+  assert.equal(bridge.player.currentSong.author, '在线版本歌手');
+});
+
+test('迟到的元数据只补当前同账号在线曲目的空字段，不重新播放', async () => {
+  const original = { hash: HASH, name: '同一首', author: '宿主歌手', img: './assets/images/ico.png' };
+  const request = { accountId: '900000001', hash: HASH, author: AUTHOR, img: COVER };
+  const bridge = bootBridge({ currentSong: original });
+  for (const payload of [{ ...request, accountId: '900000002' }, { ...request, hash: 'OTHER' }]) {
+    const result = await bridge.ask('fill-current-metadata', payload);
+    assert.equal(result.applied, false);
+    assert.deepEqual(bridge.player.currentSong, original);
+  }
+  const reject = await bridge.ask('fill-current-metadata', { ...request, img: 'file:///other.jpg' });
+  assert.equal(reject.ok, false);
+  assert.deepEqual(bridge.player.currentSong, original);
+  bridge.player.currentSong.isCloud = true;
+  assert.equal((await bridge.ask('fill-current-metadata', request)).applied, false);
+  delete bridge.player.currentSong.isCloud;
+  assert.equal((await bridge.ask('fill-current-metadata', request)).applied, true);
+  assert.deepEqual(bridge.player.currentSong, { ...original, img: COVER });
+  assert.deepEqual(bridge.calls, []);
+});
+
 test('云盘入口的第 3 参同样认载荷里的 author', async () => {
   const bridge = bootBridge({ queue: [] });
   const played = await bridge.ask('play', { ...cloud(HASH, '歌名'), author: AUTHOR });

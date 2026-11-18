@@ -269,6 +269,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 取图（#27）：夹具默认**没有**封面可给，返回 missing；测试可以用 setCoverAnswer 指定某一首的答案。
   // 每一次真的发到 MAIN 的取图请求都记下来：「命中缓存就不请求」这条只能靠它证明。
   const coverCalls = [];
+  let holdCover = false;
+  const heldCovers = [];
+  const metadataFills = [];
   let coverAnswerNow = coverAnswer;
   // #41：菜单上下文（右键的是哪首歌）。默认就是夹具参数里的那一首；测试可以改成函数，
   // 让第 n 次询问给出不同答案（「第一次还没捕获到、重试时才有」正是真机现场）。
@@ -292,6 +295,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
           ? (plays.push({ ...message.payload }), { ok: true, playing: true })
           // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
           : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
+      : message.action === 'fill-current-metadata'
+        ? (metadataFills.push({ ...message.payload }), { ok: true, applied: now?.hash === message.payload.hash })
       : message.action === 'pause'
         ? (pauses.push(true), now = null, playingNow = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
         // 取图（#27）：真能力层的三态是 cover / missing / failed，缓存键用**请求**的 hash。
@@ -337,6 +342,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       // 扣住的是**这一刻算出来的**应答：送达可以晚，内容不许跟着后来改的队列变。
       if (holdSnapshots && item.message.action === 'snapshot') { heldSnapshots.push({ message: item.message, result: build(item.message) }); continue; }
       if (holdContextNow && item.message.action === 'context') { heldContext.push({ message: item.message, result: build(item.message) }); continue; }
+      if (holdCover && item.message.action === 'cover') { heldCovers.push({ message: item.message, result: build(item.message) }); continue; }
       respond(item);
     }
   };
@@ -363,6 +369,12 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // #27：取图缓存要能被单独读出来（它是独立的存储键，不在列表文档里）。
     covers: () => store[coverKey],
     coverCalls,
+    metadataFills,
+    holdCover: () => { holdCover = true; },
+    releaseCover: () => {
+      const item = heldCovers.shift();
+      if (item) send(item.message, item.result);
+    },
     // 被丢掉的请求根本到不了 build()，要数「发出去几张」只能数在途请求那一侧。
     coverPosts: () => coverPosted,
     // #32（7v）：观察器去抖的观测量——发出去的 snapshot 条数。
@@ -2305,6 +2317,26 @@ test('没有歌手就一个 author 键都不传：空串等于替用户编了一
   await playSecondList(ui);
   assert.equal(Object.hasOwn(ui.plays[0], 'author'), false, '没有歌手时载荷里不许有 author');
   assert.equal(ui.plays[0].img, COVER_URL, '封面照常给');
+});
+
+test('超过 600ms 的有效应答在开播后仍缓存歌手封面，并只请求补齐当前曲一次', async () => {
+  const ui = await panel({
+    seed: coverSeed(),
+    coverAnswer: () => ({ kind: 'cover', url: COVER_URL, author: '任贤齐' }),
+    host: { queue: [{ hash: 'A', name: 'A' }], current: { hash: 'A', name: 'A' } }
+  });
+  ui.holdCover();
+  await playSecondList(ui);
+  assert.deepEqual(view(ui.box).effect, { kind: 'play', hash: 'Z' }, '等待结束后已有完整的成功播放流程');
+  assert.equal(ui.plays[0].author, undefined);
+  assert.equal(ui.covers(), undefined);
+  ui.releaseCover();
+  await ui.flush();
+  assert.deepEqual(ui.metadataFills, [{ accountId: '900000001', hash: 'Z', img: COVER_URL, author: '任贤齐' }]);
+  assert.equal(ui.covers().Z.singer, '任贤齐');
+  assert.equal(ui.covers().Z.url, COVER_URL);
+  assert.equal(ui.coverPosts(), 1, '迟到的原应答仍然可用，不必重发');
+  assert.equal(ui.plays.length, 1, '补显示信息不能重新播放');
 });
 
 test('取图超时只是没有歌手：播放照常，缓存里也不会多出一条脏歌手', async () => {

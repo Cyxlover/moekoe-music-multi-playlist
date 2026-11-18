@@ -442,19 +442,24 @@ const coverName = (value, limit) => typeof value === 'string' && value.trim().le
 //
 // 歌手名是顺手存的：/privilege/lite 回的 singername 比条目里的 author 更规范
 // （实测有的条目 author 缺失或带噪声），面板要用同一份数据补歌手，就不必再取一次。
-// 字段集合只有两种合法形状：{at,url} 或 {at,singer,url}；多一个字段整条不认，
-// 与列表条目的「精确字段集合」同一套规矩。
+// 原有缓存为 {at,url} 或 {at,singer,url}。承接自原生队列且缺一个字段时，加 partial 标记。
 function coverShape(value) {
   if (!coverPlain(value)) return null;
   const keys = Object.keys(value).sort().join(',');
-  if (keys !== 'at,url' && keys !== 'at,singer,url') return null;
+  if (!['at,url', 'at,singer,url', 'at,partial,singer,url', 'at,partial,url'].includes(keys)) return null;
   if (!Number.isInteger(value.at) || value.at < 0) return null;
   let singer;
-  if (keys === 'at,singer,url') {
+  if (Object.hasOwn(value, 'singer')) {
     singer = coverName(value.singer, COVER_NAME_LIMIT);
     if (!singer) return null;
   }
   const head = singer === undefined ? { at: value.at } : { at: value.at, singer };
+  // A partial native entry does not tell us whether an omitted field exists in the catalog.
+  if (Object.hasOwn(value, 'partial')) {
+    const exactlyOneField = value.url === null ? singer !== undefined : singer === undefined;
+    if (value.partial !== true || !exactlyOneField) return null;
+    head.partial = true;
+  }
   if (value.url === null) return { url: null, ...head };
   if (typeof value.url !== 'string' || value.url.length === 0 || value.url.length > COVER_URL_LIMIT) return null;
   return { url: value.url, ...head };
@@ -487,7 +492,7 @@ function coverLookup(covers, hash, now) {
   if (!coverPlain(covers) || !coverHashOk(hash)) return { hit: false };
   const entry = coverShape(covers[hash]);
   if (!entry || !coverAlive(entry, now)) return { hit: false };
-  return { hit: true, url: entry.url, singer: entry.singer ?? null };
+  return { hit: true, url: entry.url, singer: entry.singer ?? null, ...(entry.partial ? { partial: true } : {}) };
 }
 
 function pruneCovers(covers, now) {
@@ -508,14 +513,34 @@ function coverStore(covers, hash, url, now, singer) {
   if (!entry) return null;
   const next = pruneCovers(covers, now);
   next[hash] = entry;
+  return { covers: next, evicted: evictCovers(next) };
+}
+
+function evictCovers(covers) {
   let evicted = 0;
-  const keys = Object.keys(next);
+  const keys = Object.keys(covers);
   if (keys.length > COVER_LIMIT) {
     // at 升序、同 at 按 hash 升序：淘汰顺序必须可复现，否则同一份数据两次运行留下不同的条目。
-    const order = keys.slice().sort((left, right) => next[left].at - next[right].at || (left < right ? -1 : left > right ? 1 : 0));
-    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete next[stale]; evicted += 1; }
+    const order = keys.sort((left, right) => covers[left].at - covers[right].at || (left < right ? -1 : left > right ? 1 : 0));
+    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete covers[stale]; evicted += 1; }
   }
-  return { covers: next, evicted };
+  return evicted;
+}
+
+function storeQueueMetadata(covers, entries, at) {
+  const next = pruneCovers(covers, at);
+  for (const item of entries) {
+    if (!coverPlain(item) || !coverHashOk(item.hash) || ['__proto__', 'constructor', 'prototype'].includes(item.hash)) continue;
+    if (item.url !== null && (typeof item.url !== 'string' || !/^https?:\/\//i.test(item.url))) continue;
+    const native = coverShape({ at, url: item.url, ...(item.singer === undefined ? {} : { singer: item.singer }) });
+    if (!native || (native.url === null && !native.singer)) continue;
+    const prior = next[item.hash];
+    const url = native.url ?? prior?.url ?? null;
+    const singer = native.singer ?? prior?.singer;
+    next[item.hash] = { at, url, ...(singer ? { singer } : {}), ...(!url || !singer ? { partial: true } : {}) };
+  }
+  evictCovers(next);
+  return next;
 }
 
 // /privilege/lite 是唯一「入参只有 hash」的封面通道（/images 与 /audio 均已实测否掉）。
@@ -1045,13 +1070,11 @@ function createLists({ capability, worker }) {
   // `addSongToQueue(hash, name, img, author)`：不把封面交进去，用户看到的就是默认占位图。
   // 取图通道是 `/privilege/lite?hash=…`（MAIN 能力层的 cover 动作），判定规则在 cover-store.mjs。
   //
-  // 只有两件事：① 播放路径查缓存、未命中才取，**预算 600ms**（真机正常 38–150ms，慢时能到 3.2s）；
-  // ② 取不到绝不阻塞播放、也绝不写负缓存。
+  // 播放路径查缓存，未命中才取。面板单独限制开播等待时间，较晚返回的有效结果仍可写缓存。
   // #31（7u）：这里曾经还有第 ③ 件「打开列表就后台预热」（串行 350ms 一条、一轮最多 50 条）。
   // 真机实测打开一个 491 首的列表会连发约 49 次 `/privilege/lite`、持续约 53 秒，
   // 用户决定「只在播放时读取就行了」，于是整段预热连同它的调度状态一起删掉：
   // 封面现在只在真正播放某一首时才按需取一次。
-  const COVER_BUDGET_MS = 600;
   let covers = {};
 
   async function loadCovers() {
@@ -1089,27 +1112,21 @@ function createLists({ capability, worker }) {
   // 规范化歌手名，取图本来就要发这一次请求，歌手是**顺手**带回的，不额外发第二遍。
   // 只有「明确说没有」（kind === 'missing'）才写负缓存；超时、抛错、ok:false 一律不写——
   // 那些情形分不清是服务器抽风还是真没有，写下去会让这首歌 7 天内都不再被问一次。
-  async function fetchCover(hash, name) {
+  async function fetchCover(hash, name, cached = null) {
     const owner = accountId;
+    const ownerGeneration = generation;
     let answer = null;
-    // 预算只给 600ms：取封面是「顺手看一眼」，不许把播放拖慢（票 #27 验收 4）。
-    // 抛错（含 cover timeout）一律当成「不知道有没有」——既不写负缓存，也不往播放路径上冒。
-    try { answer = await capability('cover', { hash, name }, COVER_BUDGET_MS); } catch { return null; }
+    // 桥超时或出错不能当成缺资料。仅有效响应能写缓存。
+    try { answer = await capability('cover', { hash, name }); } catch { return null; }
     // 中途换了账号：这次结果属于上一个账号的上下文，直接作废。
-    if (accountId !== owner) return null;
+    if (accountId !== owner || generation !== ownerGeneration) return null;
     if (!answer || answer.ok !== true) return null;
-    if (answer.kind === 'cover' && typeof answer.url === 'string') {
-      const singer = typeof answer.author === 'string' && answer.author !== '' ? answer.author : null;
-      await remember(hash, answer.url, singer ?? undefined);
-      return { url: answer.url, singer };
-    }
-    // 「确实没有封面」也可能带着歌手名：负缓存条目照样存下歌手，下次点播还能用它（见 coverShape）。
-    if (answer.kind === 'missing') {
-      const singer = typeof answer.author === 'string' && answer.author !== '' ? answer.author : null;
-      await remember(hash, null, singer ?? undefined);
-      return { url: null, singer };
-    }
-    return null;
+    const hasCover = answer.kind === 'cover' && typeof answer.url === 'string';
+    if (!hasCover && answer.kind !== 'missing') return null;
+    const singer = cached?.singer ?? (typeof answer.author === 'string' && answer.author !== '' ? answer.author : null);
+    const url = cached?.url ?? (hasCover ? answer.url : null);
+    void remember(hash, url, singer ?? undefined);
+    return { url, singer };
   }
 
   // 播放路径：先查缓存，未命中才取。任何失败都只是「没有封面」，绝不影响这次播放。
@@ -1122,11 +1139,29 @@ function createLists({ capability, worker }) {
     const cached = cachedCover(hash);
     // #51 返工（真机 §7）：`{url:null}` 且没有 singer 的条目是旧版本写歪的「中毒」负缓存——
     // 它当时记的是「这次响应什么都没说」，不是「确实没有封面」。这种条目按未命中处理，
-    // 照常用同样的 600ms 预算再试一次（只一次）；取到就覆盖，取不到也不写新的负缓存。
+    // 再查一次，取到就覆盖，失败时保留旧记录。
     // 带 singer 的负缓存不在此列：那是接口明确给出的歌手，没有理由再问一遍。
     const poisoned = cached !== null && cached.url === null && !cached.singer;
+    if (cached?.partial) {
+      const lease = currentLease();
+      const fetched = await fetchCover(hash, name, cached);
+      if (!lease || lease.id !== accountId || lease.generation !== generation) return null;
+      return fetched ?? { url: cached.url, singer: cached.singer };
+    }
     if (cached && !poisoned) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
     return fetchCover(hash, name);
+  }
+
+  async function rememberAdoptedMetadata(index, snapshot, lease) {
+    if (!Array.isArray(snapshot.queueMetadata)) return;
+    const hashes = new Set(session.items(index).filter(item => item.source === 'online').map(item => item.hash));
+    const entries = snapshot.queueMetadata.filter(item => item && hashes.has(item.hash));
+    if (!entries.length) return;
+    try {
+      const workerGeneration = session.status().ready?.generation;
+      const result = await worker({ action: 'cover-put-queue', accountId: lease.id, generation: workerGeneration, entries });
+      if (result?.ok && accountId === lease.id && generation === lease.generation) covers = result.covers;
+    } catch { /* Display cache is optional. The list was saved separately. */ }
   }
 
   // 退出登录：不建访客列表集（规格 7），并让旧账号的播放停下来（验收 1）。
@@ -1143,8 +1178,8 @@ function createLists({ capability, worker }) {
   }
 
   // 取一次宿主快照。账号变了就推进代次：切走前拿到的租约、菜单上下文、在途结果全部作废（规格 6）。
-  async function attach() {
-    const snapshot = await capability('snapshot');
+  async function attach(payload) {
+    const snapshot = await capability('snapshot', payload);
     if (!snapshot || snapshot.ok !== true) {
       const kind = typeof snapshot?.kind === 'string' ? snapshot.kind : null;
       if (kind === 'signed-out') await signOut();
@@ -1440,10 +1475,13 @@ function createLists({ capability, worker }) {
       try {
         assertCurrent(lease);
         await session.settled();
-        const snapshot = await attach();
+        const snapshot = await attach({ includeQueueMetadata: true });
         assertCurrent(lease);
         const outcome = session.adoptQueue(index, session.lease(), options, key);
         await session.settled();
+        if (outcome.status === 'adopted' && session.status().ok && accountId === lease.id && generation === lease.generation) {
+          await rememberAdoptedMetadata(index, snapshot, lease);
+        }
         // 只有真的落地才清掉待办：超限或还缺来源选择时，选取器要能留在原地让用户改。
         if (outcome.status === 'adopted' || outcome.status === 'empty') pendingAdopt = null;
         return { ...view(snapshot), outcome };

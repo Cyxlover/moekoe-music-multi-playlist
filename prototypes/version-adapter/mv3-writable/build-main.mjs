@@ -20,7 +20,9 @@ const bridge = await readFile(new URL('capability-bridge.txt', import.meta.url),
 // 目的不是省字数，是不让「桥 64 / 会话 128」这类不一致有第二次机会（#15 缺陷 2）。
 const limits = `Object.freeze({ name: ${LIMITS.name}, hash: ${LIMITS.hash}, id: ${LIMITS.id} })`;
 if (!bridge.includes('__MOEKOE_LIMITS__')) throw new Error('capability-bridge.txt 缺少 __MOEKOE_LIMITS__ 占位符');
-const injected = bridge.replaceAll('__MOEKOE_LIMITS__', limits);
+const injected = bridge.replaceAll('__MOEKOE_LIMITS__', limits)
+  .replaceAll('__MOEKOE_QUEUE_LIMIT__', String(LIMITS.items))
+  .replaceAll('__MOEKOE_ACCOUNT_LIMIT__', String(LIMITS.account));
 if (!/const LIMITS = Object\.freeze\(\{ name: \d+, hash: \d+, id: \d+ \}\);/.test(injected)) throw new Error('LIMITS 注入失败：模板形状变了');
 // 与 worker.js / lists-bundle.js 用同一句话（#42）：生成物第一行就写明它由谁生成、改了哪个源文件要重跑。
 const banner = '// 由 build-main.mjs 生成，请勿手改；改 ../adapter.mjs、../cover-store.mjs 或 capability-bridge.txt 后重新生成。';

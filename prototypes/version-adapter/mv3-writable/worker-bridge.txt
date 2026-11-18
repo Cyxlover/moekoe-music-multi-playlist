@@ -26,6 +26,12 @@ const write = state => chrome.storage.local.set({ [KEY]: state });
 const COVERS_STORAGE = 'moekoe-multi-playlist:covers';
 const readCovers = async () => (await chrome.storage.local.get(COVERS_STORAGE))[COVERS_STORAGE] ?? null;
 const writeCovers = covers => chrome.storage.local.set({ [COVERS_STORAGE]: covers });
+let coverWrite = Promise.resolve();
+function serializeCoverWrite(write) {
+  const result = coverWrite.then(write);
+  coverWrite = result.catch(() => {});
+  return result;
+}
 
 // 时间戳由调用方给（测试要可复现）。**没给**就取当前时间；**给了但非法**是调用方的编程错误，
 // 直接拒绝写入，而不是悄悄换成当前时间把 bug 藏起来——缓存里一条时间戳错乱的条目，
@@ -51,6 +57,20 @@ async function putCover(message) {
   if (!written) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
   await writeCovers(written.covers);
   return { ok: true, evicted: written.evicted, reset: parsed.status === 'corrupt' };
+}
+
+async function putQueueMetadata(message) {
+  if (!Array.isArray(message.entries) || message.entries.length > LIMITS.items) {
+    return { ok: false, error: '队列元数据格式无效' };
+  }
+  const root = parseRoot(await read());
+  if (root.status !== 'ok' || root.root.active.accountId !== message.accountId || root.root.active.generation !== message.generation) {
+    return { ok: false, error: '账号已切换或代次已过期：拒绝写入' };
+  }
+  const parsed = parseCovers(await readCovers());
+  const covers = storeQueueMetadata(parsed.covers, message.entries, Date.now());
+  await writeCovers(covers);
+  return { ok: true, covers };
 }
 
 // 读不懂的已存数据只报告，不迁移、不修补、不覆盖（规格 11）。
@@ -118,7 +138,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
     if (message.action === 'save') return save(message);
     if (message.action === 'covers') return listCovers(message);
-    if (message.action === 'cover-put') return putCover(message);
+    if (message.action === 'cover-put') return serializeCoverWrite(() => putCover(message));
+    if (message.action === 'cover-put-queue') return serializeCoverWrite(() => putQueueMetadata(message));
     return { ok: false, error: '未知动作' };
   };
   run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));

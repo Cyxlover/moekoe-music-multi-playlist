@@ -149,14 +149,13 @@
   let timer = null;
   const delay = ms => new Promise(resolve => { timer = setTimeout(resolve, ms); });
 
-  // 预算可调：快照/播放这些必须等宿主答话的动作用默认 5s；取封面（#27）是「顺手看一眼」，
-  // 只用 600ms —— 真机正常响应 38–150ms，慢的时候能到 3.2s，而播放不该为一张图等三秒。
-  const capability = (action, payload, budgetMs = 5000) => new Promise((resolve, reject) => {
+  // 这里的超时只清理桥消息。播放等待元数据的 600ms 在 perform 单独计时。
+  const capability = (action, payload) => new Promise((resolve, reject) => {
     const id = crypto.randomUUID();
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(new Error(budgetMs === 5000 ? 'bridge timeout' : 'cover timeout'));
-    }, budgetMs);
+      reject(new Error('bridge timeout'));
+    }, action === 'cover' ? 10000 : 5000);
     pending.set(id, { action, resolve, reject, timeout });
     // targetOrigin 就是 location.origin：file 页实测是 'file://'，同窗口的 MAIN 桥能收到
     // （#7a 证据文档里的 targetOrigin 探针：'file://' 送达、不匹配的来源收不到，说明过滤生效）。
@@ -259,6 +258,27 @@
     } catch { return null; }
   };
 
+  const displayFields = cover => ({
+    ...(typeof cover?.url === 'string' && cover.url ? { img: cover.url } : {}),
+    ...(typeof cover?.singer === 'string' && cover.singer.trim() ? { author: cover.singer } : {})
+  });
+
+  async function coverBeforePlay(pendingCover) {
+    let deadline;
+    try {
+      return await Promise.race([pendingCover, new Promise(resolve => { deadline = setTimeout(resolve, 600); })]);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  async function applyLateCover(pendingCover, item, lease) {
+    const fields = displayFields(await pendingCover);
+    const active = ui?.lease();
+    if (closed || !lease || active?.id !== lease.id || active.generation !== lease.generation || !Object.keys(fields).length) return;
+    await capability('fill-current-metadata', { accountId: lease.id, hash: item.hash, ...fields });
+  }
+
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
   // 交出去的是持久化描述本身（不猜来源、不带 File），能力层按 source 决定走哪个宿主入口。
   // 失败原因（本地文件没了、权限失效、账号已切换……）原样带回来给用户看，不吞成一句「失败」。
@@ -266,18 +286,13 @@
     if (!effect) return null;
     if (effect.kind === 'hint') return { kind: 'hint', hint: effect.hint };
     const item = effect.item;
-    // 封面（#27）：播放前查缓存、未命中才取，预算 600ms。取不到就是「没有封面」，
-    // 这次播放照常进行，也不许把原因写进结果行（票面验收 4）。
-    // 本地/云盘歌在会话层就被拦成 null（那条接口只认在线 hash），所以这里只可能是在线歌的图。
-    const cover = await coverOf(item);
-    const img = cover && typeof cover.url === 'string' && cover.url !== '' ? cover.url : null;
-    // #51（7y）：同一次取图带回的歌手一起交给宿主（第 4 参）。取不到就不带这个键 ——
-    // 空串会被宿主原样写进 currentSong.author 并显示成空，等于没修；交给宿主自己的兜底才对。
-    const author = cover && typeof cover.singer === 'string' && cover.singer.trim() !== '' ? cover.singer : null;
+    const lease = ui?.lease();
+    const pendingCover = item.source === 'online' ? coverOf(item) : null;
+    const cover = pendingCover ? await coverBeforePlay(pendingCover) : null;
+    if (closed) return null;
     const played = await capability('play', {
       source: item.source, id: item.id, hash: item.hash, name: item.name,
-      ...(img ? { img } : {}),
-      ...(author ? { author } : {})
+      ...displayFields(cover)
     });
     if (played.ok !== true) return { kind: 'failed', reason: typeof played.kind === 'string' ? played.kind : null, error: typeof played.error === 'string' ? played.error : '播放失败' };
     // 宿主收下了调用，但记录与当前列表只能在看见它真的出声之后才提交：
@@ -286,6 +301,8 @@
     if (!confirmation.started) {
       return { kind: 'failed', reason: 'not-started', error: '宿主没有真正开始播放：' + (NOT_STARTED[confirmation.why] || NOT_STARTED.position) };
     }
+    // undefined means playback's wait expired, while the lookup still owns its reply.
+    if (cover === undefined) void applyLateCover(pendingCover, item, lease).catch(() => {});
     return { kind: 'play', hash: item.hash };
   };
 
@@ -1061,7 +1078,10 @@
     menu?.hide();
     menuRoot = null;
     menuContext = null;
-    for (const entry of pending.values()) clearTimeout(entry.timeout);
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timeout);
+      entry.reject(new Error('页面已关闭'));
+    }
     pending.clear();
     try { await ui?.close(); } catch { /* 卸载清理失败不影响页面 */ }
     box.remove();

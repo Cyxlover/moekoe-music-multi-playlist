@@ -442,19 +442,24 @@ const coverName = (value, limit) => typeof value === 'string' && value.trim().le
 //
 // 歌手名是顺手存的：/privilege/lite 回的 singername 比条目里的 author 更规范
 // （实测有的条目 author 缺失或带噪声），面板要用同一份数据补歌手，就不必再取一次。
-// 字段集合只有两种合法形状：{at,url} 或 {at,singer,url}；多一个字段整条不认，
-// 与列表条目的「精确字段集合」同一套规矩。
+// 原有缓存为 {at,url} 或 {at,singer,url}。承接自原生队列且缺一个字段时，加 partial 标记。
 function coverShape(value) {
   if (!coverPlain(value)) return null;
   const keys = Object.keys(value).sort().join(',');
-  if (keys !== 'at,url' && keys !== 'at,singer,url') return null;
+  if (!['at,url', 'at,singer,url', 'at,partial,singer,url', 'at,partial,url'].includes(keys)) return null;
   if (!Number.isInteger(value.at) || value.at < 0) return null;
   let singer;
-  if (keys === 'at,singer,url') {
+  if (Object.hasOwn(value, 'singer')) {
     singer = coverName(value.singer, COVER_NAME_LIMIT);
     if (!singer) return null;
   }
   const head = singer === undefined ? { at: value.at } : { at: value.at, singer };
+  // A partial native entry does not tell us whether an omitted field exists in the catalog.
+  if (Object.hasOwn(value, 'partial')) {
+    const exactlyOneField = value.url === null ? singer !== undefined : singer === undefined;
+    if (value.partial !== true || !exactlyOneField) return null;
+    head.partial = true;
+  }
   if (value.url === null) return { url: null, ...head };
   if (typeof value.url !== 'string' || value.url.length === 0 || value.url.length > COVER_URL_LIMIT) return null;
   return { url: value.url, ...head };
@@ -487,7 +492,7 @@ function coverLookup(covers, hash, now) {
   if (!coverPlain(covers) || !coverHashOk(hash)) return { hit: false };
   const entry = coverShape(covers[hash]);
   if (!entry || !coverAlive(entry, now)) return { hit: false };
-  return { hit: true, url: entry.url, singer: entry.singer ?? null };
+  return { hit: true, url: entry.url, singer: entry.singer ?? null, ...(entry.partial ? { partial: true } : {}) };
 }
 
 function pruneCovers(covers, now) {
@@ -508,14 +513,34 @@ function coverStore(covers, hash, url, now, singer) {
   if (!entry) return null;
   const next = pruneCovers(covers, now);
   next[hash] = entry;
+  return { covers: next, evicted: evictCovers(next) };
+}
+
+function evictCovers(covers) {
   let evicted = 0;
-  const keys = Object.keys(next);
+  const keys = Object.keys(covers);
   if (keys.length > COVER_LIMIT) {
     // at 升序、同 at 按 hash 升序：淘汰顺序必须可复现，否则同一份数据两次运行留下不同的条目。
-    const order = keys.slice().sort((left, right) => next[left].at - next[right].at || (left < right ? -1 : left > right ? 1 : 0));
-    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete next[stale]; evicted += 1; }
+    const order = keys.sort((left, right) => covers[left].at - covers[right].at || (left < right ? -1 : left > right ? 1 : 0));
+    for (const stale of order.slice(0, keys.length - COVER_LIMIT)) { delete covers[stale]; evicted += 1; }
   }
-  return { covers: next, evicted };
+  return evicted;
+}
+
+function storeQueueMetadata(covers, entries, at) {
+  const next = pruneCovers(covers, at);
+  for (const item of entries) {
+    if (!coverPlain(item) || !coverHashOk(item.hash) || ['__proto__', 'constructor', 'prototype'].includes(item.hash)) continue;
+    if (item.url !== null && (typeof item.url !== 'string' || !/^https?:\/\//i.test(item.url))) continue;
+    const native = coverShape({ at, url: item.url, ...(item.singer === undefined ? {} : { singer: item.singer }) });
+    if (!native || (native.url === null && !native.singer)) continue;
+    const prior = next[item.hash];
+    const url = native.url ?? prior?.url ?? null;
+    const singer = native.singer ?? prior?.singer;
+    next[item.hash] = { at, url, ...(singer ? { singer } : {}), ...(!url || !singer ? { partial: true } : {}) };
+  }
+  evictCovers(next);
+  return next;
 }
 
 // /privilege/lite 是唯一「入参只有 hash」的封面通道（/images 与 /audio 均已实测否掉）。
@@ -608,6 +633,12 @@ const write = state => chrome.storage.local.set({ [KEY]: state });
 const COVERS_STORAGE = 'moekoe-multi-playlist:covers';
 const readCovers = async () => (await chrome.storage.local.get(COVERS_STORAGE))[COVERS_STORAGE] ?? null;
 const writeCovers = covers => chrome.storage.local.set({ [COVERS_STORAGE]: covers });
+let coverWrite = Promise.resolve();
+function serializeCoverWrite(write) {
+  const result = coverWrite.then(write);
+  coverWrite = result.catch(() => {});
+  return result;
+}
 
 // 时间戳由调用方给（测试要可复现）。**没给**就取当前时间；**给了但非法**是调用方的编程错误，
 // 直接拒绝写入，而不是悄悄换成当前时间把 bug 藏起来——缓存里一条时间戳错乱的条目，
@@ -633,6 +664,20 @@ async function putCover(message) {
   if (!written) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
   await writeCovers(written.covers);
   return { ok: true, evicted: written.evicted, reset: parsed.status === 'corrupt' };
+}
+
+async function putQueueMetadata(message) {
+  if (!Array.isArray(message.entries) || message.entries.length > LIMITS.items) {
+    return { ok: false, error: '队列元数据格式无效' };
+  }
+  const root = parseRoot(await read());
+  if (root.status !== 'ok' || root.root.active.accountId !== message.accountId || root.root.active.generation !== message.generation) {
+    return { ok: false, error: '账号已切换或代次已过期：拒绝写入' };
+  }
+  const parsed = parseCovers(await readCovers());
+  const covers = storeQueueMetadata(parsed.covers, message.entries, Date.now());
+  await writeCovers(covers);
+  return { ok: true, covers };
 }
 
 // 读不懂的已存数据只报告，不迁移、不修补、不覆盖（规格 11）。
@@ -700,7 +745,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
     if (message.action === 'save') return save(message);
     if (message.action === 'covers') return listCovers(message);
-    if (message.action === 'cover-put') return putCover(message);
+    if (message.action === 'cover-put') return serializeCoverWrite(() => putCover(message));
+    if (message.action === 'cover-put-queue') return serializeCoverWrite(() => putQueueMetadata(message));
     return { ok: false, error: '未知动作' };
   };
   run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));
