@@ -145,20 +145,36 @@ const el = document.querySelector('[data-moekoe-writable]');
 
 ## 7. 未验证项与宿主行为边界
 
-以下**都没有在真实客户端验证过**，不要在文档或口头上说成已通过：
+本节分两类写：**仍在真实客户端未验证的**，与**已验证、但属于宿主行为边界或观测注意事项的**。每条都给出证据出处（`docs/validation/` 的具体文件与小节）；**没有出处的一律按未验证读**，不要在文档或口头上说成已通过。
 
-- 真实托盘图标与缩略图点击（未验证）。
-- 实体媒体键（未验证）：宿主 ASAR 内 `MediaNextTrack` 命中数为 0，属宿主能力缺口，插件也拿不到这些按键。
-- 真实云盘鉴权与真实文件权限（未验证）：隔离环境用的是夹具，不是真账号真文件。
-- 宿主在途的云盘请求在切账号后**仍会开播**，插件无权取消它；插件只能保证不把旧账号的结果写进新账号、不顶掉新账号的记录。
-- 宿主原生「下一首播放」仍可能建立宿主内部的待播状态。这是宿主自己的队列，插件不接管、不清理，也不为它预设重载。
-- 本包没有在真实客户端安装验证过；仓库里也不提交 ZIP 二进制。
-- **面板在真实客户端里的位置、可见性与配色（未验证）**：#10 记录了不可见、无样式的现场，本版按浮层重做了结构与样式表。复制运行时 + 真实 1.7.2 `dist` 的 file 夹具里已经量到几何事实（见 §8 的 `lists-file-host` 一栏），但「真实客户端第一屏就能看到、不遮挡底栏、收起展开手感」仍然只能由真实客户端证明。
-- **宿主是否真的注入 `content_scripts[].css`（未在真实客户端验证）**：宿主 `app.asar` 的 `electron/extensions/extensionManager.js` 第 49–50 行只调用 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`，自己不解析 `content_scripts`（`electron/extensions/utils.js` 的 `parsePermissions` 只读 `permissions`/`moekoe_permissions`），注入交给 Electron/Chromium 的扩展加载器。**隔离侧已实测到注入生效**：在同一套 `loadExtension()` 装起来的夹具页里，`getComputedStyle(aside).position` 是 `fixed`、`display` 是 `grid`、`border-radius` 12px、`z-index` 2147483000，这些声明只写在 `panel.css` 里；页面对 `[data-moekoe-writable]` 一条规则都没有。真实客户端仍是待验证。
+- 真实托盘图标点击（**已验证**：`docs/validation/ticket-7d-real-playback-and-system-entries.md` §7.4，`:412` 起）—— 用真实鼠标经 UIA 点托盘菜单「下一首」，点前《谁伴我闯荡》`paused: true`、`currentTime 250.42`，点后《一丝不挂》`paused: false`、`currentTime 55.34`，宿主队列仍是 491 首、未变。
+- 任务栏缩略图按钮点击（**未验证**，观测手段限制）：同文件 §7.5（`:423` 起）记 `list_windows` 里始终没有 `TaskListThumbnailWnd`，缩略图按钮点不到，因此这条没有真机证据；终态见 `docs/validation/final-acceptance-matrix.md:392`（终态表第 43 行）。
+- 实体媒体键（**不适用**，不是未验证）：`docs/validation/final-acceptance-matrix.md:350`（终态表第 1 行）记 ASAR 内 `MediaPlayPause`/`MediaNextTrack`/`MediaPreviousTrack`/`MediaStop` 四者计数**全为 0**，宿主根本没有注册系统媒体键——这不是插件的缺口，插件也拿不到这些按键。终态「不适用」，不再挂「待验证」。
+- 真实云盘鉴权与真实文件权限（**未验证**，真实层未取证）：隔离环境用的是夹具，不是真账号真文件。`docs/validation/final-acceptance-matrix.md:364`（第 15 行）记终态「部分通过」——规则与形状已证（不序列化 `File`/句柄，靠 `localSong:<hash>`；`/user/cloud/url` 走宿主），但真实 `FileSystemFileHandle`、`queryPermission`/`requestPermission` 弹窗、真实 IndexedDB `folderHandles`、真实云盘登录态**全部没跑**；`:389`（第 40 行）记 `folderHandles` 存的是包装记录，直接调 `.queryPermission()` 抛 `h.queryPermission is not a function`；`:399`（第 50 行）记全仓 `requestPermission` 调用 **0 次**（只有 `queryPermission`），所以本地条目在宿主没打开过权限时无法自己申请。这三行合起来就是「真实层没有证据」，因此这条**继续按未验证读**。
+- 宿主原生「下一首播放」仍可能建立宿主内部的待播状态。这是宿主自己的队列，插件不接管、不清理，也不为它预设重载。**真机复现仍然没有做**（`docs/validation/final-acceptance-matrix.md:391` 第 42 行「未做」）；能拿出来的只有隔离证据：13 条历史真机场景已从 `skip` 恢复成可跑的活证据，入口 `npm run test:retired`（`docs/validation/ticket-7y-retired-sessions.md:45-58`），而真机轮本身仍被阻断、一条未取（同文件 `:3-4`）。
+- 本包已在真实客户端安装过（`docs/validation/ticket-7c-real-client-install.md:20`）：主窗口是 `file://` 页面，`aside[data-moekoe-writable]` 存在，`data-ready` 给出账号 [REDACTED_ACCOUNT_ID]、五个列表、`imported: {"count":491,"skipped":0}`（真实账号、真实队列 491 首、不截断）；终态见 `docs/validation/final-acceptance-matrix.md:354`（终态表第 5 行，「真机已由 #10 复核注入成功」）。仓库里仍然不提交 ZIP 二进制，包要自己按 §10 打。**限定**：`ticket-7c-real-client-install.md:297-307` 那批 `getComputedStyle` 读数（`position: static`、`height 12166.6px`、透明背景）是 **#13 重做面板样式之前**的现场，只能说明「当时没样式」，不能拿来当样式生效的证据；样式生效的真机证据是下面两条。
+- **面板在真实客户端里的位置、可见性与配色**（**已验证**：`docs/validation/ticket-7d-real-playback-and-system-entries.md` §3，`:158-171`）：在真机 1536×912、`devicePixelRatio 1.25` 上七项全过，实测读数——`:164` `getComputedStyle(aside).position === "fixed"`、`display: grid`、`z-index 2147483000`、`border-radius 12px`、`font-size 13px`，`parentElement === document.body`；`:165` `rect {top:177.6, bottom:816, left:1156, right:1516, width:360, height:638.4}` 全在视口内（`fullyInViewport === true`、`scrollY/scrollX === 0`）；`:166` 显示前后 `body.scrollHeight` 都是 912、**没有把页面撑高**；`:167` 宿主播放条 `div.player-container` 是 `rect {top:830, bottom:912, height:82}`，面板底边 816 ⇒ **留 14 px 间隙**，`document.elementFromPoint(1300, 860)` 命中 `div.player-container`（没挡住控制条）；`:168` 收起后 360×638.4 → **81.6×34**（`{left:1434.4, top:782, right:1516, bottom:816}`），其余 9 个子元素 `display: none`，点把手可恢复；`:169` 配色跟随宿主主色：读到的 `--primary-color` 是 `#FF69B4`，面板内联 `--moekoe-panel-accent: #FF69B4`（这是全文件唯一的内联样式写入）。同一组几何在 `docs/validation/ticket-7g-real-client-round.md:113-114` 另有独立记录（`rect {x:1156, y:177.6, w:360, h:638.4, bottom:816.0}`、`innerHeight 912`、`body.scrollHeight 912`）。终态见 `docs/validation/final-acceptance-matrix.md:357`（终态表第 8 行，「已解决」）。**读数注意**：`:175` 真机读到 `border-left` 是 2.4px 而非 3px，是 dpr 1.25 的设备像素对齐（3 CSS px → 3.75 设备 px → 3 设备 px → 2.4 CSS px），不是样式没生效。
+- **宿主是否真的注入 `content_scripts[].css`**（**已验证**：`docs/validation/ticket-7d-real-playback-and-system-entries.md:164`、`docs/validation/ticket-7g-real-client-round.md:114`）：宿主 `app.asar` 的 `electron/extensions/extensionManager.js` 第 49–50 行只调用 `session.defaultSession.extensions.loadExtension(extensionPath, { allowFileAccess: true })`，自己不解析 `content_scripts`（`electron/extensions/utils.js` 的 `parsePermissions` 只读 `permissions`/`moekoe_permissions`），注入交给 Electron/Chromium 的扩展加载器；这一层转手在真机上确实生效——`getComputedStyle(aside).position` 读到 `fixed`、`display` 读到 `grid`、`z-index` 读到 2147483000（`docs/validation/ticket-7d-real-playback-and-system-entries.md:164`、`docs/validation/ticket-7g-real-client-round.md:114`），而这些声明**只**写在 `panel.css` 里，页面对 `[data-moekoe-writable]` 一条规则都没有。终态见 `docs/validation/final-acceptance-matrix.md:357`。隔离侧（复制运行时 + `loadExtension()` 装起来的夹具页）读到同样的值。
 - 真机上若 `panel.css` 没有生效，现象会是「面板出现在右下角但没有边框/背景」（结构在、样式缺）。排查顺序：插件目录里是否真的有 `panel.css`（少一个文件管理器也会照装不误）→ 装完是否刷新过页面 → Console 里读 `getComputedStyle(document.querySelector('[data-moekoe-writable]')).position`，是 `fixed` 说明样式进了。**不要拿 `document.styleSheets` 当判据**：内容脚本注入的样式表在页面 CSSOM 里既不出现也不可枚举（探针实测 `styleSheets` 命中数为 0，而 `getComputedStyle` 读得到全部声明）。
-- **弹窗（整份替换选取器）里按 `Esc` 取消（真机未复验）**：#16 现场是「按键确实到了页面、弹窗却没关」，原因是当时只在弹窗元素上挂了 `keydown`，而 div 拿不到焦点、键根本到不了那个元素。#17 改成 `document` 级捕获阶段监听 + 弹出时 `tabindex="-1"` 并 `focus()`，隔离侧（复制运行时 + 真实 `app.asar` 的 file 夹具）已量到 `tabIndex === -1`、弹出后焦点在弹窗内、`Esc` 被吃掉且不冒到宿主、关闭后监听摘除、焦点在 `body` 时同样能关；**真实客户端仍未复验**。
+- **弹窗（整份替换选取器）里按 `Esc` 取消**（**已验证**：`docs/validation/ticket-7k-real-client-round.md` §C，`:237-316`；`docs/validation/ticket-7p-real-round3.md` §3.1，`:121-138`）：#16 现场是「按键确实到了页面、弹窗却没关」，原因是当时只在弹窗元素上挂了 `keydown`，而 div 拿不到焦点、键根本到不了那个元素。#17 改成 `document` 级捕获阶段监听 + 弹出时 `tabindex="-1"` 并 `focus()`。真机复验在 `docs/validation/ticket-7k-real-client-round.md` §C：§C.3（`:237-248`）焦点在弹窗内时投递真实 `Escape`（`Input.dispatchKeyEvent`，`windowsVirtualKeyCode 27`），900 ms 后 `hidden=true`、`active=false`、提示 `已取消同步`、焦点回 `BODY`；§C.4（`:250-260`）焦点先在 `body` 时同样能关，且不自弹；§C.5（`:262-270`）`Esc` 不触发宿主快捷键（`playing` 一直 true、`current.hash` 未变、进度 82.403345 → 86.924279 继续前进）；§C.7（`:308-316`）两次 `Esc` 后存储规范哈希都是 `1DF3E2C0…`、`diffCount 0` ⇒ **零写入**。**同一路径上当场复现过一个缺陷**：§C.6（`:272-306`）「`Esc` 取消后选取器被重新打开」，5 次自然路径复现 2 次；根因是取消与在飞观测应答的先后（见 `docs/validation/ticket-7l-adopt-reopen-race.md`），已开 #21 修掉。修后真机复验在 `docs/validation/ticket-7p-real-round3.md` §3.1（`:121-138`）：三轮不同 queueKey，`Esc` 后 +100 ms 即 `active=false`、`hidden=true`、提示 `已取消同步`、焦点回 `BODY`，随后 10 s 采样 `reopened` 全 `false`、存储零写入，#7k 的 C.6 现场未再出现（同文件 `:322` 判定表）。终态见 `docs/validation/final-acceptance-matrix.md:403`（终态表第 54 行）。
 
-## 8. 测试
+## 8. 已知限制汇总
+
+这一节把「不是缺陷、但用户会遇到的边界」集中列出来。每条都指到证据文档或源码；只写**当前版本**的限制，修掉一条就删一条。
+
+1. **面板没有虚拟滚动**：491 首的列表会整份渲染成 DOM。`docs/validation/ticket-7c-panel-styles.md:48` 记面板内 `button,input,select,[role=button]` 共 `999` 个；`:156` 记塞入 491 行后歌曲区 `clientHeight 107 / scrollHeight 12823`，靠歌曲区自己滚动而不是面板变高。滚动容器由 `test/panel-style.test.mjs` 的用例钉住。
+2. **播放确认要等最多 28 次 × 200 ms 采样**（预算 `PLAY_CONFIRM_BUDGET_MS = 5600`）：`docs/validation/ticket-7i-play-confirmation.md:147-150` 记这个预算与三个常量的推导；`:36` 记位置来自宿主自己持久化的 `localStorage['player_progress']`（200 ms 节流镜像），**只读一个键、不订阅、不包装、不写宿主**。上限读数见 `docs/validation/ticket-7v-side-effects-audit.md:235`（29 次 `snapshot`、28 次 200 ms 等待、墙钟 ≈5.6 s + 往返）。即：最坏情况下面板要等约 5.6 秒才给结论。
+3. **未登录时每秒轮询一次只读快照**：`docs/validation/ticket-3-five-lists-persistence.md:118` 记 `snapshot` 回 `{ok:false, kind:'signed-out'}` 后按 1 s 间隔轮询（隔离世界订阅不到页面 Store）；代码在 `mv3-writable/isolated.js:945`（`POLL_MS = 1000`）。同文件 `:139` 记**这条轮询兜底在真实客户端未验证**（真实登录多半伴随页面重载）。
+4. **只浏览列表也会写存储**（源码确认，非产品限制）：`adapter.mjs:browse()` 里 `doc.browsing = index; persist(account.id);`，而 `browsing` 在 `lists` 文档形状内（`list-store.mjs:80` 的 `sameKeys(... 'browsing,current,lists,records')`），所以切一次浏览列表，`lists` 的规范哈希就会变。观测时别把「哈希变了」当成写入歌曲。`docs/validation/ticket-7x-batch-real.md:222-228` 记了这条坑（当轮哈希变了但字节数不变、成员数没变，变的是 `records`，来自点播路径）。
+5. **浮层可能极短窗口内显示上一拍的数字**：观测是事件驱动的（`MutationObserver` → `queueTick()`），宿主连续重画时「用这 N 首」会先停在上一拍。`docs/validation/ticket-7x4-playall-stale-picker.md:91` 记 E4 采样里是 264 ms 与 3.9 s 两级，并明确「这期间数字可能是旧的，但**确认一定安全**」——确认时按 key 复查（`adapter.mjs` 里 `adoptQueue` 的 key 复查），不会把错的队列写进去。
+6. **真机档 `waitFor` 是 20 s 硬超时**，个别用例在全份里会偶发红：`test/mv3-electron.cjs:21-25`（`const until = Date.now() + 20000; … throw new Error('Timed out waiting for diagnostic session')`）。实例见 `docs/validation/ticket-7l-adopt-reopen-race.md:129`（同一用例单跑 3.6 s 通过、全份里 23.5 s 超时）。这是夹具的时间上限，不是产品行为。
+7. **`reasonOf` 只把 `bridge timeout` 一句英文翻成中文**：`mv3-writable/isolated.js:408-416` —— 只有 `BRIDGE_TIMEOUT = 'bridge timeout'` 会变成「与页面通信超时，请刷新页面后重试」，其余错误剥掉 `{}"` 后原样显示（宿主/CSS 侧抛出的英文短句会照原样出现在提示里）。`docs/validation/ticket-7q-notice-lines.md:126` 记了这次只加一句归一化的改法。
+8. **列表条目上限 `LIMITS.items = 500`**：`list-store.mjs:13` 的 `LIMITS`、`:35` 的 `listShape`（超限整份 `null`）；`list-store.mjs:addItem()` 直接 `items.push(...)`，**不做截断**。`docs/validation/final-acceptance-matrix.md:380`（终态表第 31 行）把终态记作「已知限制（产品边界）」，分两条路径：**用户自己加歌**超限仍整份拒绝（`listShape` 对 `items.length > LIMITS.items` 返回 `null`），Worker 回「数据形状不符合限制：拒绝写入」（`worker-bridge.txt:48`），不静默截断；**首次导入**原本会静默存不下来，#40 改成按 500 截断并回 `truncated`/`hint`，面板显示「宿主队列 N 首，已保留前 500 首」。`docs/validation/ticket-7e2-queue-adoption.md:59`、`:63` 另记同步/采纳路径的超限语义同样是「整份拒绝，绝不截断」。真实队列 491 首时只剩 9 个空位。
+9. **封面只在播放时取，没有预热**：`mv3-writable/isolated-lists.mjs:42-52` 记后台预热已按 #31/7u 整段删除（原因：真机实测打开一个 491 首列表会连发约 49 次 `/privilege/lite`、持续约 53 秒），`:111` 非在线来源直接回 `null`。所以打开列表时行内没有封面，点播后才出现。证据 `docs/validation/ticket-7u-no-prewarm.md`。
+10. **没有导入导出**：本版不提供列表数据的导出/导入备份，数据只在 `chrome.storage.local`，卸载即丢（见 §6）。`docs/validation/ticket-3-five-lists-persistence.md:137` 记按 Out of Scope 未做；裁决来源 `docs/requirements/multi-playlist.md:119`（Q29）、`docs/requirements/multi-playlist-issue-spec.md:92`（ID72）。
+11. **宿主在途的云盘请求切账号后仍会开播**：插件无权取消宿主自己的请求，只能保证不把旧账号的结果写进新账号、不顶掉新账号的记录。`docs/validation/final-acceptance-matrix.md:358`（终态表第 9 行）记能力层判 `stale-account` 正确、但宿主 `addCloudMusicToQueue` 结果回来后仍开播（`started.length === 1`），并注明「真机证据缺」。
+
+## 9. 测试
 
 ```powershell
 npm test          # 纯 Node 规则测试
@@ -167,11 +183,11 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 
 | 命令 | 覆盖 | 实测 |
 | --- | --- | --- |
-| `npm test` | 22 个纯 Node 文件 | 346 项，346 pass / 0 fail / 0 skip |
-| `npm run test:all` | 24 个文件（含 `mv3-session`、`prepare-runtime`） | 410 项，397 pass / 0 fail / 13 skip，exit 0（约 199 s） |
+| `npm test` | 22 个纯 Node 文件 | 358 项，358 pass / 0 fail / 0 skip（约 3 s） |
+| `npm run test:all` | 24 个文件（含 `mv3-session`、`prepare-runtime`） | 422 项，409 pass / 0 fail / 13 skip，exit 0（约 226 s） |
 | `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集，需要 Electron |
 
-- 上表两项的项数**随票增长**（新增用例、新测试文件都会变），以 `npm run test:all` 的实际输出为准；文件数要同时对上 `package.json` 里 `test` 与 `test:all` 两个清单。
+- 上表两项的项数**随票增长**（新增用例、新测试文件都会变），以 `npm run test:all` 的实际输出为准；文件数要同时对上 `package.json` 里 `test` 与 `test:all` 两个清单。表里的数字取自 `implement/ticket-48` 分支上的一次实测（`npm test`：`tests 358 / pass 358 / fail 0`；`npm run test:all`：`tests 422 / pass 409 / fail 0 / skipped 13`，`duration_ms 226267.1987`），填表时请重跑，别照抄。
 - `test:all` 是**人工维护的显式文件名清单**（`package.json` 里逐个列出）。新增测试文件必须手工加进去，否则不会被跑到。
 - `test:all` 带 `--test-concurrency=1` 逐个文件串行跑：几个 Electron 场景共用同一份复制运行时，并行会互相干扰。
 - `mv3-session` 与 `prepare-runtime` 需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量会**明确失败并说明原因**，不会静默跳过。
@@ -180,7 +196,7 @@ npm run test:all  # 全份：纯 Node + 隔离 Electron
 - 面板的**真实渲染几何**在 `test/mv3-session.test.mjs` 的 `lists-file-host` 一栏（测试项数不变，断言加在这一条里）：复制运行时 + 真实 1.7.2 `dist` 的 file 页上量到 `position: fixed`、`display: grid`、面板 rect 全在视口内、页面未被滚动、面板隐藏前后 `body.scrollHeight` 相同、中心点 `elementFromPoint` 命中面板自己、底边离视口底 96px、塞 491 行后歌曲区 `scrollHeight` 12823 / `clientHeight` 107 而面板高度仍被自身 `max-height` 封住、点「收起」后 `data-collapsed="true"` 且只剩 82×34 的把手、点把手恢复原高度。反证：把 `panel.css` 的 `position: fixed` 临时改成 `static`，这一条立即红（`rect.top` 538 = `innerHeight`、`body.scrollHeight` 867 vs 538、`elementFromPoint` 命中不到面板）。
 - 13 项 skip 全部来自 `test/mv3-session.test.mjs` 的 `retiredPending` 场景（插件待播已取消，场景保留为历史记录），不是被跳过的失败。
 
-## 9. 生成物与打包
+## 10. 生成物与打包
 
 `mv3-writable/` 下两类文件要分清：
 
