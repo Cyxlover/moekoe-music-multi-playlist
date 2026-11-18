@@ -58,7 +58,7 @@
 - `npm run test:all`：**24 个文件 / 437 项 / 424 pass / 0 fail / 13 skip**（串行 `--test-concurrency=1`，含生产前端隔离场景）。数字出处是**集成树 `b19f4b0` 的门禁实测**（`duration_ms` 192544.7162），**不是本轮复跑**：复跑需独占复制运行时，本轮直接引用集成树门禁。
 - 13 条 skip 全部是 `test/mv3-session.test.mjs` 的 `retiredPending`，每条带 `skip` 原因（`用户已取消插件待播，保留历史证据但停止实验`），对应 2026-11-15 用户取消插件待播。**它们不是缺陷、不是待办。** 这 13 条不再永久死掉：`npm run test:retired` 会置 `MOEKOE_RETIRED_SESSIONS=1` 并用 `--test-name-pattern=^retired:` 过滤，只跑这 13 条；实测 13 / 13 pass、约 42 s（`docs/validation/ticket-7y-retired-sessions.md:97`，`duration_ms` 41981.2453）。
 - **`test:all` 是人工维护的显式文件名清单，没有自动发现。** 只写 `test/*.test.mjs` 而不改 `package.json`，全份入口会静默漏掉它（#5 §6 限制 6、#6 限制 8、#9 限制 3 三票重复登记）。当前清单与磁盘 24 个文件逐名一致（2026-11-18 用 `package.json` 的 `test` / `test:all` 两份清单与 `test/*.test.mjs` 逐名比对：无缺、无多余）。
-- 生成物同步用 `git hash-object`（LF blob）判定，**不要用磁盘 SHA-256**（`core.autocrlf=true`，工作树是 CRLF）。改 `adapter.mjs`/`list-store.mjs`/`isolated-lists.mjs`/`menu-lists.mjs` 后必须重跑 `node build-isolated.mjs`；改 `worker-bridge.txt` 重跑 `build-worker.mjs`；改 `capability-bridge.txt` 重跑 `build-main.mjs`。
+- 生成物同步用 `git hash-object`（LF blob）判定，**不要用磁盘 SHA-256**（`core.autocrlf=true`，工作树是 CRLF）。重跑映射与 `prototypes/version-adapter/README.md` §10「生成物与打包」的来源表一致：改 `adapter.mjs`/`list-store.mjs`/`cover-store.mjs`/`isolated-lists.mjs`/`menu-lists.mjs` 后必须重跑 `node build-isolated.mjs`；改 `list-store.mjs`/`cover-store.mjs`/`worker-bridge.txt` 后重跑 `build-worker.mjs`；改 `adapter.mjs`/`cover-store.mjs`/`capability-bridge.txt` 后重跑 `build-main.mjs`。
 - 复制运行时必须串行独占：跑 `test:all` 前确认 `MoeKoe*` / `electron` 进程为 0。
 
 ## 分工
