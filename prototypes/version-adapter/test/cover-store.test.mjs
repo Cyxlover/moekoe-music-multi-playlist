@@ -164,21 +164,27 @@ test('a returned info.image is filled to 480 and keeps the artist', () => {
   assert.deepEqual(bare, { kind: 'cover', url: 'http://imge.kugou.com/stdmusic/480/20250125/20250125121812555268.jpg', author: null, album: null });
 });
 
-test('an empty or missing image is a confirmed miss, not a failure', () => {
-  // 唯一可信的「确实没有封面」信号是 info.image 为空或缺失。
+test('an empty image is a confirmed miss; a response that says nothing is a failure', () => {
+  // 唯一可信的「确实没有封面」信号是 info.image 是**明确的空串**（含全空白）。
   assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: '' } }] })), { kind: 'missing' });
   assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: '   ' } }] })), { kind: 'missing' });
-  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: {} }] })), { kind: 'missing' });
-  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{}] })), { kind: 'missing' });
+  // #51 返工（真机 §7）：下面这些形状都是「这次没说」，不是「没有」。
+  // 旧版本把它们一律判成 missing，写出 7 天负缓存，接口恢复后那首歌也永远不再被问一次。
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: {} }] })), { kind: 'failed' }, '没有 image 键');
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{}] })), { kind: 'failed' }, '没有 info');
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: null }] })), { kind: 'failed' }, 'info 是 null');
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: null } }] })), { kind: 'failed' }, 'image 是 null');
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: 480 } }] })), { kind: 'failed' }, 'image 不是字符串');
   // 假 hash 的真机实测形状：200 / body.status 1 / dataLen 1，只有 image 空。
   // 显式钉住「不因为 200 就写正缓存」：它必须落到 missing，绝不能变成一条正缓存。
   const fake = coverAnswer(answer({ status: 1, error_code: 0, data: [{ hash: 'AAAAAAAABBBBBBBBCCCCCCCCDDDDDDDD', info: { image: '' } }] }));
   assert.deepEqual(fake, { kind: 'missing' });
   assert.notEqual(fake.kind, 'cover');
   // 地址加载不出来也等于没有封面：只有 AlbumImage 不算，protocol-relative 不算，非 http(s) 不算。
+  // 这些地址此刻就已经确定进不了 <img>，重试一辈子也不会变，所以仍按「确实没有」记住。
   assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: '//imge.kugou.com/{size}/1.jpg' } }] })), { kind: 'missing' });
   assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: 'file:///C:/{size}.jpg' } }] })), { kind: 'missing' });
-  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ AlbumImage: TEMPLATE }] })), { kind: 'missing' });
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ AlbumImage: TEMPLATE }] })), { kind: 'failed' });
   assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: { image: `https://x/${'y'.repeat(COVER_URL_LIMIT)}.jpg` } }] })), { kind: 'missing' });
 });
 
@@ -191,7 +197,7 @@ test('a network failure is never written down as "no cover"', () => {
   assert.deepEqual(coverAnswer(answer({ error_code: -1 })), { kind: 'failed' });
   assert.deepEqual(coverAnswer(answer({ status: 1, data: [] })), { kind: 'failed' });
   assert.deepEqual(coverAnswer(answer({ status: 1, data: null })), { kind: 'failed' });
-  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: null }] })), { kind: 'missing' }, '有记录但没 info：当作没有封面');
+  assert.deepEqual(coverAnswer(answer({ status: 1, data: [{ info: null }] })), { kind: 'failed' }, '有记录但没 info：这次没说，不是没有');
   assert.deepEqual(coverAnswer(undefined), { kind: 'failed' });
   assert.deepEqual(coverAnswer(null), { kind: 'failed' });
   assert.deepEqual(coverAnswer('oops'), { kind: 'failed' });
