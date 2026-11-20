@@ -83,6 +83,18 @@ export function connectHost(document, proof) {
     account() { check(); return { id: account, generation }; },
     onAccount(fn) { check(); listeners.add(fn); return () => listeners.delete(fn); },
     rawQueue() { check(); const value = queue.getQueue(); if (!Array.isArray(value)) throw new Error('队列类型改变'); return value.slice(); },
+    replacePlaybackQueue(items) {
+      check();
+      if (typeof queue.setQueue !== 'function') throw new Error('宿主无法切换播放队列');
+      if (document.defaultView.localStorage.getItem('player_playback_mode') === '0') {
+        // MoeKoe 1.7.2 stores shuffle history as queue indices. Its active shuffle
+        // option clears those indices while keeping the mode and current audio.
+        const options = [...document.querySelectorAll('button.playback-mode-option.active')];
+        if (options.length !== 1 || !options[0].querySelector('.fa-random')) throw new Error('宿主无法重置随机播放记录');
+        options[0].click();
+      }
+      queue.setQueue(items);
+    },
     capabilities() { check(); return { build: BUILD.version, fingerprint: true, root: true, player: true, account: account !== null, queue: true, sources: ['online', 'local', 'cloud'], playbackTested: false, automaticArbitration: false }; },
     dispose() { if (disposed) return; disposed = true; cleanup.splice(0).forEach(fn => fn()); listeners.clear(); }
   };
@@ -231,6 +243,13 @@ export function accountLists(adapter, options = {}) {
       docs.set(account.id, emptyAccount());
     }
     return { account, doc: docs.get(account.id) };
+  }
+  function checkedPlayIntent(token, lease) {
+    const { account, doc } = selected();
+    assertLease(account, lease);
+    const intent = intents.get(token);
+    if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
+    return { account, doc, intent };
   }
   function queueEntries() {
     const entries = [];
@@ -471,17 +490,16 @@ export function accountLists(adapter, options = {}) {
       intents.set(token, { index, account: account.id, generation: account.generation, epoch: epochs[index], item });
       return { token, index, item };
     },
-    // 宿主真的开播之后才走到这里：记录与「当前列表」一起提交，两者要么都落、要么都不落。
-    // 令牌过期（账号换了、列表被清空）就一个字段都不写：过期的跨账号回调不许提交错误数据。
+    playIntent(token, lease) {
+      const { doc, intent } = checkedPlayIntent(token, lease);
+      return { item: intent.item && { ...intent.item }, items: doc.lists[intent.index].items.map(item => ({ ...item })) };
+    },
+    // 宿主真的开播之后才把播放记录和当前列表一起提交。
     commitPlay(token, lease) {
-      const { account } = selected();
-      assertLease(account, lease);
-      const intent = intents.get(token);
-      if (!intent || intent.account !== account.id || intent.generation !== account.generation || intent.epoch !== epochs[intent.index]) throw new Error('播放意图已失效：拒绝播放');
+      const { account, doc, intent: { index, item } } = checkedPlayIntent(token, lease);
       intents.delete(token);
-      const { doc } = selected();
-      doc.current = intent.index;
-      if (intent.item) doc.records[intent.index] = { ...intent.item };
+      doc.current = index;
+      if (item) doc.records[index] = { ...item };
       persist(account.id);
       return true;
     },

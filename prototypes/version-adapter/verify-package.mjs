@@ -32,7 +32,7 @@ export const PACKAGE_ENTRIES = [
 export const EXPECTED = {
   manifestVersion: 3,
   name: '多播放列表',
-  version: '1.0.0',
+  version: JSON.parse(fs.readFileSync(new URL('./mv3-writable/manifest.json', import.meta.url), 'utf8')).version,
   pluginId: 'moekoe-multi-playlist',
   permissions: ['storage'],
 };

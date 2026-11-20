@@ -543,6 +543,15 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(adopt.storeReclosed, adopt.storeBefore, '焦点在 body 时取消却写进了存储：' + adoptDump);
       return;
     }
+    if (scenario.startsWith('lists-resume-next')) {
+      const random = scenario.endsWith('-random');
+      assert.equal(result.resumeNext.resumed, 'A');
+      assert.equal(result.resumeNext.next, 'D', JSON.stringify(result.resumeNext));
+      assert.deepEqual(result.resumeNext.queue, ['A', 'D']);
+      assert.deepEqual(result.resumeNext.history, random ? ['C', 'B'] : []);
+      assert.equal(result.resumeNext.mode, random ? '0' : '3');
+      return;
+    }
     if (writable) {
       const observed = result.lists;
       assert.equal(observed.ready.accountId, '900000001');
@@ -1069,6 +1078,8 @@ test('the prototype match pattern is origin-string specific and does not cover t
 test('retired: the isolated file session can reload a prepared target without attempting playback', retiredPending, () => sessionTest('file-reload'));
 test('retired: the isolated file session can reload an empty queue without attempting playback', retiredPending, () => sessionTest('file-clear'));
 test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
+test('the playback bar advances through the restored plugin list while another list is browsed', { timeout: 60000 }, () => sessionTest('lists-resume-next'));
+test('restoring a plugin list resets the old shuffle indices and keeps shuffle enabled', { timeout: 60000 }, () => sessionTest('lists-resume-next-random'));
 test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
 test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
 test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));

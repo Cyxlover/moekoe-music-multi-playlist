@@ -295,6 +295,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
           ? (plays.push({ ...message.payload }), { ok: true, playing: true })
           // stallPlay：宿主把当前曲改成了目标歌、playing 也报 true，但音频位置一动不动。
           : (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, stalled = stallPlay, spot = 0, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true, position: spot }))
+      : message.action === 'activate-list-queue'
+        ? (songs.splice(0, songs.length, ...message.payload.items), { ok: true, queue: describedQueue() })
       : message.action === 'fill-current-metadata'
         ? (metadataFills.push({ ...message.payload }), { ok: true, applied: now?.hash === message.payload.hash })
       : message.action === 'pause'

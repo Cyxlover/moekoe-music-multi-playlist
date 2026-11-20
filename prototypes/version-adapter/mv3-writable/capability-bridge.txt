@@ -12,7 +12,7 @@ window.__moekoeCapabilityBridge = true;
 
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause', 'cover', 'fill-current-metadata']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'activate-list-queue', 'pause', 'cover', 'fill-current-metadata']);
 // 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
 // 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
 // （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
@@ -98,6 +98,37 @@ const entry = value => {
   if (withAuthor) shaped.author = value.author;
   return shaped;
 };
+
+function activateListQueue(host, payload) {
+  if (!payload || Object.keys(payload).sort().join(',') !== 'accountId,expected,items,track') return unsupported(payload);
+  const { accountId, expected, items, track } = payload;
+  if (!text(accountId, __MOEKOE_ACCOUNT_LIMIT__) || !/^[1-9]\d*$/.test(accountId) ||
+      !Array.isArray(items) || items.length === 0 || items.length > __MOEKOE_QUEUE_LIMIT__ ||
+      typeof expected !== 'string' || !entry(track)) return unsupported(payload);
+  const target = items.map(entry);
+  if (target.some(item => !item) || new Set(target.map(item => item.hash)).size !== target.length ||
+      !target.some(item => item.hash === track.hash && item.source === track.source)) return unsupported(payload);
+  if (host.account().id !== accountId) return { ok: false, kind: 'stale-account', error: '账号已切换：未切换播放队列' };
+  const active = current(host);
+  const rawQueue = host.rawQueue();
+  const described = rawQueue.map(describeSong);
+  if (active?.hash !== track.hash || active.source !== track.source ||
+      JSON.stringify(described.map(({ source, hash }) => [source, hash])) !== expected) {
+    return { ok: false, kind: 'stale-queue', error: '宿主歌曲或队列已变化：请重新从列表播放' };
+  }
+  const key = ({ source, hash }) => JSON.stringify([source, hash]);
+  if (described.length === target.length && target.every((item, index) => key(item) === key(described[index]))) {
+    return { ok: true, queue: described };
+  }
+  const live = new Map();
+  described.forEach((item, index) => {
+    if (!live.has(key(item))) live.set(key(item), rawQueue[index]);
+  });
+  // Reuse the host's live entries to keep metadata and local File/handle references.
+  // Missing entries use the same source flags and hash the host uses for native playback.
+  host.replacePlaybackQueue(target.map(item => live.get(key(item)) ?? hostSong(item)));
+  return { ok: true, queue: host.rawQueue().map(describeSong) };
+}
 // `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
 // currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
 // （test/mv3-electron.cjs 的 current()/identity()/timeProbe()，证据见
@@ -257,6 +288,7 @@ async function perform(action, payload) {
   try {
     host = connectHost(document, proof);
     if (action === 'fill-current-metadata') return fillCurrentMetadata(host, payload);
+    if (action === 'activate-list-queue') return activateListQueue(host, payload);
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
     // 这时如实报告「未登录」，而不是交回一个没有账号的快照：上层据此不启用列表功能（规格 7）。
     if (action === 'snapshot') {

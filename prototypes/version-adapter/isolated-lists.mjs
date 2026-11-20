@@ -9,6 +9,7 @@ export function createLists({ capability, worker }) {
   let accountId = null;
   let generation = 0;
   let queue = [];
+  let queueRevision = 0;
   // 待用户决定的「宿主队列整体替换」。登记在这里而不是每次现算，是因为会话层每观测一次
   // 就会把基线推进到当前队列：只算一次的话，没等用户回答，第二次观测就变成「没变化」，
   // 提示会凭空消失。这里只存观测到的事实与当时的租约，不含任何列表数据（要求 1）。
@@ -152,8 +153,9 @@ export function createLists({ capability, worker }) {
   }
 
   // 取一次宿主快照。账号变了就推进代次：切走前拿到的租约、菜单上下文、在途结果全部作废（规格 6）。
-  async function attach(payload) {
+  async function attach(payload, revision = queueRevision) {
     const snapshot = await capability('snapshot', payload);
+    if (revision !== queueRevision) throw failure('队列观测已过期', 'stale-queue');
     if (!snapshot || snapshot.ok !== true) {
       const kind = typeof snapshot?.kind === 'string' ? snapshot.kind : null;
       if (kind === 'signed-out') await signOut();
@@ -354,12 +356,31 @@ export function createLists({ capability, worker }) {
     // 宿主真的开播之后才落记录与当前列表；令牌过期（账号换了、列表被清空）就一个字段都不写。
     // 先取一次快照：账号若在播放期间换了，attach 会推进代次，旧代次的令牌随即失效，
     // 于是旧账号的结果不可能写进新账号的列表，也不会改写旧账号的记录。
-    async commitPlayEffect(token) {
+    async commitPlayEffect(token, confirmed) {
       try {
         const snapshot = await attach();
-        session.commitPlay(token, session.lease());
+        const lease = session.lease();
+        if (confirmed) {
+          const { item, items } = session.playIntent(token, lease);
+          const key = entries => JSON.stringify(entries.map(({ source, hash }) => [source, hash]));
+          const expected = key(confirmed.queue);
+          if (confirmed.accountId !== accountId || key(snapshot.queue) !== expected ||
+              snapshot.current?.hash !== item.hash || snapshot.current?.source !== item.source) {
+            throw failure('宿主歌曲或队列已变化：请重新从列表播放', 'stale-queue');
+          }
+          if (key(items) !== expected) {
+            const activated = await capability('activate-list-queue', { accountId, expected, items, track: item });
+            if (activated?.ok !== true) throw failure(activated?.error ?? '无法切换播放队列', activated?.kind);
+            queueRevision += 1;
+            queue = activated.queue;
+            session.observeQueue();
+            pendingAdopt = null;
+          }
+        }
+        session.commitPlay(token, lease);
         await session.settled();
-        return { ok: true, lists: view(snapshot).lists, current: session.current() };
+        const result = view(snapshot);
+        return { ok: true, lists: result.lists, current: result.current, offer: result.offer };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {
@@ -437,8 +458,10 @@ export function createLists({ capability, worker }) {
     // 观测只做三件事：attach（幂等）、等写入落地、登记队列现状并给出待办。
     async queueOffer() {
       try {
-        const snapshot = await attach();
+        const revision = queueRevision;
+        const snapshot = await attach(undefined, revision);
         await session.settled();
+        if (revision !== queueRevision) throw failure('队列观测已过期', 'stale-queue');
         noteQueue();
         return view(snapshot);
       } catch (error) { return failed(error); }

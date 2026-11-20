@@ -84,6 +84,18 @@ function connectHost(document, proof) {
     account() { check(); return { id: account, generation }; },
     onAccount(fn) { check(); listeners.add(fn); return () => listeners.delete(fn); },
     rawQueue() { check(); const value = queue.getQueue(); if (!Array.isArray(value)) throw new Error('队列类型改变'); return value.slice(); },
+    replacePlaybackQueue(items) {
+      check();
+      if (typeof queue.setQueue !== 'function') throw new Error('宿主无法切换播放队列');
+      if (document.defaultView.localStorage.getItem('player_playback_mode') === '0') {
+        // MoeKoe 1.7.2 stores shuffle history as queue indices. Its active shuffle
+        // option clears those indices while keeping the mode and current audio.
+        const options = [...document.querySelectorAll('button.playback-mode-option.active')];
+        if (options.length !== 1 || !options[0].querySelector('.fa-random')) throw new Error('宿主无法重置随机播放记录');
+        options[0].click();
+      }
+      queue.setQueue(items);
+    },
     capabilities() { check(); return { build: BUILD.version, fingerprint: true, root: true, player: true, account: account !== null, queue: true, sources: ['online', 'local', 'cloud'], playbackTested: false, automaticArbitration: false }; },
     dispose() { if (disposed) return; disposed = true; cleanup.splice(0).forEach(fn => fn()); listeners.clear(); }
   };
@@ -184,6 +196,17 @@ async function localSourceFact(hash, queue = []) {
   return { state: 'handle', live, handle, permission };
 }
 
+function hostSong(entry) {
+  if (!entry || typeof entry !== 'object') throw new Error('缺少可靠来源身份');
+  if (entry.source === 'local') return { isLocal: true, hash: entry.hash || entry.id, name: entry.name };
+  if (entry.source === 'cloud') return { isCloud: true, hash: entry.hash || entry.id, name: entry.name };
+  return { hash: entry.hash || entry.id, name: entry.name };
+}
+
+// 来源与身份：只认宿主自己的标记与标识，不按歌名合并、不按数组下标当身份、不伪造 hash。
+// 本地身份就是宿主自己的 hash（同样是 IndexedDB 句柄记录的键，见 `KO` 与 `tk` 的源码核对）；
+// 队列里的云盘条目只有 hash（没有 fileid/kv_id，那两个字段只存在于云盘页列表对象），
+// 所以云的 fileid 只作为没有 hash 时的兜底。
 function describeSong(song) {
   if (!song || typeof song !== 'object') throw new Error('缺少可靠来源身份');
   // 已经是来源描述就直接归一返回：会话里存的条目就是这个形状。
@@ -423,7 +446,7 @@ window.__moekoeCapabilityBridge = true;
 
 // Capability layer: atomic host actions only. It decides no policy, keeps no state,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'pause', 'cover', 'fill-current-metadata']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'activate-list-queue', 'pause', 'cover', 'fill-current-metadata']);
 // 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
 // 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
 // （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
@@ -509,6 +532,37 @@ const entry = value => {
   if (withAuthor) shaped.author = value.author;
   return shaped;
 };
+
+function activateListQueue(host, payload) {
+  if (!payload || Object.keys(payload).sort().join(',') !== 'accountId,expected,items,track') return unsupported(payload);
+  const { accountId, expected, items, track } = payload;
+  if (!text(accountId, 64) || !/^[1-9]\d*$/.test(accountId) ||
+      !Array.isArray(items) || items.length === 0 || items.length > 500 ||
+      typeof expected !== 'string' || !entry(track)) return unsupported(payload);
+  const target = items.map(entry);
+  if (target.some(item => !item) || new Set(target.map(item => item.hash)).size !== target.length ||
+      !target.some(item => item.hash === track.hash && item.source === track.source)) return unsupported(payload);
+  if (host.account().id !== accountId) return { ok: false, kind: 'stale-account', error: '账号已切换：未切换播放队列' };
+  const active = current(host);
+  const rawQueue = host.rawQueue();
+  const described = rawQueue.map(describeSong);
+  if (active?.hash !== track.hash || active.source !== track.source ||
+      JSON.stringify(described.map(({ source, hash }) => [source, hash])) !== expected) {
+    return { ok: false, kind: 'stale-queue', error: '宿主歌曲或队列已变化：请重新从列表播放' };
+  }
+  const key = ({ source, hash }) => JSON.stringify([source, hash]);
+  if (described.length === target.length && target.every((item, index) => key(item) === key(described[index]))) {
+    return { ok: true, queue: described };
+  }
+  const live = new Map();
+  described.forEach((item, index) => {
+    if (!live.has(key(item))) live.set(key(item), rawQueue[index]);
+  });
+  // Reuse the host's live entries to keep metadata and local File/handle references.
+  // Missing entries use the same source flags and hash the host uses for native playback.
+  host.replacePlaybackQueue(target.map(item => live.get(key(item)) ?? hostSong(item)));
+  return { ok: true, queue: host.rawQueue().map(describeSong) };
+}
 // `currentSong` 与 `playing` 都是 1.7.2 `PlayerControl`（connectHost 返回的 player）上的状态：
 // currentSong 是 Vue ref，必须经 unref 取值 —— 该读法已在 #2 的 ordinary-* 场景中反复使用
 // （test/mv3-electron.cjs 的 current()/identity()/timeProbe()，证据见
@@ -668,6 +722,7 @@ async function perform(action, payload) {
   try {
     host = connectHost(document, proof);
     if (action === 'fill-current-metadata') return fillCurrentMetadata(host, payload);
+    if (action === 'activate-list-queue') return activateListQueue(host, payload);
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
     // 这时如实报告「未登录」，而不是交回一个没有账号的快照：上层据此不启用列表功能（规格 7）。
     if (action === 'snapshot') {

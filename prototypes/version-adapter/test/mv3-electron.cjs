@@ -66,17 +66,18 @@ app.whenReady().then(async () => {
   const loaded = manager.getLoadedExtensions().find(item => item.name === expectedName) ?? manager.getLoadedExtensions()[0];
   if (!loaded) throw new Error('Manager did not load the prototype extension');
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
-  if (nativePlayback) win.webContents.setAudioMuted(true);
+  const scenario0 = process.env.MOEKOE_TEST_SCENARIO || '';
+  const resumeNext = scenario0.startsWith('lists-resume-next');
+  if (nativePlayback || resumeNext) win.webContents.setAudioMuted(true);
   if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
     win.webContents.on('console-message', event => { if (event?.message) process.stderr.write('RENDERER ' + event.message + '\n'); });
     win.webContents.on('preload-error', (_event, preloadPath, error) => process.stderr.write('PRELOAD ' + preloadPath + ' ' + (error?.stack || error) + '\n'));
   }
   const consoleLog = [];
   win.webContents.on('console-message', event => { if (event?.message && consoleLog.length < 40) consoleLog.push(String(event.message).slice(0, 300)); });
-  const scenario0 = process.env.MOEKOE_TEST_SCENARIO;
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
-  const search = nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
+  const search = resumeNext ? `?playback=1&tone=long&mode=${scenario0.endsWith('-random') ? 0 : 3}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
   // #35：歌词窗口是同一个 dist/index.html 只多一个 hash（appServices.js:239-240 的 loadFile(…, { hash: 'lyrics' })），
   // 所以这个场景的差别就是 URL 尾巴——同一份扩展、同一个页面、只换 hash。
@@ -969,6 +970,44 @@ app.whenReady().then(async () => {
     await clickRowAction(2, '从上次歌曲播放');
     const emptyHint = await viewWhen(value => value.effect && value.effect.kind === 'hint');
     const startedAfterEmptyHint = started.length;
+    if (resumeNext) {
+      const random = scenarioName.endsWith('-random');
+      const press = async (title, sample) => {
+        const before = started.length;
+        await run(`(() => {
+          const original = Math.random;
+          try {
+            Math.random = () => ${sample};
+            document.querySelector(${JSON.stringify(`button[title="${title}"]`)}).click();
+          } finally { Math.random = original; }
+        })()`);
+        await waitFor(() => started.length > before);
+        return (await startedHashes()).at(-1);
+      };
+      // The saved list is A, D. The sequential case has to rebuild D. The
+      // random case leaves two shuffle-history indices beyond the new length.
+      const oldQueue = random ? ['A', 'D', 'C', 'B'] : ['A', 'B'];
+      await run(`window.__listsProbe.setQueue(${JSON.stringify(oldQueue)}.map(hash => ({ hash, name: hash })))`);
+      let history = [];
+      if (random) {
+        await run("window.__listsProbe.play('A')");
+        await waitFor(() => started.length > 0);
+        history = [await press('下一首', 0.625), await press('下一首', 0.875)];
+      }
+      await clickRowAction(0, '从上次歌曲播放');
+      const resumed = await viewWhen(value => ['play', 'failed'].includes(value.effect?.kind));
+      if (resumed.effect.kind === 'failed') throw new Error(JSON.stringify(resumed.effect));
+      const queue = await run('window.__listsProbe.queue()');
+      await clickName(1);
+      await viewWhen(value => value.browsing === 1);
+      const next = await press(random ? '上一首' : '下一首', 0.75);
+      const mode = await run("localStorage.getItem('player_playback_mode')");
+      await waitFor(() => run(`JSON.parse(${panel}.dataset.adopt).active === false`));
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({
+        resumeNext: { resumed: resumed.effect.hash, queue, next, history, mode }
+      }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
     // 点歌：把该列表设为当前列表，并从这首从头播。
     await clickName(0);
     await viewWhen(value => value.browsing === 0);

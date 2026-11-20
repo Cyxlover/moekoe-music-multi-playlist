@@ -240,7 +240,7 @@
       const waited = attempt * PLAY_CONFIRM_INTERVAL_MS;
       // 位置回退（换歌归零、用户拖动进度条）就重新取基准，绝不让一次回退也算成「推进」。
       if (base === null || at < base.at) { base = { at, waited }; continue; }
-      if (at > base.at && waited - base.waited >= PLAY_CONFIRM_SPAN_MS) return { started: true };
+      if (at > base.at && waited - base.waited >= PLAY_CONFIRM_SPAN_MS) return { started: true, snapshot };
     }
     return { started: false, why: sawTarget ? (sawPlaying ? 'position' : 'playing') : 'current' };
   };
@@ -303,7 +303,7 @@
     }
     // undefined means playback's wait expired, while the lookup still owns its reply.
     if (cover === undefined) void applyLateCover(pendingCover, item, lease).catch(() => {});
-    return { kind: 'play', hash: item.hash };
+    return { kind: 'play', hash: item.hash, confirmed: confirmation.snapshot };
   };
 
   // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。
@@ -511,7 +511,15 @@
         // 终态失败「列表读取失败：…」与菜单错误写在 command() 之外，只在这一行真正
         // 跑过一次成功命令时才被清掉，符合「最近一次命令的直接结果」。
         output.textContent = '';
-        const effect = await perform(requested);
+        let effect = await perform(requested);
+        let committed = null;
+        if (effect?.kind === 'play') {
+          const { confirmed, ...played } = effect;
+          committed = await ui.commitPlayEffect(requested.token, confirmed);
+          effect = committed?.ok === true ? played : {
+            kind: 'failed', reason: committed?.kind ?? null, error: committed?.error ?? '无法切换播放列表'
+          };
+        }
         // #25（7q）：播放失败只被「下一次播放尝试的结果」替换：
         // 真的把歌交给宿主（kind === 'play'）才算一次尝试 —— 成功就清掉上一条失败，
         // 失败就换成这次的原因；effect.kind === 'hint'（列表为空）根本没走到播放，
@@ -542,14 +550,8 @@
         if (view.effect && view.effect.kind === 'play' && requested && requested.item) {
           view = { ...view, currentSong: describeItem(requested.item) };
         }
-        // 记录与「当前列表」都只在宿主真的开播之后落：播放失败或令牌过期（账号换了、列表被清空）
-        // 都不改记录、也不改当前列表，这样“旧账号迟到的云盘结果”既不会写进新账号，
-        // 也不会顶掉用户原本的记录或骗用户“已经切过去了”（验收 3/5/7/8）。
-        if (view.effect && view.effect.kind === 'play' && result.effect && typeof result.effect.token === 'string') {
-          const committed = await ui.commitPlayEffect(result.effect.token);
-          if (committed && committed.ok === true && Array.isArray(committed.lists)) {
-            view = { ...view, lists: committed.lists, current: typeof committed.current === 'number' ? committed.current : view.current };
-          }
+        if (committed?.ok === true) {
+          view = { ...view, lists: committed.lists, current: committed.current, offer: committed.offer };
         }
         // #24（7o）：选取器的说明只绑那一次选取器动作，不许常驻面板底部。
         // 判据是这一轮命令成功（result.ok === true）—— effect.kind === 'hint'（空列表）也算成功，

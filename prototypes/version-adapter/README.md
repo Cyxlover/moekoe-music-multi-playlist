@@ -15,7 +15,7 @@
 | 主窗口形态 | `file://…/resources/app.asar/dist/index.html`（mainnet 走 `mainWindow.loadFile`） |
 | 清单 `matches` | `http://127.0.0.1/*`、`file:///*/resources/app.asar/dist/index.html*` |
 | 权限 | 只有 `storage`。无 `host_permissions`、无 `web_accessible_resources`、无远程脚本 |
-| 插件名 / 版本 | 多播放列表 / 1.0.0 |
+| 插件名 / 版本 | 多播放列表 / 1.0.1 |
 
 插件在页面里先 `fetch` 上面那个前端脚本、算 SHA-256，与 `5a10f849…` 不符就直接拒绝适配（报错原文 `前端指纹不匹配：拒绝适配`），不会去猜内部对象结构。**换版本或换构建就停用**，不会拿着旧假设去改新版本的数据。`http://127.0.0.1/*` 只用于本地隔离夹具；真实客户端用的是那条 `file://` 匹配。
 
@@ -25,7 +25,7 @@
 
 1. 打开 MoeKoe Music 的插件管理界面，选「安装插件」，选中生成的 ZIP。
 2. 宿主把 ZIP 里唯一的顶层目录解压到 `<userData>/extensions/`，目录名就是 `moekoe-multi-playlist`（宿主会去掉目录名的 `-main` 后缀，本包不带这个后缀）。
-3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.0 / 在 MoeKoe Music 1.7.2 中保留五个播放列表……
+3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.1 / 在 MoeKoe Music 1.7.2 中保留五个播放列表……
 
 **方式二：手动解压**
 
@@ -50,7 +50,7 @@
 ```powershell
 cd prototypes/version-adapter
 npm run build:package -- --out C:\Users\USER\.codex\scratch\moekoe-package
-npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.0.zip
+npm run verify:package -- C:\Users\USER\.codex\scratch\moekoe-package\moekoe-multi-playlist-1.0.1.zip
 ```
 
 打包脚本拒绝把 ZIP 写进仓库；同样内容每次构建的 SHA-256 相同（见第 9 节）。

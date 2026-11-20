@@ -141,6 +141,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, positions = [0] }
           // 由 positions 决定。这正是 #18 要拦下的形状：光看这两项根本不算证据。
           ? (plays.push({ ...message.payload }), now = { ...message.payload }, playingNow = true, confirming = true, planIndex = 0,
             { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: true })
+          : message.action === 'activate-list-queue'
+            ? (songs.splice(0, songs.length, ...message.payload.items), { ok: true, queue: describedQueue() })
           : message.action === 'pause'
             ? (pauses.push(true), now = null, playingNow = false, confirming = false, { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: null, playing: false })
             : { ok: false, error: 'unsupported action' };
