@@ -466,6 +466,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.deepEqual(layout.collapse.hiddenSiblings, [], '收起后还有别的东西露在外面：' + layoutDump);
       assert.equal(layout.collapse.restored, 'false', '点把手没有展开回来：' + layoutDump);
       assert.ok(Math.abs(layout.collapse.expandedRectHeight - layout.rect.height) <= 1, '展开后的高度和收起前不一致：' + layoutDump);
+      assert.deepEqual(layout.collapse.keyboard, { collapsed: 'true', handled: true, focusedHandle: true }, layoutDump);
       // ---- 选取器浮层（#14）：宿主「播放全部」整份换队列之后才出现，确认之前一个列表都不写 ----
       const adopt = file.adopt;
       const adoptDump = JSON.stringify(adopt);
@@ -528,8 +529,9 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.deepEqual(adopt.viewAfter.lists, file.view.lists, '取消之后列表被改了：' + adoptDump);
       assert.equal(adopt.viewAfter.current, file.view.current, adoptDump);
       assert.equal(adopt.viewAfter.browsing, file.view.browsing, adoptDump);
-      // 关掉之后监听要摘掉：同一个 Esc 必须重新冒到替身监听器（宿主）那里。
-      assert.deepEqual(adopt.escAfter.reachedBubble, ['Escape'], '选取器关掉后 Esc 还是被吃掉了，document 上的监听没摘：' + JSON.stringify(adopt.escAfter));
+      assert.deepEqual(adopt.escAfter, {
+        before: 'false', collapsed: 'true', collapseReachedBubble: [], reachedBubble: ['Escape']
+      }, 'Esc 应按选取器、列表、宿主的顺序处理：' + JSON.stringify(adopt.escAfter));
       // #16 现场的真实形状：焦点根本不在弹窗上。换第二次队列、把焦点丢回 body 再按 Esc，
       // 依然要能关，且落到存储里一个字节都不变。
       assert.equal(adopt.reswap.ok, true, '第二次整份替换失败：' + adoptDump);
@@ -541,6 +543,13 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.ok(adopt.reclosed, '焦点在 body 时 Esc 没有关掉选取器：' + JSON.stringify({ reclosed: adopt.reclosed }));
       assert.equal(adopt.reclosed.active, false, '焦点在 body 时 Esc 之后选取器还开着：' + adoptDump);
       assert.equal(adopt.storeReclosed, adopt.storeBefore, '焦点在 body 时取消却写进了存储：' + adoptDump);
+      return;
+    }
+    if (scenario === 'lists-resume-next-metadata') {
+      assert.equal(result.metadataFollow.next, 'D');
+      assert.deepEqual(result.metadataFollow.display, {
+        artist: 'Fixture singer D', cover: true, visible: true, listScrolled: true, pageScroll: result.metadataFollow.pageScroll
+      });
       return;
     }
     if (scenario.startsWith('lists-resume-next')) {
@@ -1080,6 +1089,7 @@ test('retired: the isolated file session can reload an empty queue without attem
 test('the real extracted preload plus the host native next/previous channels drive the ordinary queue', { timeout: 90000 }, () => sessionTest('native-entry'));
 test('the playback bar advances through the restored plugin list while another list is browsed', { timeout: 60000 }, () => sessionTest('lists-resume-next'));
 test('restoring a plugin list resets the old shuffle indices and keeps shuffle enabled', { timeout: 60000 }, () => sessionTest('lists-resume-next-random'));
+test('native shuffle fills the playback bar and reveals the song in a long plugin list', { timeout: 60000 }, () => sessionTest('lists-resume-next-metadata'));
 test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
 test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
 test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));

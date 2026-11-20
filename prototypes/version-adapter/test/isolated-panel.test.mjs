@@ -284,7 +284,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
     ? (host?.signedOut
       ? { ok: false, kind: 'signed-out', error: '未登录' }
-      : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), playing: playingNow, position: sample() })
+      : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), currentMetadataMissing: now?.metadataMissing ?? null, playing: playingNow, position: sample() })
     : message.action === 'play'
       // playAcceptedOnly：宿主收下了调用、也答了 ok:true，但并没有真的开播。
       // 这正是 #15 的断网现场：kLoad 失败后宿主自己还在重试，current_song 一直不变，
@@ -657,6 +657,22 @@ test('a song the host changes by itself moves the playing row, without a refresh
   // 记录槽本来就是 null（每列表一格）；宿主换歌之后它必须还是 null —— 只有我们自己点歌、
   // 并且确认到真的出声之后才会写记录。
   assert.equal(ui.doc().accounts['900000001'].records[1], null, '没有产生播放记录');
+});
+
+test('a native change looks up a missing singer even when a legacy cover is cached', async () => {
+  const seed = followSeed();
+  seed.accounts['900000001'].current = 1;
+  const url = 'https://example.test/cached-cover.jpg';
+  const ui = await followPanel({
+    seed, covers: { B: { url, at: Date.now() } },
+    coverAnswer: () => ({ kind: 'missing', author: 'Singer B' })
+  });
+  ui.setCurrent({ hash: 'B', name: 'B', metadataMissing: { author: true, img: true } });
+  await ui.tick();
+  await ui.tick();
+  assert.deepEqual(ui.coverCalls, [{ hash: 'B', name: 'B' }]);
+  assert.deepEqual(ui.metadataFills, [{ accountId: '900000001', hash: 'B', author: 'Singer B', img: url }]);
+  assert.deepEqual(ui.plays, []);
 });
 
 // 反向：`current` 没变就什么都不许画。paint() 整块重建（500 首 ≥1500 节点），
@@ -1260,6 +1276,8 @@ async function injectTwice({ seed, signedOut = false } = {}) {
       : null),
     querySelectorAll: () => [],
     createElement: tag => node(tag),
+    addEventListener() {},
+    removeEventListener() {},
     body,
     documentElement: node('html')
   };
@@ -1534,7 +1552,7 @@ test('a burst of DOM changes inside 300ms produces exactly one observation', asy
 // #17 的现场：#16 在真客户端按 Esc 时看到的是 `escSeen: 1`（按键确实到了页面），但选取器没关。
 // 原因是键盘监听只挂在选取器自身上，而焦点从没进过选取器 —— 用户点完宿主的「播放全部」，
 // 焦点还留在宿主那一侧。元素级监听仍要保留（选取器自己的按键不许冒给宿主），但它单独存在时形同虚设。
-test('Escape pressed while the focus is still outside the picker cancels it, and the document listener is gone afterwards', async () => {
+test('Escape closes the picker first, then collapses the list and returns Escape to the host', async () => {
   const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }, { hash: 'B', name: 'B' }] } });
   const before = JSON.stringify(ui.doc());
   // 宿主 PlayerControl 在 document 上、冒泡阶段注册 keydown：照原样摆一个，看它会不会收到 Esc。
@@ -1571,10 +1589,12 @@ test('Escape pressed while the focus is still outside the picker cancels it, and
   assert.equal(adoptState(ui.box).active, false, 'Esc 必须等同点「取消」');
   assert.equal(JSON.stringify(ui.doc()), before, 'Esc 取消不许写任何列表、任何记录');
   assert.equal(named(ui.box, '已取消同步').length > 0, true, '取消要在面板上留一句「已取消同步」');
-  // 关闭时摘掉监听：此后 Esc 回到宿主手里，不再被插件吞掉。
-  assert.deepEqual(ui.dom.listeners.filter(entry => entry.name === 'keydown'), [], '弹窗关掉后要把 document 监听摘掉');
-  const after = press('Escape');
-  assert.equal(after.stopped, false, '关掉之后 Esc 归宿主');
+  assert.equal(ui.box.dataset.collapsed, 'false', '关闭选取器后列表继续展开');
+  assert.equal(press('Escape').stopped, true, '第二次 Esc 收起列表');
+  assert.equal(ui.box.dataset.collapsed, 'true');
+  assert.equal(ui.dom.activeElement.className, 'moekoe-panel__handle');
+  assert.deepEqual(ui.dom.listeners.filter(entry => entry.name === 'keydown'), [], '列表收起后移除监听');
+  assert.equal(press('Escape').stopped, false, '收起后 Esc 归宿主');
   assert.deepEqual(hostKeys, ['KeyX', 'Escape'], '关掉之后宿主要能收到 Esc');
   assert.equal(adoptState(ui.box).active, false);
 });

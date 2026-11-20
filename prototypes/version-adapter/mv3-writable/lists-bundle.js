@@ -1141,7 +1141,7 @@ function createLists({ capability, worker }) {
   // 别的来源打过去要么 200 + 空 image（写脏 7 天负缓存），要么把播放白拖到预算用完；
   // 这两种来源的封面由宿主自己的播放入口带（票面「不做」清单：不碰它们的元数据）。
   // 命中缓存时歌手也一起给出（#51）：缓存条目里的 singer 就是上一次 /privilege/lite 的答案。
-  async function coverFor(hash, name, source) {
+  async function coverFor(hash, name, source, needSinger = false) {
     if (source !== 'online') return null;
     const cached = cachedCover(hash);
     // #51 返工（真机 §7）：`{url:null}` 且没有 singer 的条目是旧版本写歪的「中毒」负缓存——
@@ -1149,7 +1149,7 @@ function createLists({ capability, worker }) {
     // 再查一次，取到就覆盖，失败时保留旧记录。
     // 带 singer 的负缓存不在此列：那是接口明确给出的歌手，没有理由再问一遍。
     const poisoned = cached !== null && cached.url === null && !cached.singer;
-    if (cached?.partial) {
+    if (cached && (cached.partial || (needSinger && !cached.singer))) {
       const lease = currentLease();
       const fetched = await fetchCover(hash, name, cached);
       if (!lease || lease.id !== accountId || lease.generation !== generation) return null;
@@ -1238,6 +1238,7 @@ function createLists({ capability, worker }) {
         ? { count: ready.firstImport.count, skipped: ready.firstImport.skipped, truncated: ready.firstImport.truncated ?? 0, hint: ready.firstImport.hint ?? null }
         : null,
       playing: snapshot ? snapshot.playing === true : null,
+      currentMetadataMissing: snapshot?.currentMetadataMissing ?? null,
       currentSong: snapshot && snapshot.current ? snapshot.current : null,
       // 待用户决定的整体替换：面板据此决定要不要弹选取器。只描述事实与当时的租约，
       // 用户不点确认就什么都不会发生（要求 1）。
@@ -1497,6 +1498,12 @@ function createLists({ capability, worker }) {
         noteQueue();
         return view(snapshot);
       } catch (error) { return failed(error); }
+    },
+    async currentListCover(song, needSinger) {
+      // Native playback can also come from outside the plugin. Only look up
+      // metadata for an online song that belongs to the current plugin list.
+      try { session.selectSong(session.current(), song, session.lease()); } catch { return null; }
+      return coverFor(song.hash, song.name, song.source, needSinger);
     },
     // 用户选定之后：整份覆盖那**一个**列表，其余四个与当前/浏览列表一概不动（要求 3）。
     // 先按弹出时的租约对账再取快照，快照发现账号变了也再对一次：两处都不许把旧账号的选择写进新账号（要求 8）。

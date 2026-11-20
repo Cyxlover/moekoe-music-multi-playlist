@@ -109,6 +109,8 @@ async function mounted({ queue = [{ hash: 'A', name: 'A' }], seed } = {}) {
     documentElement: node('html'),
     querySelector: () => null,
     createElement: (tag) => (tag === 'aside' ? box : node(tag)),
+    addEventListener() {},
+    removeEventListener() {},
     body: { append() {} }
   };
   vm.runInNewContext(PANEL, {

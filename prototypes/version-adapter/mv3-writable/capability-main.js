@@ -659,13 +659,20 @@ const position = () => {
     return Number.isFinite(value) && value >= 0 ? value : null;
   } catch { return null; }
 };
-const summary = (host, rawQueue = host.rawQueue()) => ({
-  accountId: host.account().id,
-  queue: rawQueue.map(entry => describeSong(entry)),
-  current: current(host),
-  playing: unref(host.player.playing) === true,
-  position: position()
-});
+const summary = (host, rawQueue = host.rawQueue()) => {
+  const identity = current(host);
+  const playingSong = unref(host.player.currentSong);
+  return {
+    accountId: host.account().id,
+    queue: rawQueue.map(entry => describeSong(entry)),
+    current: identity,
+    currentMetadataMissing: identity?.source === 'online'
+      ? { author: !authorOf(playingSong), img: !coverOf(playingSong) }
+      : null,
+    playing: unref(host.player.playing) === true,
+    position: position()
+  };
+};
 
 // Only explicit queue adoption needs public display fields across worlds. The
 // regular polling snapshot stays unchanged and never carries raw host objects.

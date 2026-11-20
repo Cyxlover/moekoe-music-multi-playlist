@@ -104,7 +104,11 @@
   box.append(label, hint, rows, songs, nameInput, renameButton, refreshButton, output, collapseButton, handle, adoptBox);
 
   // 收起/展开：只切 data-collapsed，全部显隐由 panel.css 决定。收起后留下的就是 handle 那个按钮。
-  const setCollapsed = collapsed => { box.dataset.collapsed = collapsed ? 'true' : 'false'; };
+  const setCollapsed = collapsed => {
+    box.dataset.collapsed = collapsed ? 'true' : 'false';
+    bindDocumentKeys(!collapsed || Boolean(adoptOffer));
+    if (!collapsed) revealPlayingRow();
+  };
   collapseButton.addEventListener('click', () => setCollapsed(true));
   handle.addEventListener('click', () => setCollapsed(false));
 
@@ -308,6 +312,8 @@
 
   // 正在播放的那一条：只显示播放标记，不给删除按钮（规格 17）。
   const identityOf = item => item ? item.source + ':' + item.id : null;
+  const metadataKey = (accountId, item) => item ? accountId + ':' + identityOf(item) : null;
+  let lastMetadataTrack = null;
   // 会话层给的 currentSong 就是 describeSong 的形状（source/id/hash/name，见 isolated-lists.mjs:102）。
   // 点歌成功后就地更新当前曲时保持同一形状：identityOf 认的是 source + ':' + id，
   // 所以 id 必须原样带上（不是 hash），否则高亮认不出这一行。
@@ -328,7 +334,18 @@
   // 会话层的 saveError 对同一账号本来就是粘性的，每次 view.save 都会照实带出来。
   let playProblem = '';
 
-  const paint = () => {
+  let playingRow = null;
+  function revealPlayingRow() {
+    if (!playingRow || view.browsing !== view.current || box.dataset.collapsed === 'true' || !(songs.clientHeight > 0)) return;
+    const row = playingRow.getBoundingClientRect();
+    const top = songs.getBoundingClientRect().top + songs.clientTop;
+    const bottom = top + songs.clientHeight;
+    // Adjust only the song pane. scrollIntoView can move the MoeKoe page too.
+    if (row.top < top) songs.scrollTop += row.top - top;
+    else if (row.bottom > bottom) songs.scrollTop += row.bottom - bottom;
+  }
+
+  const paint = (reveal = false) => {
     if (!view || view.ok !== true) return;
     const playing = playingIdentity();
     rows.replaceChildren(...view.lists.map(list => {
@@ -355,6 +372,7 @@
       row.append(name, resume, clear);
       return row;
     }));
+    playingRow = null;
     songs.replaceChildren(...view.items.map((item, position) => {
       const row = document.createElement('div');
       const button = document.createElement('button');
@@ -375,6 +393,7 @@
       });
       row.append(button);
       if (isPlaying) {
+        playingRow = row;
         const badge = document.createElement('span');
         badge.textContent = '正在播放';
         row.append(badge);
@@ -387,6 +406,7 @@
       }
       return row;
     }));
+    if (reveal) revealPlayingRow();
     // 保存失败与播放失败都必须让用户看见理由，而不是静默丢掉一次写入或一次点击。
     // 失败时条目照旧留在列表里（本层从不在失败路径删条目），用户可以从头再来。
     // 提示优先级：失败 > 保存失败 > 选取器刚给出的结果 > 首次导入（一次性提示，不该把
@@ -495,6 +515,8 @@
       // 「刚才那一下是不是一次播放尝试」—— 是的话状态行也得跟着说实话。
       let requested = null;
       try {
+        const previousSong = playingIdentity();
+        const previousBrowsing = view?.browsing;
         const result = await next();
         if (result.ok !== true) {
           box.dataset.view = JSON.stringify(result);
@@ -552,13 +574,15 @@
         }
         if (committed?.ok === true) {
           view = { ...view, lists: committed.lists, current: committed.current, offer: committed.offer };
+          // Explicit playback already does the metadata lookup in perform().
+          lastMetadataTrack = metadataKey(view.accountId, view.currentSong);
         }
         // #24（7o）：选取器的说明只绑那一次选取器动作，不许常驻面板底部。
         // 判据是这一轮命令成功（result.ok === true）—— effect.kind === 'hint'（空列表）也算成功，
         // 所以「点空列表」同样会清掉上一轮的「已取消同步」，这是刻意的（用例里钉死了）。
         // 只清这两位：view.effect / view.save 属于失败事实，一个字段都不许在这里动。
         if (!keepAdopt) { adoptProblem = ''; adoptNotice = ''; }
-        paint();
+        paint(effect?.kind === 'play' || previousSong !== playingIdentity() || previousBrowsing !== view.browsing);
         publishView();
         return view;
       } catch (error) {
@@ -637,15 +661,21 @@
   // 于是元素级监听收不到那次 Esc（#16 真机现场 escSeen:1）。所以再挂一层 document 级监听，
   // 且必须挂在**捕获阶段**：宿主的 PlayerControl 是在 document 上按冒泡阶段注册的，
   // 冒泡阶段同处 document 时只能靠注册先后取胜，捕获阶段则必然先跑。
-  // 只处理 Esc：别的键一概不拦，宿主的播放快捷键照常。
+  // 先关闭承接选取器，再收起列表浮层。右键子菜单自己处理 Esc。
   const documentKeydown = event => {
     const code = event.code || event.key;
-    if (code !== 'Escape' && code !== 'Esc') return;
+    if ((code !== 'Escape' && code !== 'Esc') || event.isComposing || event.defaultPrevented) return;
+    if (!adoptOffer && event.target?.closest?.('[data-moekoe-online-menu]')) return;
     event.stopPropagation();
     if (typeof event.preventDefault === 'function') event.preventDefault();
-    closeAdopt(true);
+    if (event.repeat) return;
+    if (adoptOffer) closeAdopt(true);
+    else {
+      setCollapsed(true);
+      handle.focus();
+    }
   };
-  // 弹窗开着才挂，关掉就摘：不留常驻的全局键盘监听，宿主之后收到的 Esc 不再被插件吞掉。
+  // 列表展开或选取器开启时监听，收起后把 Esc 交回宿主。
   let documentBound = false;
   const bindDocumentKeys = on => {
     if (on === documentBound) return;
@@ -661,7 +691,7 @@
     // #17：弹出来就把焦点抢过来（先取消 hidden 再聚焦，隐藏元素聚焦无效）。
     // 元素级监听只覆盖「焦点已经在选取器里」，document 级监听才覆盖「焦点还在宿主那边」。
     if (active && !wasActive && typeof adoptBox.focus === 'function') adoptBox.focus();
-    bindDocumentKeys(active);
+    bindDocumentKeys(active || box.dataset.collapsed !== 'true');
     adoptRows.replaceChildren(...(active && Array.isArray(view?.lists) ? view.lists.map(list => {
       const row = document.createElement('button');
       row.type = 'button';
@@ -814,7 +844,7 @@
   // 自己点歌的那一刻，用户必须先点一次「刷新」才看得见高亮跟过去。
   // 这里用**同一轮 queueOffer 已经拿回来的那份快照**（能力层本来就在里面回 current，
   // 见 capability-main.js:469 → current(host) → unref(host.player.currentSong)），
-  // 不再多发一次能力调用，也**只动显示**：不写存储、不写播放记录、不动当前列表与浏览位置。
+  // 同一个快照驱动高亮和滚动。在线歌曲缺资料时按需补齐播放栏。
   // 身份按 source + ':' + id 认（identityOf），不是 hash：同一首歌在宿主里可能有两个 hash
   // （FileHash / HQFileHash，见 ticket-7k-real-client-round.md 的对表陷阱）。
   const followHostSong = seen => {
@@ -830,10 +860,20 @@
     if (before === after) return false;
     // 当前曲变空（宿主停止播放）时同样是「变了」：清掉标记，不留上一首的名字。
     view = { ...view, currentSong: next ? describeItem(next) : null };
-    paint();
+    paint(true);
     publishView();
     return true;
   };
+  function followHostMetadata(seen) {
+    const song = seen.accountId === view.accountId ? seen.currentSong : null;
+    const key = metadataKey(seen.accountId, song);
+    if (key === lastMetadataTrack) return;
+    lastMetadataTrack = key;
+    const missing = seen.currentMetadataMissing;
+    if (song?.source === 'online' && (missing?.author || missing?.img)) {
+      void applyLateCover(ui.currentListCover(song, missing.author), song, ui.lease()).catch(() => {});
+    }
+  }
   const queueTick = async () => {
     if (closed || !ui || !view || view.ok !== true) return;
     // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
@@ -849,7 +889,10 @@
       const seen = await ui.queueOffer();
       if (closed || seen.ok !== true) return;
       // 只采信「发起之后一条命令都没开始过」的观测（命令在飞同样跳过）。
-      if (epoch === commandEpoch) followHostSong(seen);
+      if (epoch === commandEpoch && commandDepth === 0) {
+        followHostSong(seen);
+        followHostMetadata(seen);
+      }
       if (seen.offer) {
         // 新的一次整体替换：上一轮留下的「被拒说明 / 取消回执」都不该跟着弹出来（#24 验收 4）。
         // 作废的那一份（#21）不算新事件：它的应答迟到落地时，面板上那句「已取消同步」必须留着。
@@ -1053,7 +1096,7 @@
     // Worker 对每个动作都要求合法账号标识，所以探活也要带上当前账号。
     const answer = await probe();
     mount();
-    paint();
+    paint(true);
     paintAdopt();
     observer.observe(document.body, { childList: true, subtree: true });
     // 刚接管时先看一眼：宿主可能在本层起来之前就已经把队列换掉了。
@@ -1071,6 +1114,7 @@
 
   window.addEventListener('pagehide', async () => {
     closed = true;
+    bindDocumentKeys(false);
     if (timer) clearTimeout(timer);
     if (mutationTimer !== null) { clearTimeout(mutationTimer); mutationTimer = null; }
     // 菜单上下文的重试等待也要停：页面都要走了，再醒来只会往一个已卸载的菜单上挂东西。

@@ -17,6 +17,7 @@
   if (!(resumed && accountReload)) localStorage.setItem('MoeData', JSON.stringify({ UserInfo: signedOut ? null : user, Device: {}, Config: {} }));
   if (!resumed) localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
     { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
+    ...(location.search.includes('metadata-follow=1') ? Array.from({ length: 40 }, (_, index) => ({ hash: 'filler-' + index, name: 'Filler ' + index })) : []),
     { id: 2, hash: 'D', name: 'D', author: 'fixture', timeLength: 1200 }
   ] : [
     { hash: 'PROTO_ONLINE_A', name: '原型在线曲目', author: '测试', timeLength: 60 },
@@ -60,6 +61,9 @@
   if (!realPreload) window.kugouapi = {
     async request(route, payload) {
       state.requests.push(String(route).split('?')[0]);
+      if (location.search.includes('metadata-follow=1') && route === '/privilege/lite?hash=D') {
+        return { status: 200, body: { status: 1, data: [{ singername: 'Fixture singer D', info: { image: location.origin + '/assets/images/ico.png?metadata=D' } }] } };
+      }
       if (location.protocol === 'file:' && ['/privilege/lite', '/song/url'].includes(String(route).split('?')[0]) && ['TARGET_D', 'OLD_B'].includes(payload?.params?.hash)) state.fixturePreparedHashes.push(payload.params.hash);
       if (playback && String(route).split('?')[0] === '/user/cloud/url' && ['CLOUD_X', 'A'].includes(payload?.params?.hash)) {
         // 云盘解析可以被夹具挂住，好在「请求在途」的窗口里切换账号：这是云盘代次绑定的唯一观察方式。

@@ -77,7 +77,8 @@ app.whenReady().then(async () => {
   win.webContents.on('console-message', event => { if (event?.message && consoleLog.length < 40) consoleLog.push(String(event.message).slice(0, 300)); });
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
-  const search = resumeNext ? `?playback=1&tone=long&mode=${scenario0.endsWith('-random') ? 0 : 3}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
+  const metadataFollow = scenario0 === 'lists-resume-next-metadata';
+  const search = resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
   // #35：歌词窗口是同一个 dist/index.html 只多一个 hash（appServices.js:239-240 的 loadFile(…, { hash: 'lyrics' })），
   // 所以这个场景的差别就是 URL 尾巴——同一份扩展、同一个页面、只换 hash。
@@ -337,6 +338,10 @@ app.whenReady().then(async () => {
         result.collapse.restored = panel.dataset.collapsed;
         const expanded = box(panel);
         result.collapse.expandedRectHeight = expanded ? expanded.height : null;
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+        document.body.dispatchEvent(escape);
+        result.collapse.keyboard = { collapsed: panel.dataset.collapsed, handled: escape.defaultPrevented, focusedHandle: document.activeElement === handle };
+        handle.click();
       }
       return result;
     })()`);
@@ -446,13 +451,21 @@ app.whenReady().then(async () => {
     const adoptViewAfter = await waitFor(async () => readData('view'));
     const adoptStoreAfter = await run(`(() => { try { return localStorage.getItem('moekoe-multi-playlist:lists'); } catch { return null; } })()`);
     const adoptHintAfter = await run(`(() => { const node = ${badge}; const hint = node && node.querySelector('.moekoe-panel__hint'); return hint ? String(hint.textContent || '') : null; })()`);
-    // 关掉之后 document 上那条监听必须已经摘掉：同一个 Esc 要重新冒到替身（宿主）那里。
+    // 选取器关闭后，Esc 先收起主列表。列表收起后，下一次 Esc 才交回宿主。
     const adoptEscAfter = await run(`(() => {
+      const panel = ${badge};
       const seen = [];
       const stand = event => { seen.push(String(event.code || event.key || '')); };
       document.addEventListener('keydown', stand);
-      try { window.__t17Press('Escape'); } finally { document.removeEventListener('keydown', stand); document.removeEventListener('keydown', window.__t17Stand); }
-      return { reachedBubble: seen.slice() };
+      try {
+        const before = panel.dataset.collapsed;
+        window.__t17Press('Escape');
+        const collapsed = panel.dataset.collapsed;
+        const collapseReachedBubble = seen.slice();
+        window.__t17Press('Escape');
+        panel.querySelector('.moekoe-panel__handle').click();
+        return { before, collapsed, collapseReachedBubble, reachedBubble: seen.slice() };
+      } finally { document.removeEventListener('keydown', stand); document.removeEventListener('keydown', window.__t17Stand); }
     })()`);
     // #16 现场的真实形状：焦点根本不在弹窗上（用户没点过它）。再换一次队列把选取器叫出来，
     // 把焦点挪到 body 再按 Esc —— 仍然要能关，写操作仍然是零。
@@ -998,6 +1011,30 @@ app.whenReady().then(async () => {
       const resumed = await viewWhen(value => ['play', 'failed'].includes(value.effect?.kind));
       if (resumed.effect.kind === 'failed') throw new Error(JSON.stringify(resumed.effect));
       const queue = await run('window.__listsProbe.queue()');
+      if (metadataFollow) {
+        await clickName(0);
+        await viewWhen(value => value.browsing === 0);
+        const pageScroll = await run('document.scrollingElement.scrollTop');
+        const next = await press('下一首', 0.999);
+        await viewWhen(value => value.currentSong?.hash === 'D');
+        await delay(500);
+        const display = await run(`(() => {
+          const list = ${panel}.querySelector('.moekoe-panel__songs');
+          const playingRow = [...list.children].find(row => row.textContent.includes('（正在播放）'));
+          const viewport = list.getBoundingClientRect();
+          const row = playingRow.getBoundingClientRect();
+          const cover = document.querySelector('.album-art img');
+          return {
+            artist: document.querySelector('.song-info .artist')?.textContent,
+            cover: cover?.src.includes('metadata=D') === true && cover.naturalWidth > 0,
+            visible: row.top >= viewport.top && row.bottom <= viewport.bottom,
+            listScrolled: list.scrollTop > 0,
+            pageScroll: document.scrollingElement.scrollTop
+          };
+        })()`);
+        process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ metadataFollow: { next, pageScroll, display } }) + '\n');
+        win.destroy(); app.quit(); return;
+      }
       await clickName(1);
       await viewWhen(value => value.browsing === 1);
       const next = await press(random ? '上一首' : '下一首', 0.75);
