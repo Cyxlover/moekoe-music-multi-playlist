@@ -68,7 +68,8 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   const scenario0 = process.env.MOEKOE_TEST_SCENARIO || '';
   const resumeNext = scenario0.startsWith('lists-resume-next');
-  if (nativePlayback || resumeNext) win.webContents.setAudioMuted(true);
+  const naturalMetadata = scenario0 === 'lists-natural-metadata';
+  if (nativePlayback || resumeNext || naturalMetadata) win.webContents.setAudioMuted(true);
   if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
     win.webContents.on('console-message', event => { if (event?.message) process.stderr.write('RENDERER ' + event.message + '\n'); });
     win.webContents.on('preload-error', (_event, preloadPath, error) => process.stderr.write('PRELOAD ' + preloadPath + ' ' + (error?.stack || error) + '\n'));
@@ -78,7 +79,7 @@ app.whenReady().then(async () => {
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
   const metadataFollow = scenario0 === 'lists-resume-next-metadata';
-  const search = resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
+  const search = naturalMetadata ? '?playback=1&natural-metadata=1' : resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
   // #35：歌词窗口是同一个 dist/index.html 只多一个 hash（appServices.js:239-240 的 loadFile(…, { hash: 'lyrics' })），
   // 所以这个场景的差别就是 URL 尾巴——同一份扩展、同一个页面、只换 hash。
@@ -574,7 +575,7 @@ app.whenReady().then(async () => {
       node.click(); return true;
     })()`);
     // 页面世界自己的读法：与 #2 的 current()/playing() 同一读法（adapter 的 player 字段是 ref，要 unref）。
-    await run(`(async () => {
+    const installListsProbe = () => run(`(async () => {
       const m = await import('/adapter.mjs');
       const bytes = url => new Promise((resolve, reject) => {
         const request = new XMLHttpRequest(); request.open('GET', url); request.responseType = 'arraybuffer';
@@ -586,7 +587,7 @@ app.whenReady().then(async () => {
         current: () => (m.unref(host.player.currentSong) || {}).hash || null,
         playing: () => m.unref(host.player.playing) === true,
         queue: () => host.rawQueue().map(song => song.hash || song.cacheKey || song.fileid || ''),
-        play: hash => host.player.addSongToQueue(hash, hash, '', 'fixture'),
+        play: (hash, author = 'fixture') => host.player.addSongToQueue(hash, hash, '', author),
         switchAccount: userid => host.auth.setData({ UserInfo: { userid, nickname: 'synthetic ' + userid } }),
         account: () => host.account(),
         setQueue: items => host.queue.setQueue(items),
@@ -615,6 +616,28 @@ app.whenReady().then(async () => {
       };
       return true;
     })()`);
+    await installListsProbe();
+    if (naturalMetadata) {
+      await waitFor(panelReady);
+      await run("window.__listsProbe.play('A')");
+      const ends = await waitFor(async () => {
+        const seen = await run('window.__prototypeSandbox.naturalEnds');
+        return seen.length >= 4 ? seen : null;
+      });
+      const requests = await run('window.__prototypeSandbox.metadataRequests');
+      const writes = await run('window.__prototypeSandbox.metadataWrites');
+      let refreshed = null;
+      if (!ends.find(song => song.hash === 'C')?.cover) {
+        await win.loadURL(`http://127.0.0.1:${port}/fixture/${search}`);
+        await installListsProbe();
+        await waitFor(panelReady);
+        await run("window.__listsProbe.play('C', '')");
+        const end = await waitFor(async () => (await run('window.__prototypeSandbox.naturalEnds'))[0]);
+        refreshed = { end, requests: await run('window.__prototypeSandbox.metadataRequests'), writes: await run('window.__prototypeSandbox.metadataWrites') };
+      }
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ naturalMetadata: { ends, requests, writes, refreshed } }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
     const started = [];
     win.webContents.on('media-started-playing', () => { started.push(run('window.__listsProbe ? window.__listsProbe.current() : null')); });
     const startedHashes = () => Promise.all(started);

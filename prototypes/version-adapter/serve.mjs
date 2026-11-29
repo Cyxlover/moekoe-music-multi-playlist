@@ -42,6 +42,10 @@ longTone.write('RIFF', 0); longTone.writeUInt32LE(longTone.length - 8, 4); longT
 longTone.writeUInt32LE(16, 16); longTone.writeUInt16LE(1, 20); longTone.writeUInt16LE(1, 22);
 longTone.writeUInt32LE(22050, 24); longTone.writeUInt32LE(22050, 28); longTone.writeUInt16LE(1, 32); longTone.writeUInt16LE(8, 34);
 longTone.write('data', 36); longTone.writeUInt32LE(longSamples, 40);
+const mediumTone = Buffer.alloc(44 + 2 * samples, 128);
+tone.copy(mediumTone, 0, 0, 44);
+mediumTone.writeUInt32LE(mediumTone.length - 8, 4);
+mediumTone.writeUInt32LE(mediumTone.length - 44, 40);
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const requestedName = decodeURIComponent(url.pathname);
@@ -64,7 +68,8 @@ const server = http.createServer((req, res) => {
     held.clear(); res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ released: count, cancelled: cancelledHolds }));
   }
   if (name === '/fixture-tone.wav' && ['A', 'B', 'C', 'D', 'CLOUD_X'].includes(url.searchParams.get('track'))) {
-    const body = url.searchParams.get('tone') === 'long' ? longTone : tone;
+    const length = url.searchParams.get('tone');
+    const body = length === 'long' ? longTone : length === 'medium' ? mediumTone : tone;
     res.setHeader('Content-Type', 'audio/wav'); res.setHeader('Content-Length', body.length); return res.end(body);
   }
   if (name === '/build.json') {

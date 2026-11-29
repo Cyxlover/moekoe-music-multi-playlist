@@ -675,6 +675,34 @@ test('a native change looks up a missing singer even when a legacy cover is cach
   assert.deepEqual(ui.plays, []);
 });
 
+test('a persistent metadata failure gets one retry while the same song remains current', async () => {
+  const seed = followSeed();
+  seed.accounts['900000001'].current = 1;
+  const ui = await followPanel({ seed, coverAnswer: () => ({ kind: 'failed' }) });
+  ui.setCurrent({ hash: 'B', name: 'B', metadataMissing: { author: true, img: true } });
+  await ui.tick();
+  await ui.tick();
+  assert.deepEqual(ui.coverCalls.map(call => call.hash), ['B', 'B']);
+  assert.deepEqual(ui.metadataFills, []);
+  assert.deepEqual(ui.plays, []);
+});
+
+test('a failed lookup is not retried after native playback advances without a panel observation', async () => {
+  const seed = followSeed();
+  seed.accounts['900000001'].current = 1;
+  const ui = await followPanel({ seed, coverAnswer: () => ({ kind: 'failed' }) });
+  ui.holdCover();
+  ui.setCurrent({ hash: 'B', name: 'B', metadataMissing: { author: true, img: true } });
+  await ui.tick();
+  assert.deepEqual(ui.coverCalls.map(call => call.hash), ['B']);
+  ui.setCurrent({ hash: 'C', name: 'C', metadataMissing: { author: true, img: true } });
+  ui.releaseCover();
+  await ui.flush();
+  assert.equal(view(ui.box).currentSong.hash, 'B', 'the panel has not observed the change yet');
+  assert.deepEqual(ui.coverCalls.map(call => call.hash), ['B']);
+  assert.deepEqual(ui.metadataFills, []);
+});
+
 // 反向：`current` 没变就什么都不许画。paint() 整块重建（500 首 ≥1500 节点），
 // 而 queueTick 跟着宿主的 DOM 变化跑，一秒能来好几次 —— 每轮无条件重画会把面板拖死。
 // 这里直接数 `songs.replaceChildren` 的调用次数，等于数 paint() 被叫了几次。

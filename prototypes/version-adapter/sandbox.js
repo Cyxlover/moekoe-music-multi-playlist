@@ -5,6 +5,21 @@
   const state = window.__prototypeSandbox;
   state.fixturePreparedHashes = [];
   const playback = new URLSearchParams(location.search).get('playback') === '1';
+  const naturalMetadata = new URLSearchParams(location.search).get('natural-metadata') === '1';
+  if (naturalMetadata) {
+    state.metadataRequests = [];
+    state.naturalEnds = [];
+    state.metadataWrites = [];
+    const pending = new Map();
+    window.addEventListener('message', ({ data }) => {
+      if (data?.channel === 'moekoe-capability-request' && data.action === 'fill-current-metadata') {
+        pending.set(data.id, data.payload.hash);
+      } else if (data?.channel === 'moekoe-capability-response' && pending.has(data.id)) {
+        state.metadataWrites.push({ hash: pending.get(data.id), applied: data.result?.applied === true });
+        pending.delete(data.id);
+      }
+    });
+  }
   const accountReload = new URLSearchParams(location.search).get('account_reload') === '1';
   const resumed = (playback || location.protocol === 'file:') && sessionStorage.getItem('moekoe-fixture-reloaded') === 'yes';
   if (playback) state.mediaAttempts = null; // Playback is observed by the Electron media event, not a prototype hook.
@@ -17,8 +32,9 @@
   if (!(resumed && accountReload)) localStorage.setItem('MoeData', JSON.stringify({ UserInfo: signedOut ? null : user, Device: {}, Config: {} }));
   if (!resumed) localStorage.setItem('MusicQueue', JSON.stringify({ queue: playback ? [
     { id: 1, hash: 'A', name: 'A', author: 'fixture', timeLength: 1200 },
+    ...(naturalMetadata ? ['B', 'C'].map(hash => ({ hash, name: hash })) : []),
     ...(location.search.includes('metadata-follow=1') ? Array.from({ length: 40 }, (_, index) => ({ hash: 'filler-' + index, name: 'Filler ' + index })) : []),
-    { id: 2, hash: 'D', name: 'D', author: 'fixture', timeLength: 1200 }
+    { id: 2, hash: 'D', name: 'D', author: naturalMetadata ? '' : 'fixture', timeLength: 1200 }
   ] : [
     { hash: 'PROTO_ONLINE_A', name: '原型在线曲目', author: '测试', timeLength: 60 },
     { hash: 'PROTO_LOCAL_A', cacheKey: 'fixture/local-a', relativePath: 'fixture-a.mp3', folderId: 'fixture-folder', name: '原型本地曲目', isLocal: true, timeLength: 70 },
@@ -48,7 +64,7 @@
   // The real extracted preload (contextBridge) may already own these globals. Only synthesise
   // them when it is absent, so a real-preload session keeps the genuine IPC surface.
   // A long fixture keeps "the press started this song" distinguishable from "the song ended".
-  const toneSuffix = location.search.includes('tone=long') ? '&tone=long' : '';
+  const toneSuffix = naturalMetadata ? '&tone=medium' : location.search.includes('tone=long') ? '&tone=long' : '';
   // file 页没有 authority 可拼绝对地址（location.origin 是 'null'），只能相对当前文档取，
   // 夹具把 fixture-tone.wav 放在 index.html 旁边。
   const toneBase = location.protocol === 'file:' ? './fixture-tone.wav' : `${location.origin}/fixture-tone.wav`;
@@ -61,6 +77,14 @@
   if (!realPreload) window.kugouapi = {
     async request(route, payload) {
       state.requests.push(String(route).split('?')[0]);
+      if (naturalMetadata && /^\/privilege\/lite\?hash=[BCD]$/.test(route)) {
+        const hash = route.at(-1);
+        const failed = hash === 'C' && !sessionStorage.getItem('fixture-c-failed');
+        if (failed) sessionStorage.setItem('fixture-c-failed', 'yes');
+        const status = failed ? 503 : 200;
+        state.metadataRequests.push({ hash, status });
+        return { status, body: { status: failed ? 0 : 1, data: [{ singername: 'Fixture singer ' + hash, info: { image: location.origin + '/assets/images/ico.png?metadata=' + hash } }] } };
+      }
       if (location.search.includes('metadata-follow=1') && route === '/privilege/lite?hash=D') {
         return { status: 200, body: { status: 1, data: [{ singername: 'Fixture singer D', info: { image: location.origin + '/assets/images/ico.png?metadata=D' } }] } };
       }
@@ -108,7 +132,20 @@
     state.mediaElements = [];
     const nativePlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function (...args) {
-      if (!state.mediaElements.includes(this)) state.mediaElements.push(this);
+      if (!state.mediaElements.includes(this)) {
+        state.mediaElements.push(this);
+        if (naturalMetadata) this.addEventListener('ended', () => {
+          const hash = new URL(this.currentSrc).searchParams.get('track');
+          const panel = document.querySelector('[data-moekoe-writable]');
+          const cover = document.querySelector('.album-art img');
+          state.naturalEnds.push({
+            hash,
+            observed: JSON.parse(panel?.dataset.view || '{}').currentSong?.hash ?? null,
+            artist: document.querySelector('.song-info .artist')?.textContent ?? null,
+            cover: cover?.src.endsWith('metadata=' + hash) === true && cover.naturalWidth > 0
+          });
+        }, { capture: true });
+      }
       return nativePlay.apply(this, args);
     };
   }

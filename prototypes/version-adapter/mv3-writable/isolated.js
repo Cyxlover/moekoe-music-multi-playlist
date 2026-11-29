@@ -871,7 +871,18 @@
     lastMetadataTrack = key;
     const missing = seen.currentMetadataMissing;
     if (song?.source === 'online' && (missing?.author || missing?.img)) {
-      void applyLateCover(ui.currentListCover(song, missing.author), song, ui.lease()).catch(() => {});
+      const lease = ui.lease();
+      const retry = async () => {
+        await delay(350);
+        if (closed || lastMetadataTrack !== key) return false;
+        // DOM observation can lag a native track change. Read the live song
+        // before issuing the retry rather than relying on the last rendered row.
+        const snapshot = await capability('snapshot').catch(() => null);
+        return !closed && snapshot?.ok === true && snapshot.accountId === lease?.id &&
+          snapshot.current?.source === song.source && snapshot.current.hash === song.hash &&
+          Boolean(snapshot.currentMetadataMissing?.author || snapshot.currentMetadataMissing?.img);
+      };
+      void applyLateCover(ui.currentListCover(song, missing.author, retry), song, lease).catch(() => {});
     }
   }
   const queueTick = async () => {

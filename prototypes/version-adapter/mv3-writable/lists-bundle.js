@@ -1119,17 +1119,24 @@ function createLists({ capability, worker }) {
   // 规范化歌手名，取图本来就要发这一次请求，歌手是**顺手**带回的，不额外发第二遍。
   // 只有「明确说没有」（kind === 'missing'）才写负缓存；超时、抛错、ok:false 一律不写——
   // 那些情形分不清是服务器抽风还是真没有，写下去会让这首歌 7 天内都不再被问一次。
-  async function fetchCover(hash, name, cached = null) {
+  async function fetchCover(hash, name, cached = null, retry = null) {
     const owner = accountId;
     const ownerGeneration = generation;
-    let answer = null;
+    const sameOwner = () => accountId === owner && generation === ownerGeneration;
     // 桥超时或出错不能当成缺资料。仅有效响应能写缓存。
-    try { answer = await capability('cover', { hash, name }); } catch { return null; }
+    const request = async () => {
+      try { return await capability('cover', { hash, name }); } catch { return null; }
+    };
+    const usable = answer => answer?.ok === true &&
+      (answer.kind === 'missing' || (answer.kind === 'cover' && typeof answer.url === 'string'));
+    let answer = await request();
+    if (!usable(answer) && sameOwner() && retry && await retry() && sameOwner()) {
+      answer = await request();
+    }
     // 中途换了账号：这次结果属于上一个账号的上下文，直接作废。
-    if (accountId !== owner || generation !== ownerGeneration) return null;
-    if (!answer || answer.ok !== true) return null;
-    const hasCover = answer.kind === 'cover' && typeof answer.url === 'string';
-    if (!hasCover && answer.kind !== 'missing') return null;
+    if (!sameOwner()) return null;
+    if (!usable(answer)) return null;
+    const hasCover = answer.kind === 'cover';
     const singer = cached?.singer ?? (typeof answer.author === 'string' && answer.author !== '' ? answer.author : null);
     const url = cached?.url ?? (hasCover ? answer.url : null);
     void remember(hash, url, singer ?? undefined);
@@ -1141,7 +1148,7 @@ function createLists({ capability, worker }) {
   // 别的来源打过去要么 200 + 空 image（写脏 7 天负缓存），要么把播放白拖到预算用完；
   // 这两种来源的封面由宿主自己的播放入口带（票面「不做」清单：不碰它们的元数据）。
   // 命中缓存时歌手也一起给出（#51）：缓存条目里的 singer 就是上一次 /privilege/lite 的答案。
-  async function coverFor(hash, name, source, needSinger = false) {
+  async function coverFor(hash, name, source, needSinger = false, retry = null) {
     if (source !== 'online') return null;
     const cached = cachedCover(hash);
     // #51 返工（真机 §7）：`{url:null}` 且没有 singer 的条目是旧版本写歪的「中毒」负缓存——
@@ -1151,12 +1158,12 @@ function createLists({ capability, worker }) {
     const poisoned = cached !== null && cached.url === null && !cached.singer;
     if (cached && (cached.partial || (needSinger && !cached.singer))) {
       const lease = currentLease();
-      const fetched = await fetchCover(hash, name, cached);
+      const fetched = await fetchCover(hash, name, cached, retry);
       if (!lease || lease.id !== accountId || lease.generation !== generation) return null;
       return fetched ?? { url: cached.url, singer: cached.singer };
     }
     if (cached && !poisoned) return { url: typeof cached.url === 'string' ? cached.url : null, singer: cached.singer };
-    return fetchCover(hash, name);
+    return fetchCover(hash, name, null, retry);
   }
 
   async function rememberAdoptedMetadata(index, snapshot, lease) {
@@ -1499,11 +1506,11 @@ function createLists({ capability, worker }) {
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
-    async currentListCover(song, needSinger) {
+    async currentListCover(song, needSinger, retry) {
       // Native playback can also come from outside the plugin. Only look up
       // metadata for an online song that belongs to the current plugin list.
       try { session.selectSong(session.current(), song, session.lease()); } catch { return null; }
-      return coverFor(song.hash, song.name, song.source, needSinger);
+      return coverFor(song.hash, song.name, song.source, needSinger, retry);
     },
     // 用户选定之后：整份覆盖那**一个**列表，其余四个与当前/浏览列表一概不动（要求 3）。
     // 先按弹出时的租约对账再取快照，快照发现账号变了也再对一次：两处都不许把旧账号的选择写进新账号（要求 8）。
