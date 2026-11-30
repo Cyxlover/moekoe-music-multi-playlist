@@ -218,7 +218,7 @@ test('an adoption plan refuses a queue over the limit whole instead of truncatin
   assert.deepEqual(adoptPlan({ name: '通勤', items: [] }, entries, {}), { kind: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items, skipped: 0 }, '超限整份拒绝');
 
   const exact = adoptPlan({ name: '通勤', items: [] }, entries.slice(0, LIMITS.items), {});
-  assert.equal(exact.kind, 'adopt', '正好 500 首可以同步');
+  assert.equal(exact.kind, 'adopt', '正好 1000 首可以同步');
   assert.equal(exact.items.length, LIMITS.items, '上限本身不算超限');
 });
 
@@ -241,19 +241,17 @@ test('an adoption plan refuses to silently merge a cross-source hash collision',
   assert.deepEqual(adoptPlan(list, queue, { sources: { A: 'local' } }), { kind: 'conflict', hash: 'A', sources: ['online', 'cloud'], skipped: 0 }, '选了队列里没有的来源不算解决冲突');
 });
 
-// LIMITS.items 是本实现自定的容量保护。钉死它的行为：满了就整份拒绝，
-// 绝不静默截断——截断会让用户以为歌存进去了，实际丢了。
-test('a list longer than the item limit is refused whole and never truncated', () => {
+test('appending to a full list and restoring an oversized list both fail', () => {
   const items = [];
   for (let index = 0; index < LIMITS.items; index += 1) addItem(items, item(`S${index}`));
   assert.equal(items.length, LIMITS.items);
   assert.equal(accountShape({ ...emptyAccount(), lists: [{ name: '满', items }, ...emptyLists().slice(1)] }).lists[0].items.length, LIMITS.items);
 
-  const overflow = addItem(items, item('ONE_TOO_MANY'));
-  assert.deepEqual(overflow, { length: LIMITS.items + 1, added: true }, '内存里照常追加，不做静默丢弃');
-  assert.equal(items.length, LIMITS.items + 1, '这里再确认一次：没有被截断');
+  const extra = item('ONE_TOO_MANY');
+  assert.throws(() => addItem(items, extra), /1000 首上限/);
+  assert.equal(items.length, LIMITS.items);
   assert.equal(
-    accountShape({ ...emptyAccount(), lists: [{ name: '满', items }, ...emptyLists().slice(1)] }),
+    accountShape({ ...emptyAccount(), lists: [{ name: '满', items: [...items, extra] }, ...emptyLists().slice(1)] }),
     null,
     '超限必须整份拒绝，由 Worker 拒绝写入'
   );

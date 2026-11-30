@@ -4,7 +4,7 @@
 
 本目录包含插件源码和本地打包工具。可按下文生成安装 ZIP，仓库源码中不包含 ZIP 文件。插件已在 Windows 上的 MoeKoe Music 1.7.2 验证安装和在线点播。
 
-本文的说法分三类：**功能规则**来自 [`docs/requirements/limited-v1-scope.md`](../../docs/requirements/limited-v1-scope.md)（当前范围正文）；**实现细节**（指纹门、每列表 500 首上限、首次导入只做一次、面板登录后才挂载）来自本目录源码，有测试覆盖；**没有验证过的一律集中写在第 7 节**，不混在功能描述里。
+本文的说法分三类：**功能规则**来自 [`docs/requirements/limited-v1-scope.md`](../../docs/requirements/limited-v1-scope.md)（当前范围正文）；**实现细节**（指纹门、每列表 1000 首上限、首次导入只做一次、面板登录后才挂载）来自本目录源码，有测试覆盖；**没有验证过的一律集中写在第 7 节**，不混在功能描述里。
 
 ## 1. 兼容范围
 
@@ -15,7 +15,7 @@
 | 主窗口形态 | `file://…/resources/app.asar/dist/index.html`（mainnet 走 `mainWindow.loadFile`） |
 | 清单 `matches` | `http://127.0.0.1/*`、`file:///*/resources/app.asar/dist/index.html*` |
 | 权限 | 只有 `storage`。无 `host_permissions`、无 `web_accessible_resources`、无远程脚本 |
-| 插件名 / 版本 | 多播放列表 / 1.0.6 |
+| 插件名 / 版本 | 多播放列表 / 1.0.7 |
 
 插件在页面里先 `fetch` 上面那个前端脚本、算 SHA-256，与 `5a10f849…` 不符就直接拒绝适配（报错原文 `前端指纹不匹配：拒绝适配`），不会去猜内部对象结构。**换版本或换构建就停用**，不会拿着旧假设去改新版本的数据。`http://127.0.0.1/*` 只用于本地隔离夹具；真实客户端用的是那条 `file://` 匹配。
 
@@ -25,7 +25,7 @@
 
 1. 打开 MoeKoe Music 的插件管理界面，选「安装插件」，选中生成的 ZIP。
 2. 宿主把 ZIP 里唯一的顶层目录解压到 `<userData>/extensions/`，目录名就是 `moekoe-multi-playlist`（宿主会去掉目录名的 `-main` 后缀，本包不带这个后缀）。
-3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.6 / 在 MoeKoe Music 1.7.2 中保留五个播放列表……
+3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.7 / 在 MoeKoe Music 1.7.2 中保留五个播放列表……
 
 **方式二：手动解压**
 
@@ -50,7 +50,7 @@
 ```powershell
 cd prototypes/version-adapter
 npm run build:package -- --out C:\Users\USER\.codex\scratch\moekoe-package
-npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.6.zip"
+npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.7.zip"
 ```
 
 打包脚本拒绝把 ZIP 写进仓库；同样内容每次构建的 SHA-256 相同（见第 9 节）。
@@ -59,8 +59,8 @@ npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.6.
 
 **列表本身**
 
-- 每个账号五个列表，默认名 `列表 1` … `列表 5`，可重命名；每个列表上限 500 首（插件自己的上限，`list-store.mjs` 的 `LIMITS.items`）。
-  规格没有规定条数上限，500 是插件自定的存储保护。**首次导入遇到更大的宿主队列时按 500 截断，并在面板上说明「宿主队列 N 首，已保留前 500 首」**（#40）；用户自己往列表里加歌超过 500 则是整份拒绝并报「数据形状不符合限制：拒绝写入」，不会静默丢条目。
+- 每个账号五个列表，默认名 `列表 1` … `列表 5`，可重命名；每个列表上限 1000 首（插件自己的上限，`list-store.mjs` 的 `LIMITS.items`）。
+  **首次导入遇到更大的宿主队列时按 1000 截断，并在面板上说明「宿主队列 N 首，已保留前 1000 首」**（#40）。手动加歌或整份同步超限时，插件会提示并拒绝本次写入。
 - 列表按账号分区：换账号看到的是那个账号自己的五个列表；退出登录不建访客列表。
 - 面板只在确认宿主已登录后才出现（未登录时页面上不该有列表）。
 
@@ -84,8 +84,9 @@ npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.6.
 - 拖动排序只改列表顺序，不断音；「移除」只改列表条目，不删文件、不打断当前播放。
 - 正在播放的那一条只显示「正在播放」，没有移除按钮（当前曲受保护）。
 - 「清空」是两步：先点「清空」，按钮变成「确认清空」，再点才真的清。确认清空**当前**列表后停止播放并清掉内容与记录；其他列表的整理不影响正在播放的音乐。
-- 宿主自己播到下一首（含「播放全部」）只更新**当前列表**的记录，浏览中的列表不动。
-- 宿主把整个队列**整份换掉**（例如原生「播放全部」）时，面板弹出一个浮层让你选：用这 N 首覆盖哪一个列表。没确认之前一个列表都不写；不想同步就点「取消」或按 `Esc`。`Esc` 走 `document` 级监听（捕获阶段），**弹窗获得焦点时有效**；焦点不在弹窗上（比如在页面 `body` 上）时同样有效。确认时若宿主队列又变了，会拒绝这次同步，用中文说清「宿主队列已变化，已取消本次同步；请重新选择列表」并重读五个列表的数字，弹窗保持打开。
+- 宿主自己播到下一首时更新当前列表的播放记录，浏览列表保持原位置。
+- 在在线歌单详情页点击「播放」，插件会自动展开并显示目标列表选取器，原队列继续播放。连续点击时，选取器只保留最后一次请求。选择目标后点击「同步到这个列表」，插件才会覆盖并播放。可点「取消」或按 `Esc` 返回原队列。
+- 插件也会提示承接已经被宿主替换的队列。确认时会复查账号和队列，变化后需重新确认。
 
 **播放栏的歌手与封面**
 
@@ -177,7 +178,7 @@ const el = document.querySelector('[data-moekoe-writable]');
 5. **浮层可能极短窗口内显示上一拍的数字**：观测是事件驱动的（`MutationObserver` → `queueTick()`），宿主连续重画时「用这 N 首」会先停在上一拍。`docs/validation/ticket-7x4-playall-stale-picker.md:91` 记 E4 采样里是 264 ms 与 3.9 s 两级，并明确「这期间数字可能是旧的，但**确认一定安全**」——确认时按 key 复查（`adapter.mjs` 里 `adoptQueue` 的 key 复查），不会把错的队列写进去。
 6. **真机档 `waitFor` 是 20 s 硬超时**，个别用例在全份里会偶发红：`test/mv3-electron.cjs:21-25`（`const until = Date.now() + 20000; … throw new Error('Timed out waiting for diagnostic session')`）。实例见 `docs/validation/ticket-7l-adopt-reopen-race.md:129`（同一用例单跑 3.6 s 通过、全份里 23.5 s 超时）。这是夹具的时间上限，不是产品行为。
 7. **`reasonOf` 只把 `bridge timeout` 一句英文翻成中文**：`mv3-writable/isolated.js:408-416` —— 只有 `BRIDGE_TIMEOUT = 'bridge timeout'` 会变成「与页面通信超时，请刷新页面后重试」，其余错误剥掉 `{}"` 后原样显示（宿主/CSS 侧抛出的英文短句会照原样出现在提示里）。`docs/validation/ticket-7q-notice-lines.md:126` 记了这次只加一句归一化的改法。
-8. **列表条目上限 `LIMITS.items = 500`**：`list-store.mjs:13` 的 `LIMITS`、`:35` 的 `listShape`（超限整份 `null`）；`list-store.mjs:addItem()` 直接 `items.push(...)`，**不做截断**。`docs/validation/final-acceptance-matrix.md:380`（终态表第 31 行）把终态记作「已知限制（产品边界）」，分两条路径：**用户自己加歌**超限仍整份拒绝（`listShape` 对 `items.length > LIMITS.items` 返回 `null`），Worker 回「数据形状不符合限制：拒绝写入」（`worker-bridge.txt:48`），不静默截断；**首次导入**原本会静默存不下来，#40 改成按 500 截断并回 `truncated`/`hint`，面板显示「宿主队列 N 首，已保留前 500 首」。`docs/validation/ticket-7e2-queue-adoption.md:59`、`:63` 另记同步/采纳路径的超限语义同样是「整份拒绝，绝不截断」。真实队列 491 首时只剩 9 个空位。
+8. **每列表最多 1000 首**。追加时在写入前检查容量，重复歌曲和同一位置的来源替换不增加条目数。整份同步超限会拒绝，并提示容量上限。首次导入只保留前 1000 首，面板会提示实际保留的数量。
 9. **封面只在播放时取，没有预热**：`mv3-writable/isolated-lists.mjs:42-52` 记后台预热已按 #31/7u 整段删除（原因：真机实测打开一个 491 首列表会连发约 49 次 `/privilege/lite`、持续约 53 秒），`:111` 非在线来源直接回 `null`。所以打开列表时行内没有封面，点播后才出现。证据 `docs/validation/ticket-7u-no-prewarm.md`。
 10. **没有导入导出**：本版不提供列表数据的导出/导入备份，数据只在 `chrome.storage.local`，卸载即丢（见 §6）。`docs/validation/ticket-3-five-lists-persistence.md:137` 记按 Out of Scope 未做；裁决来源 `docs/requirements/multi-playlist.md:119`（Q29）、`docs/requirements/multi-playlist-issue-spec.md:92`（ID72）。
 11. **宿主在途的云盘请求切账号后仍会开播**：插件无权取消宿主自己的请求，只能保证不把旧账号的结果写进新账号、不顶掉新账号的记录。`docs/validation/final-acceptance-matrix.md:358`（终态表第 9 行）记能力层判 `stale-account` 正确、但宿主 `addCloudMusicToQueue` 结果回来后仍开播（`started.length === 1`），并注明「真机证据缺」。

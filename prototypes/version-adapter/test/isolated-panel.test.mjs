@@ -501,14 +501,14 @@ test('the panel lists five lists and shows the imported queue of the browsed one
 });
 
 // #40：首次导入按上限截断时，面板必须把「少了多少首」说出来。
-// 只报「已导入 500 首」会让用户以为整份队列都进来了 —— 静默少存比明确拒绝更糟。
+// 只报「已导入 1000 首」会让用户以为整份队列都进来了 —— 静默少存比明确拒绝更糟。
 test('a first import the store had to truncate says how many songs stayed behind', async () => {
-  const queue = Array.from({ length: 800 }, (_, index) => ({ hash: 'S' + index, name: 'S' + index }));
+  const queue = Array.from({ length: 1300 }, (_, index) => ({ hash: 'S' + index, name: 'S' + index }));
   const ui = await panel({ host: { queue, current: { hash: 'S0', name: 'S0' } } });
   const ready = JSON.parse(ui.box.dataset.ready);
-  assert.deepEqual(ready.lists.map(list => list.count), [500, 0, 0, 0, 0]);
+  assert.deepEqual(ready.lists.map(list => list.count), [1000, 0, 0, 0, 0]);
   assert.equal(ready.imported.truncated, 300);
-  assert.equal(named(ui.box, '宿主队列 800 首，已保留前 500 首').length > 0, true, '截断必须说清楚');
+  assert.equal(named(ui.box, '宿主队列 1300 首，已保留前 1000 首').length > 0, true, '截断必须说清楚');
   assert.deepEqual(ui.plays, [], '导入与截断都不得打断播放');
 });
 
@@ -1658,12 +1658,12 @@ test('a play the plugin itself started never looks like a replacement', async ()
 test('a queue over the limit is explained and the confirm button stays disabled', async () => {
   const ui = await panel({ seed: adoptSeed(), host: { queue: [{ hash: 'A', name: 'A' }] } });
   const before = JSON.stringify(ui.doc());
-  const many = Array.from({ length: 501 }, (unused, at) => ({ hash: 'H' + at, name: 'H' + at }));
+  const many = Array.from({ length: 1001 }, (unused, at) => ({ hash: 'H' + at, name: 'H' + at }));
   ui.songs.splice(0, ui.songs.length, ...many);
   await ui.tick();
   const offered = adoptState(ui.box);
-  assert.deepEqual(offered.tooMany, { count: 501, limit: 500 }, '超限要按整份算，不许截断成 500');
-  assert.equal(offered.count, 501);
+  assert.deepEqual(offered.tooMany, { count: 1001, limit: 1000 }, '超限要按整份算，不许截断成 1000');
+  assert.equal(offered.count, 1001);
   assert.equal(named(ui.box, '无法同步').length > 0, true, '要说明超过上限无法同步');
   assert.equal(adoptConfirmButton(ui.box).disabled, true, '超限时确认按钮必须禁用');
   await adoptRows(ui.box)[0].click(); await ui.flush();

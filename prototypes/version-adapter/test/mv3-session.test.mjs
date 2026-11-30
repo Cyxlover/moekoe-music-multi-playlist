@@ -179,7 +179,13 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       return;
     }
     if (scenario === 'lists-playlist-play') {
-      assert.equal(result.offer.count, 62);
+      assert.equal(result.wasCollapsed, true);
+      assert.equal(result.isCollapsed, false, 'the first Play click expands the panel');
+      assert.equal(result.visiblePickers, 1);
+      assert.deepEqual(result.repeatedClicks, [true, true], 'the host cannot handle repeated Play clicks');
+      assert.equal(result.offer.key, 'playlist:3', 'only the latest click remains available to confirm');
+      assert.equal(result.bulkRequests, 1, 'repeated clicks share the in-progress bulk load');
+      assert.equal(result.offer.count, 1000);
       assert.deepEqual(result.offer.counts, [2, 0, 0, 0, 0]);
       assert.equal(result.selected, true);
       assert.equal(result.during?.hash, 'A');
@@ -194,8 +200,8 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(result.played.hash, 'B');
       assert.equal(result.saved.browsing, 1);
       assert.equal(result.saved.lists[1].record, 'B');
-      assert.deepEqual(result.saved.lists.map(list => list.count), [2, 62, 0, 0, 0]);
-      assert.deepEqual(result.queueAfter, ['B', 'C', ...Array.from({ length: 60 }, (_, index) => 'PLAYLIST_' + (index + 1))]);
+      assert.deepEqual(result.saved.lists.map(list => list.count), [2, 1000, 0, 0, 0]);
+      assert.deepEqual(result.queueAfter, ['B', 'C', ...Array.from({ length: 998 }, (_, index) => 'PLAYLIST_' + (index + 1))]);
       assert.equal(result.closed, true);
       assert.equal(result.advanced.hash, 'C');
       assert.equal(result.blockedRequests, 0);

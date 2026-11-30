@@ -83,6 +83,7 @@ function connectHost(document, proof) {
     return (typeof value === 'number' || typeof value === 'string') && /^[1-9]\d*$/.test(String(value)) ? String(value) : null;
   };
   let account = identity(), generation = 0, disposed = false;
+  let loadingPlaylist = null;
   const listeners = new Set(), cleanup = [];
   cleanup.push(auth.$subscribe(() => {
     const next = identity();
@@ -103,9 +104,12 @@ function connectHost(document, proof) {
       const initial = route();
       if (initial?.name !== 'PlaylistDetail' || typeof initial.query?.global_collection_id !== 'string' ||
           !initial.query.global_collection_id || initial.query.singerid || initial.query.albumid) return null;
-      const detail = components().find(component => component.type?.__name === 'PlaylistDetail' && elementVNode(component.subTree, button)?.props?.onClick);
+      // The Play button's vnode can change while the host loads more tracks.
+      // The parent detail page identifies both of its Play buttons throughout the load.
+      const detail = components().find(component =>
+        component.type?.__name === 'PlaylistDetail' && elementVNode(component.subTree, page));
       if (!detail) return null;
-      return async () => {
+      const loadTracks = async () => {
         const search = page.querySelector('input.search-input');
         const tracks = () => detail.refs?.recycleScrollerRef?.items;
         const count = () => {
@@ -130,6 +134,18 @@ function connectHost(document, proof) {
           throw new Error('歌单尚未完整加载，请重试');
         }
         return loaded;
+      };
+      return () => {
+        if (loadingPlaylist?.route === initial && loadingPlaylist.page === page && loadingPlaylist.generation === generation) {
+          return loadingPlaylist.tracks;
+        }
+        // The scroller is temporarily unmounted while the host's Enter handler loads tracks.
+        // Repeated clicks still create new offers, all waiting for the same track list.
+        const pending = { route: initial, page, generation, tracks: loadTracks().finally(() => {
+          if (loadingPlaylist === pending) loadingPlaylist = null;
+        }) };
+        loadingPlaylist = pending;
+        return pending.tracks;
       };
     },
     replacePlaybackQueue(items) {
@@ -585,7 +601,7 @@ function activateListQueue(host, payload) {
   if (!payload || Object.keys(payload).sort().join(',') !== 'accountId,expected,items,track') return unsupported(payload);
   const { accountId, expected, items, track } = payload;
   if (!text(accountId, 64) || !/^[1-9]\d*$/.test(accountId) ||
-      !Array.isArray(items) || items.length === 0 || items.length > 500 ||
+      !Array.isArray(items) || items.length === 0 || items.length > 1000 ||
       typeof expected !== 'string' || !entry(track)) return unsupported(payload);
   const target = items.map(entry);
   if (target.some(item => !item) || new Set(target.map(item => item.hash)).size !== target.length ||
@@ -745,7 +761,7 @@ function queueDisplayMetadata(rawQueue) {
     const singer = author && author.length <= COVER_NAME_LIMIT ? author : undefined;
     if (url === null && singer === undefined) continue;
     entries.set(item.hash, { hash: item.hash, url, ...(singer ? { singer } : {}) });
-    if (entries.size === 500) break;
+    if (entries.size === 1000) break;
   }
   return [...entries.values()];
 }
@@ -1084,8 +1100,8 @@ function capturePlaylistPlay(event) {
       });
     }
     offer.state.count = songs.size;
-    if (songs.size > 500) {
-      offer.state.error = '歌单超过 ' + 500 + ' 首，无法整份同步';
+    if (songs.size > 1000) {
+      offer.state.error = '歌单超过 ' + 1000 + ' 首，无法整份同步';
     } else if (!songs.size) {
       offer.state.error = '歌单没有可播放的歌曲';
     } else {

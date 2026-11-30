@@ -301,7 +301,7 @@ test('a queue over the limit is refused whole instead of being truncated', () =>
     '超限的判定必须给出首数与上限，选择器才能照原话说明'
   );
   assert.deepEqual(lists.adoptQueue(0, lease, {}, seen.key), { status: 'too-many', count: LIMITS.items + 1, limit: LIMITS.items, skipped: 0 });
-  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '整份拒绝，绝不截断成 500 首');
+  assert.deepEqual(lists.counts(), [0, 0, 0, 0, 0], '整份拒绝，绝不截断成 1000 首');
 });
 
 test('a cross-source hash inside the new queue needs an explicit choice', () => {

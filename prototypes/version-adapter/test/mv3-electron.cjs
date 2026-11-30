@@ -18,8 +18,8 @@ app.commandLine.appendSwitch('disable-background-networking');
 if (nativePlayback) app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.disableHardwareAcceleration();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function waitFor(fn) {
-  const until = Date.now() + 20000;
+async function waitFor(fn, timeout = 20000) {
+  const until = Date.now() + timeout;
   while (Date.now() < until) { try { const value = await fn(); if (value) return value; } catch {} await delay(100); }
   throw new Error('Timed out waiting for diagnostic session');
 }
@@ -588,10 +588,35 @@ app.whenReady().then(async () => {
         await click(selector);
         return waitFor(async () => {
           const value = await picker();
-          return value?.active && value.count === 62 ? value : null;
+          return value?.active && value.count === 1000 ? value : null;
         });
       };
-      const offer = await openPlaylist();
+      await click('.moekoe-panel__collapse');
+      const wasCollapsed = await run(`${panel}.dataset.collapsed === 'true'`);
+      await run(`(() => {
+        const sandbox = window.__prototypeSandbox;
+        sandbox.playlistBulkGate = new Promise(resolve => { sandbox.releasePlaylistBulk = resolve; });
+      })()`);
+      await click('button.primary-btn');
+      await waitFor(async () => (await picker())?.active === true && await run('window.__prototypeSandbox.playlistBulkRequests === 1'));
+      const playIntercepted = selector => run(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        return !button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      })()`);
+      const repeatedClicks = [await playIntercepted('button.primary-btn'), await playIntercepted('button.collapsed-play-btn')];
+      await run('window.__prototypeSandbox.releasePlaylistBulk()');
+      const offer = await waitFor(async () => {
+        const value = await picker();
+        return value?.active && value.count === 1000 ? value : null;
+      }, 4000).catch(async () => {
+        const hint = await run("document.querySelector('.moekoe-panel__adopt-hint').textContent");
+        throw new Error('Repeated Play did not produce a ready picker: ' + JSON.stringify({
+          picker: await picker(), hint, repeatedClicks, queueHead: (await queue()).slice(0, 3), audio: await playing() ?? null
+        }));
+      });
+      const bulkRequests = await run('window.__prototypeSandbox.playlistBulkRequests');
+      const isCollapsed = await run(`${panel}.dataset.collapsed === 'true'`);
+      const visiblePickers = await run("[...document.querySelectorAll('[data-moekoe-adopt]:not([hidden])')].filter(node => getComputedStyle(node).display !== 'none').length");
       await click('[data-moekoe-adopt-row="1"]');
       const selected = (await picker()).canConfirm;
       const during = await playing();
@@ -608,7 +633,7 @@ app.whenReady().then(async () => {
         const value = await playing();
         return value?.hash === 'B' && value.time > 0 ? value : null;
       });
-      const saved = await viewWhen(value => value.current === 1 && value.lists[1]?.count === 62);
+      const saved = await viewWhen(value => value.current === 1 && value.lists[1]?.count === 1000);
       const queueAfter = await queue();
       await delay(350);
       const closed = (await picker()).active === false;
@@ -617,7 +642,7 @@ app.whenReady().then(async () => {
         const value = await playing();
         return value?.hash === 'C' && value.time > 0 ? value : null;
       });
-      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ before, offer, selected, during, queueDuring, cancelled, reopened, played, saved, queueAfter, closed, advanced, blockedRequests }) + '\n');
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ before, offer, wasCollapsed, isCollapsed, visiblePickers, repeatedClicks, bulkRequests, selected, during, queueDuring, cancelled, reopened, played, saved, queueAfter, closed, advanced, blockedRequests }) + '\n');
       win.destroy(); app.quit(); return;
     }
     // 歌曲行里除了「• 歌名」还有「移除」按钮，只把带项目符号的算作歌曲。

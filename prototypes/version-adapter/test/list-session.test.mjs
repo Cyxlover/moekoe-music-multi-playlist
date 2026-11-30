@@ -293,7 +293,7 @@ test('a stored entry never carries a file, a handle or a temporary audio address
   await lists.close();
 });
 
-test('a list pushed past the item limit is refused by the store instead of silently truncated', async () => {
+test('adding a song to a full list is refused before it changes the session or storage', async () => {
   const worker = await workerStore();
   const host = hostStub({ queue: [] });
   const lists = accountLists(host, { store: worker.port });
@@ -304,30 +304,31 @@ test('a list pushed past the item limit is refused by the store instead of silen
   assert.equal(lists.items(0).length, LIMITS.items);
   assert.equal(worker.stored().accounts['900000001'].lists[0].items.length, LIMITS.items);
 
-  lists.add(0, song('ONE_TOO_MANY'), lease);
+  assert.throws(() => lists.add(0, song('ONE_TOO_MANY'), lease), /1000 首上限/);
+  assert.throws(() => lists.append(0, song('ONE_TOO_MANY'), lease), /1000 首上限/);
+  assert.equal(lists.append(0, song('S0'), lease).status, 'duplicate');
   await lists.settled();
-  const status = lists.status();
-  assert.equal(status.ok, false, '超限必须报错，不能当成保存成功');
-  assert.match(status.error, /数据形状不符合限制/);
+  assert.equal(lists.status().ok, true);
+  assert.equal(lists.items(0).length, LIMITS.items);
   assert.equal(
     worker.stored().accounts['900000001'].lists[0].items.length,
     LIMITS.items,
-    '存下来的仍是满的那 500 条：既没有截断成更少，也没有写进第 501 条'
+    '存下来的仍是满的那 1000 条：既没有截断成更少，也没有写进第 1001 条'
   );
   await lists.close();
 });
 
 test('a first import larger than the item limit is stored or explicitly truncated, never silently dropped', async () => {
   const worker = await workerStore();
-  const queue = Array.from({ length: 800 }, (_value, index) => song(`Q${index}`));
+  const queue = Array.from({ length: 1300 }, (_value, index) => song(`Q${index}`));
   const host = hostStub({ queue });
   const lists = accountLists(host, { store: worker.port });
   const ready = await lists.ready();
   await lists.settled();
 
-  // 宿主队列里真的有 800 首，导入后列表 1 不能一条都没有。
+  // 宿主队列里真的有 1300 首，导入后列表 1 不能一条都没有。
   const counts = lists.counts();
-  assert.notEqual(counts[0], 0, '队列有 800 首时，首次导入后列表 1 不能是空的');
+  assert.notEqual(counts[0], 0, '队列有 1300 首时，首次导入后列表 1 不能是空的');
 
   // 「看起来存了但其实没存」是这条测试唯一不允许的结局：结论必须与存储里的一致。
   const stored = worker.stored()?.accounts?.['900000001']?.lists?.[0]?.items ?? [];
@@ -338,7 +339,7 @@ test('a first import larger than the item limit is stored or explicitly truncate
   if (counts[0] < queue.length) {
     const imported = ready.firstImport ?? {};
     assert.equal(imported.truncated, queue.length - counts[0], '截断必须回报被丢掉的首数');
-    assert.match(String(imported.hint), /800/);
+    assert.match(String(imported.hint), /1300/);
     assert.match(String(imported.hint), new RegExp(String(counts[0])));
   }
   await lists.close();

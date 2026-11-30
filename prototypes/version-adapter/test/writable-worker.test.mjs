@@ -40,7 +40,7 @@ async function loadWorker({ id = 'moekoe-extension-id', data = {} } = {}) {
   return { send, store, writes, module, faults };
 }
 
-const limits = { lists: 5, items: 500, hash: 128, name: 200, id: 128 };
+const limits = { lists: 5, items: 1000, hash: 128, name: 200, id: 128 };
 const item = (hash, source = 'online') => ({ source, id: hash, hash, name: hash });
 
 test('a sender that is not this extension is ignored', async () => {
@@ -104,6 +104,19 @@ test('an unknown action is refused instead of guessed at', async () => {
   const outcome = await worker.send({ action: 'writeAnything', accountId: '900000001' });
   assert.equal(outcome.ok, false);
   assert.match(outcome.error, /未知动作/);
+});
+
+test('a list stores exactly 1000 songs and rejects the 1001st without data loss', async () => {
+  const worker = await loadWorker();
+  const accountId = '900000001';
+  const { generation } = await worker.send({ action: 'open', accountId });
+  const items = Array.from({ length: 1000 }, (_, index) => item('song-' + index));
+  const saved = await worker.send({ action: 'save', accountId, generation, lists: [items] });
+  assert.equal(saved.ok, true, saved.error);
+  const tooMany = await worker.send({ action: 'save', accountId, generation, lists: [[...items, item('extra')]] });
+  assert.equal(tooMany.ok, false);
+  const reopened = await worker.send({ action: 'open', accountId });
+  assert.deepEqual(reopened.lists[0], items);
 });
 
 test('a new account id starts a fresh generation and does not inherit the old lists', async () => {

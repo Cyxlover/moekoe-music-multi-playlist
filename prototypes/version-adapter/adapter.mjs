@@ -82,6 +82,7 @@ export function connectHost(document, proof) {
     return (typeof value === 'number' || typeof value === 'string') && /^[1-9]\d*$/.test(String(value)) ? String(value) : null;
   };
   let account = identity(), generation = 0, disposed = false;
+  let loadingPlaylist = null;
   const listeners = new Set(), cleanup = [];
   cleanup.push(auth.$subscribe(() => {
     const next = identity();
@@ -102,9 +103,12 @@ export function connectHost(document, proof) {
       const initial = route();
       if (initial?.name !== 'PlaylistDetail' || typeof initial.query?.global_collection_id !== 'string' ||
           !initial.query.global_collection_id || initial.query.singerid || initial.query.albumid) return null;
-      const detail = components().find(component => component.type?.__name === 'PlaylistDetail' && elementVNode(component.subTree, button)?.props?.onClick);
+      // The Play button's vnode can change while the host loads more tracks.
+      // The parent detail page identifies both of its Play buttons throughout the load.
+      const detail = components().find(component =>
+        component.type?.__name === 'PlaylistDetail' && elementVNode(component.subTree, page));
       if (!detail) return null;
-      return async () => {
+      const loadTracks = async () => {
         const search = page.querySelector('input.search-input');
         const tracks = () => detail.refs?.recycleScrollerRef?.items;
         const count = () => {
@@ -129,6 +133,18 @@ export function connectHost(document, proof) {
           throw new Error('歌单尚未完整加载，请重试');
         }
         return loaded;
+      };
+      return () => {
+        if (loadingPlaylist?.route === initial && loadingPlaylist.page === page && loadingPlaylist.generation === generation) {
+          return loadingPlaylist.tracks;
+        }
+        // The scroller is temporarily unmounted while the host's Enter handler loads tracks.
+        // Repeated clicks still create new offers, all waiting for the same track list.
+        const pending = { route: initial, page, generation, tracks: loadTracks().finally(() => {
+          if (loadingPlaylist === pending) loadingPlaylist = null;
+        }) };
+        loadingPlaylist = pending;
+        return pending.tracks;
       };
     },
     replacePlaybackQueue(items) {

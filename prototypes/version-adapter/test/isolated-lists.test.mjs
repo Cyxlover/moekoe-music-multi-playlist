@@ -807,13 +807,13 @@ test('a queue over the limit is offered with its count and can never be adopted 
   const host = hostStub({ queue: hostSongs('A', 'B') });
   const lists = createLists({ capability: host.capability, worker: store.worker });
   await lists.open();
-  host.setQueue(Array.from({ length: 501 }, (_, index) => ({ hash: `m${index}`, name: `m${index}` })));
+  host.setQueue(Array.from({ length: 1001 }, (_, index) => ({ hash: `m${index}`, name: `m${index}` })));
   const offered = await lists.queueOffer();
-  assert.deepEqual(offered.offer.tooMany, { count: 501, limit: 500 }, '选取器要照原话说明超过上限、无法同步');
+  assert.deepEqual(offered.offer.tooMany, { count: 1001, limit: 1000 }, '选取器要照原话说明超过上限、无法同步');
   const refused = await lists.adoptQueue(0, offered.offer.lease, offered.offer.key);
   assert.equal(refused.ok, true);
-  assert.deepEqual(refused.outcome, { status: 'too-many', count: 501, limit: 500, skipped: 0 });
-  assert.deepEqual(counts(store.doc()), [2, 1, 3, 1, 2], '整份拒绝，绝不截断成 500 首');
+  assert.deepEqual(refused.outcome, { status: 'too-many', count: 1001, limit: 1000, skipped: 0 });
+  assert.deepEqual(counts(store.doc()), [2, 1, 3, 1, 2], '整份拒绝，绝不截断成 1000 首');
   assert.equal(typeof refused.offer.key, 'string', '超限时选取器留在原地，让用户换个列表或取消');
   await lists.close();
 });

@@ -696,6 +696,7 @@
     const active = Boolean(adoptOffer);
     const wasActive = adoptBox.hidden === false;
     adoptBox.hidden = !active;
+    adoptTitle.textContent = adoptOffer?.playlist ? '选择要替换的播放列表' : '宿主队列已整体替换';
     // #17：弹出来就把焦点抢过来（先取消 hidden 再聚焦，隐藏元素聚焦无效）。
     // 元素级监听只覆盖「焦点已经在选取器里」，document 级监听才覆盖「焦点还在宿主那边」。
     if (active && !wasActive && typeof adoptBox.focus === 'function') adoptBox.focus();
@@ -772,7 +773,11 @@
     if (!offer || isVoided(offer.key)) { adoptOffer = null; paintAdopt(); return; }
     const same = adoptOffer && adoptOffer.key === offer.key;
     adoptOffer = offer;
-    if (!same) { adoptPick = null; adoptSource = null; }
+    if (!same) {
+      adoptPick = null;
+      adoptSource = null;
+      if (offer.playlist && box.dataset.collapsed === 'true') setCollapsed(false);
+    }
     paintAdopt();
   }
 
@@ -866,7 +871,7 @@
     const next = seen.accountId === view.accountId && seen.currentSong ? seen.currentSong : null;
     const before = identityOf(view.currentSong);
     const after = identityOf(next);
-    // 没变就一个字节都不动：paint() 是整块重建（500 首 ≥1500 节点），
+    // 没变就一个字节都不动：paint() 会重建歌曲列表，
     // 而这一轮跟着宿主的 DOM 变化跑，一秒能来好几次。
     if (before === after) return false;
     // 当前曲变空（宿主停止播放）时同样是「变了」：清掉标记，不留上一首的名字。
