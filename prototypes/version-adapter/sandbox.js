@@ -123,6 +123,14 @@
       }
       // 首页推荐的 song_list：只有 ?menu=1 的夹具才给，好让真实的 Home 组件渲染出真实歌曲行，
       // 供在线右键菜单场景从「行元素」上开菜单（不是凭空构造菜单，也不是按显示文本猜身份）。
+      if (location.search.includes('playlist-play=1') && String(route).split('?')[0] === '/playlist/track/all') {
+        const { page, pagesize } = payload.params;
+        const hashes = ['B', 'C', ...Array.from({ length: 60 }, (_, index) => 'PLAYLIST_' + (index + 1))];
+        const songs = hashes.slice((page - 1) * pagesize, page * pagesize)
+          .map(hash => ({ hash, name: 'Fixture - ' + hash, timelen: 1200 }));
+        if (pagesize === 300) await new Promise(resolve => setTimeout(resolve, 180));
+        return { status: 200, body: { status: 1, data: { songs, list_info: { name: 'Fixture playlist', count: hashes.length } } }, cookie: [], headers: {} };
+      }
       if (location.search.includes('menu=1') && String(route).split('?')[0] === '/everyday/recommend') {
         const song = (hash, name) => ({
           hash, filename: name, ori_audio_name: name, author_name: '原型歌手',

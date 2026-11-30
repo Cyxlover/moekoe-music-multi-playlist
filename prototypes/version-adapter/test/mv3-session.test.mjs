@@ -77,7 +77,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     const asarFixture = ['asar-file', 'asar-mismatch', 'asar-extension-lifecycle'].includes(scenario) ? await createAsarFixture(archiveBytes, profile, path.join(root, 'sandbox.js')) : null;
     const realPreload = scenario === 'native-entry' ? await writeAsarEntry(archiveBytes, ['electron', 'preload.cjs'], path.join(profile, 'real-preload.cjs')) : null;
     if (realPreload) assert.equal(realPreload.sha256, '5512b071870549a82ab7e35200df8148bac5ab29e1eaac9c4f2c59adb220eae6');
-    const fileFixture = asarFixture?.root || (['file-original', 'file-adapted', 'file-narrow', 'file-reload', 'file-clear', 'lists-file-host', 'lists-file-lyrics'].includes(scenario) ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), ['file-narrow', 'lists-file-host', 'lists-file-lyrics'].includes(scenario), scenario === 'lists-file-host') : '');
+    const filePlayback = ['lists-file-host', 'lists-playlist-play'].includes(scenario);
+    const productionFile = filePlayback || ['file-narrow', 'lists-file-lyrics'].includes(scenario);
+    const fileFixture = asarFixture?.root || (productionFile || ['file-original', 'file-adapted', 'file-reload', 'file-clear'].includes(scenario)
+      ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), productionFile, filePlayback)
+      : '');
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
     const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || realPreload?.path || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -171,6 +175,29 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(observed.afterReload.imported, null);
       assert.deepEqual(observed.afterReload.counts, [2, 0, 0, 0, 0], JSON.stringify(observed.afterReload));
       assert.equal(observed.panelsAfterReload, 1);
+      assert.equal(result.blockedRequests, 0);
+      return;
+    }
+    if (scenario === 'lists-playlist-play') {
+      assert.equal(result.offer.count, 62);
+      assert.deepEqual(result.offer.counts, [2, 0, 0, 0, 0]);
+      assert.equal(result.selected, true);
+      assert.equal(result.during?.hash, 'A');
+      assert.ok(result.during.time > result.before.time);
+      assert.deepEqual(result.queueDuring, ['A', 'D']);
+      assert.equal(result.cancelled.playing?.hash, 'A');
+      assert.ok(result.cancelled.playing.time > result.during.time);
+      assert.equal(result.cancelled.picker.active, false);
+      assert.deepEqual(result.cancelled.picker.counts, [2, 0, 0, 0, 0]);
+      assert.deepEqual(result.cancelled.queue, ['A', 'D']);
+      assert.notEqual(result.reopened.key, result.offer.key);
+      assert.equal(result.played.hash, 'B');
+      assert.equal(result.saved.browsing, 1);
+      assert.equal(result.saved.lists[1].record, 'B');
+      assert.deepEqual(result.saved.lists.map(list => list.count), [2, 62, 0, 0, 0]);
+      assert.deepEqual(result.queueAfter, ['B', 'C', ...Array.from({ length: 60 }, (_, index) => 'PLAYLIST_' + (index + 1))]);
+      assert.equal(result.closed, true);
+      assert.equal(result.advanced.hash, 'C');
       assert.equal(result.blockedRequests, 0);
       return;
     }
@@ -1148,3 +1175,5 @@ test('a cloud resolve still in flight when the account switches is rejected as s
 test('the stored lists survive the worker being left idle for 45 seconds and report whether it restarted', { timeout: 180000 }, () => sessionTest('writable-lifecycle', undefined, { writable: true, sessionTimeoutMs: 150000 }));
 test('the writable extension injects into the production-shaped file:// main window and round-trips the capability layer and the worker', { timeout: 150000 }, () => sessionTest('lists-file-host', undefined, { sessionTimeoutMs: 120000 }));
 test('the lyrics window (same dist, #lyrics) gets no panel, no bridge and no capability answer', { timeout: 150000 }, () => sessionTest('lists-file-lyrics', undefined, { sessionTimeoutMs: 120000 }));
+
+test('playlist detail Play keeps the current audio running until the replacement is confirmed', { timeout: 60000 }, () => sessionTest('lists-playlist-play'));

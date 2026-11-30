@@ -51,6 +51,16 @@ export function isLyricsWindow(location) {
   return route === 'lyrics';
 }
 
+function elementVNode(vnode, element) {
+  if (vnode?.el === element) return vnode;
+  if (!Array.isArray(vnode?.children)) return null;
+  for (const child of vnode.children) {
+    const found = elementVNode(child, element);
+    if (found) return found;
+  }
+  return null;
+}
+
 export function connectHost(document, proof) {
   // 第二道：桥的顶层守卫已经先判过一次（连监听都不装），这里再判一次是**纵深防御**——
   // connectHost 是唯一会碰私有对象的地方，任何将来新增的调用方都不该在歌词窗口里把它叫起来。
@@ -83,6 +93,44 @@ export function connectHost(document, proof) {
     account() { check(); return { id: account, generation }; },
     onAccount(fn) { check(); listeners.add(fn); return () => listeners.delete(fn); },
     rawQueue() { check(); const value = queue.getQueue(); if (!Array.isArray(value)) throw new Error('队列类型改变'); return value.slice(); },
+    playlistPlay(event) {
+      check();
+      const button = event.target?.closest?.('button.primary-btn, button.collapsed-play-btn');
+      const page = button?.closest('.detail-page');
+      if (!page || typeof player.addPlaylistToQueue !== 'function') return null;
+      const route = () => root.__vue_app__.config.globalProperties.$router?.currentRoute?.value;
+      const initial = route();
+      if (initial?.name !== 'PlaylistDetail' || typeof initial.query?.global_collection_id !== 'string' ||
+          !initial.query.global_collection_id || initial.query.singerid || initial.query.albumid) return null;
+      const detail = components().find(component => component.type?.__name === 'PlaylistDetail' && elementVNode(component.subTree, button)?.props?.onClick);
+      if (!detail) return null;
+      return async () => {
+        const search = page.querySelector('input.search-input');
+        const tracks = () => detail.refs?.recycleScrollerRef?.items;
+        const count = () => {
+          const label = page.querySelector('.track-list-title')?.textContent;
+          const match = label?.match(/\(\s*(\d+)\s*\)\s*$/);
+          return match ? Number(match[1]) : null;
+        };
+        const initialTracks = tracks();
+        const total = count();
+        if (!Array.isArray(initialTracks) || total === null) throw new Error('歌单尚未加载，请稍后再试');
+        // PlaylistDetail's Enter handler awaits the same bulk loader as Play.
+        // Read the scroller's items after it settles, with no PlayerControl call.
+        if (initialTracks.length < total) {
+          const load = elementVNode(detail.subTree, search)?.props?.onKeyup;
+          if (typeof load !== 'function') throw new Error('无法读取歌单的后续歌曲');
+          await load({ key: 'Enter' });
+          await root.__vue_app__.config.globalProperties.$nextTick?.();
+        }
+        if (route() !== initial || detail.isUnmounted || !page.isConnected) throw new Error('已离开该歌单，请重新选择');
+        const loaded = tracks();
+        if (!Array.isArray(loaded) || (!search?.value.trim() && loaded.length < Math.max(total, count()))) {
+          throw new Error('歌单尚未完整加载，请重试');
+        }
+        return loaded;
+      };
+    },
     replacePlaybackQueue(items) {
       check();
       if (typeof queue.setQueue !== 'function') throw new Error('宿主无法切换播放队列');
@@ -556,8 +604,8 @@ export function accountLists(adapter, options = {}) {
       return adoptPlan(doc.lists[index], entries, { record: doc.records[index], sources: options.sources });
     },
     // 用户确认之后：整份覆盖被选中的那**一个**列表，记录按身份重建；
-    // doc.current 与 doc.browsing 一概不动——同步是数据操作，不是播放操作（要求 3、4）。
-    adoptQueue(index, lease, options = {}, key) {
+    // 只同步已换过的宿主队列时保留当前列表和浏览列表。确认歌单播放后，记录实际开播的歌曲。
+    adoptQueue(index, lease, options = {}, key, started = null) {
       const { account, doc } = selected();
       assertLease(account, lease);
       assertIndex(index);
@@ -569,11 +617,17 @@ export function accountLists(adapter, options = {}) {
       if (plan.kind === 'too-many') return { status: 'too-many', count: plan.count, limit: plan.limit, skipped: plan.skipped };
       if (plan.kind === 'conflict') return { status: 'conflict', hash: plan.hash, sources: plan.sources, skipped: plan.skipped };
       if (plan.kind === 'empty') return { status: 'empty', count: 0, record: null, skipped: plan.skipped };
+      const played = started && plan.items[indexOfItem(plan.items, started)];
+      if (started && !played) throw new Error('当前歌曲不在已确认的歌单中');
       doc.lists[index].items = plan.items;
-      doc.records[index] = plan.record;
+      doc.records[index] = played ? { ...played } : plan.record;
+      if (played) {
+        doc.current = index;
+        doc.browsing = index;
+      }
       epochs[index] += 1;
       persist(account.id);
-      return { status: 'adopted', count: plan.count, record: plan.record, skipped: plan.skipped };
+      return { status: 'adopted', count: plan.count, record: doc.records[index], skipped: plan.skipped };
     },
     counts() { return selected().doc.lists.map(list => list.items.length); }
   };

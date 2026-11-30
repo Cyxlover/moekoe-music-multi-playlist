@@ -4,12 +4,14 @@
 // 职责划分见规格 19：MAIN=宿主能力，本层=会话策略与呈现，Worker=校验与持久化。
 import { accountLists, hostSong } from './adapter.mjs';
 import { coverLookup, coverStore } from './cover-store.mjs';
+import { queueKey } from './list-store.mjs';
 
-export function createLists({ capability, worker }) {
+export function createLists({ capability, worker, confirmStarted }) {
   let accountId = null;
   let generation = 0;
   let queue = [];
   let queueRevision = 0;
+  let confirmingPlaylist = false;
   // 待用户决定的「宿主队列整体替换」。登记在这里而不是每次现算，是因为会话层每观测一次
   // 就会把基线推进到当前队列：只算一次的话，没等用户回答，第二次观测就变成「没变化」，
   // 提示会凭空消失。这里只存观测到的事实与当时的租约，不含任何列表数据（要求 1）。
@@ -217,13 +219,17 @@ export function createLists({ capability, worker }) {
       currentSong: snapshot && snapshot.current ? snapshot.current : null,
       // 待用户决定的整体替换：面板据此决定要不要弹选取器。只描述事实与当时的租约，
       // 用户不点确认就什么都不会发生（要求 1）。
-      offer: offerView()
+      offer: offerView(snapshot?.playlist)
     };
   }
 
   // 选取器要显示的信息：会覆盖成几首、是不是超限（要求 6）、有没有跨来源同 hash 需要选（要求 7）。
   // 只读：算不出来（列表未就绪）就先不给数量，面板照常能弹出并让用户取消。
-  function offerView() {
+  function offerView(playlist) {
+    if (playlist && !isCancelled(playlist.key)) {
+      const { key, count, loading, error } = playlist;
+      return { key, count, loading, error, playlist: true, lease: currentLease() };
+    }
     if (!pendingAdopt || isCancelled(pendingAdopt.key)) return null;
     const offer = {
       key: pendingAdopt.key,
@@ -277,6 +283,7 @@ export function createLists({ capability, worker }) {
   // 不看调用了哪个函数、也不看调用次数（要求 2）；单曲插入、纯排序都不算替换，不会打断用户。
   // 这里只登记事实，**一个列表都不写**：要写必须等用户在选取器里点确认（要求 1）。
   function noteQueue() {
+    if (confirmingPlaylist) return null;
     let seen;
     try { seen = session.observeQueue(); } catch { return null; }
     // 取消作废过的那一份，哪怕应答迟到也不许再挂回来（#21）。
@@ -304,6 +311,37 @@ export function createLists({ capability, worker }) {
     recordNative(snapshot);
     noteQueue();
     return snapshot;
+  }
+
+  async function adoptPlaylist(index, lease, key, snapshot) {
+    const offer = snapshot.playlist;
+    if (offer?.key !== key || offer.loading || offer.error) throw failure('歌单选择已变化，请重新选择', 'stale');
+    if (!session.status().ok) throw failure(session.status().error ?? '列表未就绪', 'save-failed');
+    session.items(index); // Validate the target while the host is still playing the original queue.
+    confirmingPlaylist = true;
+    try {
+      const played = await capability('playlist-choice', { key, play: true });
+      if (played?.ok !== true) throw failure(played?.error ?? '无法开始播放歌单', played?.kind);
+      const confirmed = played.current && await confirmStarted(played.current);
+      queueRevision += 1;
+      const after = await attach();
+      assertCurrent(lease);
+      pendingAdopt = null;
+      session.observeQueue();
+      const expected = queueKey(played.queue);
+      if (!confirmed?.started || after.accountId !== played.accountId ||
+          after.current?.source !== played.current.source || after.current?.hash !== played.current.hash ||
+          queueKey(after.queue) !== expected) {
+        throw failure('未能确认歌单开播，列表未同步', 'not-started');
+      }
+      const outcome = session.adoptQueue(index, session.lease(), {}, expected, after.current);
+      await session.settled();
+      if (!session.status().ok) throw failure(session.status().error ?? '保存歌单失败', 'save-failed');
+      await rememberAdoptedMetadata(index, played, lease);
+      return { ...view(after), outcome };
+    } finally {
+      confirmingPlaylist = false;
+    }
   }
 
   return {
@@ -486,8 +524,10 @@ export function createLists({ capability, worker }) {
       try {
         assertCurrent(lease);
         await session.settled();
-        const snapshot = await attach({ includeQueueMetadata: true });
+        const staged = key?.startsWith('playlist:');
+        const snapshot = await attach(staged ? undefined : { includeQueueMetadata: true });
         assertCurrent(lease);
+        if (staged) return await adoptPlaylist(index, lease, key, snapshot);
         const outcome = session.adoptQueue(index, session.lease(), options, key);
         await session.settled();
         if (outcome.status === 'adopted' && session.status().ok && accountId === lease.id && generation === lease.generation) {
@@ -513,6 +553,11 @@ export function createLists({ capability, worker }) {
     async dismissQueue(key) {
       try {
         if (typeof key === 'string' && key !== '') cancelledKeys.add(key);
+        if (key?.startsWith('playlist:')) {
+          await capability('playlist-choice', { key, play: false });
+          const snapshot = await attach();
+          return { ...view(snapshot), dismissed: true };
+        }
         const snapshot = await sync();
         const dismissed = session.dismissQueue(key);
         if (dismissed) pendingAdopt = null;

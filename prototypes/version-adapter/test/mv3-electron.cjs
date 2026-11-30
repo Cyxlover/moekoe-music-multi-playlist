@@ -7,7 +7,7 @@ const profile = process.env.MOEKOE_TEST_PROFILE;
 const port = process.env.MOEKOE_TEST_PORT;
 const archive = process.env.MOEKOE_TEST_ASAR;
 const fileFixture = process.env.MOEKOE_TEST_FILE_FIXTURE;
-const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu', 'lists-sources', 'lists-cloud-account', 'lists-file-host'].includes(process.env.MOEKOE_TEST_SCENARIO);
+const nativePlayback = ['native-fifo', 'native-clear', 'native-select', 'native-play-all', 'native-switch', 'native-remount', 'native-stale', 'native-reload', 'native-reorder', 'native-repeat', 'native-entry', 'writable-append', 'writable-lifecycle', 'lists-first-import', 'lists-choose', 'lists-account', 'lists-signed-out', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'ordinary-record-advance', 'ordinary-record-removal', 'ordinary-confirm-clear', 'ordinary-clear-host-pending', 'ordinary-playing', 'ordinary-sources', 'ordinary-collision', 'ordinary-collision-next', 'ordinary-mixed-next', 'ordinary-rotation', 'ordinary-projection-sequence', 'ordinary-projection-loop', 'ordinary-projection-previous', 'ordinary-random-reorder', 'ordinary-random-reset', 'ordinary-clear', 'ordinary-account-stale', 'ordinary-account-reload', 'ordinary-account-clean', 'ordinary-single-loop', 'lists-online-menu', 'lists-sources', 'lists-cloud-account', 'lists-file-host', 'lists-playlist-play'].includes(process.env.MOEKOE_TEST_SCENARIO);
 if (!profile || !archive || !/^\d+$/.test(port || '')) throw new Error('Missing isolated fixture settings');
 app.setPath('userData', profile);
 for (const name of ['sessionData', 'logs']) { const directory = path.join(profile, name); fs.mkdirSync(directory, { recursive: true }); app.setPath(name, directory); }
@@ -77,10 +77,10 @@ app.whenReady().then(async () => {
   const consoleLog = [];
   win.webContents.on('console-message', event => { if (event?.message && consoleLog.length < 40) consoleLog.push(String(event.message).slice(0, 300)); });
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
-  const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
+  const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host', 'lists-playlist-play'].includes(scenario0);
   const metadataFollow = scenario0 === 'lists-resume-next-metadata';
   const metadataMode = scenario0.endsWith('-busy-dom') ? 'busy-dom' : scenario0.endsWith('-slow-resolution') ? 'slow-resolution' : '1';
-  const search = naturalMetadata ? `?playback=1&natural-metadata=${metadataMode}` : resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
+  const search = naturalMetadata ? `?playback=1&natural-metadata=${metadataMode}` : resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : scenario0 === 'lists-playlist-play' ? '&playlist-play=1' : ''}` : '';
   // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
   // #35：歌词窗口是同一个 dist/index.html 只多一个 hash（appServices.js:239-240 的 loadFile(…, { hash: 'lyrics' })），
   // 所以这个场景的差别就是 URL 尾巴——同一份扩展、同一个页面、只换 hash。
@@ -568,6 +568,58 @@ app.whenReady().then(async () => {
       if (!node) throw new Error('row ${index} has no ' + ${JSON.stringify(text)});
       node.click(); return true;
     })()`);
+    if (scenarioName === 'lists-playlist-play') {
+      const playing = () => run(`(() => {
+        const media = window.__prototypeSandbox.mediaElements.find(element => !element.paused);
+        return media && { hash: new URL(media.currentSrc).searchParams.get('track'), time: media.currentTime };
+      })()`);
+      const picker = () => run(asJson(`${panel}.dataset.adopt`));
+      await waitFor(() => run("Boolean(document.querySelector('[data-moekoe-writable] > div button')?.textContent.includes('(2)'))"));
+      await run("document.querySelector('#app').__vue_app__.config.globalProperties.$router.push('/PlaylistDetail?global_collection_id=fixture')");
+      await waitFor(() => run("Boolean(document.querySelector('button.primary-btn') && document.body.textContent.includes('Fixture playlist'))"));
+      await clickRowAction(0, '从上次歌曲播放');
+      const before = await waitFor(async () => {
+        const value = await playing();
+        return value?.hash === 'A' && value.time > 0 ? value : null;
+      });
+      const queue = () => run("JSON.parse(localStorage.getItem('MusicQueue')).queue.map(song => song.hash)");
+      const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      const openPlaylist = async (selector = 'button.primary-btn') => {
+        await click(selector);
+        return waitFor(async () => {
+          const value = await picker();
+          return value?.active && value.count === 62 ? value : null;
+        });
+      };
+      const offer = await openPlaylist();
+      await click('[data-moekoe-adopt-row="1"]');
+      const selected = (await picker()).canConfirm;
+      const during = await playing();
+      const queueDuring = await queue();
+      await click('.moekoe-panel__adopt-cancel');
+      await waitFor(async () => (await picker())?.active === false);
+      await delay(350);
+      const cancelled = { playing: await playing(), picker: await picker(), queue: await queue() };
+
+      const reopened = await openPlaylist('button.collapsed-play-btn');
+      await click('[data-moekoe-adopt-row="1"]');
+      await click('.moekoe-panel__adopt-confirm');
+      const played = await waitFor(async () => {
+        const value = await playing();
+        return value?.hash === 'B' && value.time > 0 ? value : null;
+      });
+      const saved = await viewWhen(value => value.current === 1 && value.lists[1]?.count === 62);
+      const queueAfter = await queue();
+      await delay(350);
+      const closed = (await picker()).active === false;
+      await click('button:has(.fa-step-forward)');
+      const advanced = await waitFor(async () => {
+        const value = await playing();
+        return value?.hash === 'C' && value.time > 0 ? value : null;
+      });
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ before, offer, selected, during, queueDuring, cancelled, reopened, played, saved, queueAfter, closed, advanced, blockedRequests }) + '\n');
+      win.destroy(); app.quit(); return;
+    }
     // 歌曲行里除了「• 歌名」还有「移除」按钮，只把带项目符号的算作歌曲。
     const panelSongs = () => run("[...document.querySelectorAll('[data-moekoe-writable] > div')[1].querySelectorAll('button')].map(function (node) { return node.textContent; }).filter(function (text) { return text.indexOf('• ') === 0; })");
     const clickSong = name => run(`(() => {

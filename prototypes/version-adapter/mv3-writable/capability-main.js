@@ -52,6 +52,16 @@ function isLyricsWindow(location) {
   return route === 'lyrics';
 }
 
+function elementVNode(vnode, element) {
+  if (vnode?.el === element) return vnode;
+  if (!Array.isArray(vnode?.children)) return null;
+  for (const child of vnode.children) {
+    const found = elementVNode(child, element);
+    if (found) return found;
+  }
+  return null;
+}
+
 function connectHost(document, proof) {
   // 第二道：桥的顶层守卫已经先判过一次（连监听都不装），这里再判一次是**纵深防御**——
   // connectHost 是唯一会碰私有对象的地方，任何将来新增的调用方都不该在歌词窗口里把它叫起来。
@@ -84,6 +94,44 @@ function connectHost(document, proof) {
     account() { check(); return { id: account, generation }; },
     onAccount(fn) { check(); listeners.add(fn); return () => listeners.delete(fn); },
     rawQueue() { check(); const value = queue.getQueue(); if (!Array.isArray(value)) throw new Error('队列类型改变'); return value.slice(); },
+    playlistPlay(event) {
+      check();
+      const button = event.target?.closest?.('button.primary-btn, button.collapsed-play-btn');
+      const page = button?.closest('.detail-page');
+      if (!page || typeof player.addPlaylistToQueue !== 'function') return null;
+      const route = () => root.__vue_app__.config.globalProperties.$router?.currentRoute?.value;
+      const initial = route();
+      if (initial?.name !== 'PlaylistDetail' || typeof initial.query?.global_collection_id !== 'string' ||
+          !initial.query.global_collection_id || initial.query.singerid || initial.query.albumid) return null;
+      const detail = components().find(component => component.type?.__name === 'PlaylistDetail' && elementVNode(component.subTree, button)?.props?.onClick);
+      if (!detail) return null;
+      return async () => {
+        const search = page.querySelector('input.search-input');
+        const tracks = () => detail.refs?.recycleScrollerRef?.items;
+        const count = () => {
+          const label = page.querySelector('.track-list-title')?.textContent;
+          const match = label?.match(/\(\s*(\d+)\s*\)\s*$/);
+          return match ? Number(match[1]) : null;
+        };
+        const initialTracks = tracks();
+        const total = count();
+        if (!Array.isArray(initialTracks) || total === null) throw new Error('歌单尚未加载，请稍后再试');
+        // PlaylistDetail's Enter handler awaits the same bulk loader as Play.
+        // Read the scroller's items after it settles, with no PlayerControl call.
+        if (initialTracks.length < total) {
+          const load = elementVNode(detail.subTree, search)?.props?.onKeyup;
+          if (typeof load !== 'function') throw new Error('无法读取歌单的后续歌曲');
+          await load({ key: 'Enter' });
+          await root.__vue_app__.config.globalProperties.$nextTick?.();
+        }
+        if (route() !== initial || detail.isUnmounted || !page.isConnected) throw new Error('已离开该歌单，请重新选择');
+        const loaded = tracks();
+        if (!Array.isArray(loaded) || (!search?.value.trim() && loaded.length < Math.max(total, count()))) {
+          throw new Error('歌单尚未完整加载，请重试');
+        }
+        return loaded;
+      };
+    },
     replacePlaybackQueue(items) {
       check();
       if (typeof queue.setQueue !== 'function') throw new Error('宿主无法切换播放队列');
@@ -444,9 +492,9 @@ if (isLyricsWindow(location)) return;
 if ((location.hostname !== '127.0.0.1' && !fileMainWindow) || window.__moekoeCapabilityBridge) return;
 window.__moekoeCapabilityBridge = true;
 
-// Capability layer: atomic host actions only. It decides no policy, keeps no state,
+// Capability layer: atomic host actions only. It keeps pending host actions in memory,
 // accepts no storage key, and returns only plain copies (never host objects).
-const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'activate-list-queue', 'pause', 'cover', 'fill-current-metadata']);
+const ACTIONS = new Set(['snapshot', 'context', 'append', 'play', 'activate-list-queue', 'pause', 'cover', 'fill-current-metadata', 'playlist-choice']);
 // 载荷上限只有一个事实来源：list-store.mjs 的 LIMITS。桥是经典脚本、没有模块解析器，
 // 所以这个占位符由 build-main.mjs 在拼接时替换成实际数值，模板里不写死数字。
 // （两处各写一份 64/128 已经害过一次：真实本地 hash 62–120 字符，>64 在桥上就被判
@@ -725,6 +773,46 @@ async function coverFor(payload) {
   return { ok: true, hash: target.hash, ...coverAnswer(answer) };
 }
 
+// A pending playlist is tied to a single gesture and the live account generation.
+let playlistOffer = null;
+let playlistSequence = 0;
+const playlistChanged = () => window.postMessage({ channel: 'moekoe-playlist-offer-changed' }, location.origin);
+function pendingPlaylist() {
+  if (playlistOffer && pendingPlaylistAccount(playlistOffer)) return playlistOffer;
+  playlistOffer = null;
+  return null;
+}
+
+async function choosePlaylist(host, payload) {
+  if (!payload || Object.keys(payload).sort().join(',') !== 'key,play' ||
+      typeof payload.key !== 'string' || !/^playlist:[1-9][0-9]*$/.test(payload.key) ||
+      typeof payload.play !== 'boolean') return unsupported(payload);
+  const offer = pendingPlaylist();
+  if (!offer || offer.state.key !== payload.key) return { ok: false, kind: 'stale', error: '歌单选择已变化，请重新选择' };
+  if (!payload.play) {
+    playlistOffer = null;
+    return { ok: true };
+  }
+  if (offer.state.loading || offer.state.error || !offer.items.length || host.account().id !== offer.owner.id) {
+    return { ok: false, kind: 'stale', error: '歌单尚未就绪，请重新选择' };
+  }
+  // Consume before awaiting the native player so double confirmation cannot play twice.
+  playlistOffer = null;
+  await host.player.addPlaylistToQueue(offer.items, false);
+  if (cleaned || !pendingPlaylistAccount(offer)) return { ok: false, kind: 'stale-account', error: '账号已切换，歌单选择已失效' };
+  const rawQueue = host.rawQueue();
+  const result = summary(host, rawQueue);
+  if (result.queue.length !== offer.items.length ||
+      result.queue.some((item, index) => item.source !== 'online' || item.hash !== offer.items[index].hash)) {
+    return { ok: false, kind: 'stale-queue', error: '宿主队列已变化，列表未同步' };
+  }
+  return { ok: true, ...result, queueMetadata: queueDisplayMetadata(rawQueue) };
+}
+
+function pendingPlaylistAccount(offer) {
+  try { return Boolean(menuHost && isSameAccount(offer.owner, menuHost.account())); } catch { return false; }
+}
+
 async function perform(action, payload) {
   let proof;
   try { proof = await verifiedBuild(); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
@@ -739,15 +827,17 @@ async function perform(action, payload) {
     host = connectHost(document, proof);
     if (action === 'fill-current-metadata') return fillCurrentMetadata(host, payload);
     if (action === 'activate-list-queue') return activateListQueue(host, payload);
+    if (action === 'playlist-choice') return await choosePlaylist(host, payload);
     // 未登录时宿主没有账号（`account()` 读的是 `auth.UserInfo.userid`，见 adapter.mjs 的 identity()）。
     // 这时如实报告「未登录」，而不是交回一个没有账号的快照：上层据此不启用列表功能（规格 7）。
     if (action === 'snapshot') {
       const accountId = host.account().id;
       if (typeof accountId !== 'string' || accountId === '') return { ok: false, kind: 'signed-out', error: '未登录' };
-      if (payload?.includeQueueMetadata !== true) return { ok: true, ...summary(host) };
+      const playlist = pendingPlaylist()?.state;
+      if (payload?.includeQueueMetadata !== true) return { ok: true, ...summary(host), ...(playlist ? { playlist } : {}) };
       if (Object.keys(payload).length !== 1) return unsupported(payload);
       const rawQueue = host.rawQueue();
-      return { ok: true, ...summary(host, rawQueue), queueMetadata: queueDisplayMetadata(rawQueue) };
+      return { ok: true, ...summary(host, rawQueue), queueMetadata: queueDisplayMetadata(rawQueue), ...(playlist ? { playlist } : {}) };
     }
     if (action === 'pause') { await host.player.pause(); return { ok: true, playing: false }; }
     // 菜单上下文：只回报最近一次宿主右键里的歌曲身份，不回报任何宿主对象。
@@ -963,6 +1053,54 @@ function primeMenuCapture() {
 }
 document.addEventListener('contextmenu', primeMenuCapture, { capture: true });
 
+function capturePlaylistPlay(event) {
+  if (cleaned || !menuHost || event.defaultPrevented || !document.querySelector('aside[data-moekoe-writable][data-ready]:not([data-failed])')) return;
+  let load, owner;
+  try {
+    owner = menuHost.account();
+    if (!owner.id) return;
+    load = menuHost.playlistPlay(event);
+  } catch { return; }
+  if (!load) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  const offer = {
+    owner,
+    items: [],
+    state: { key: 'playlist:' + ++playlistSequence, count: 0, loading: true, error: null }
+  };
+  playlistOffer = offer;
+  playlistChanged();
+  void load().then(tracks => {
+    if (pendingPlaylist() !== offer) return;
+    const songs = new Map();
+    for (const track of tracks) {
+      if (!text(track?.hash, LIMITS.hash) || track.hash.startsWith('local_') ||
+          !text(track.name, LIMITS.name) || songs.has(track.hash)) continue;
+      songs.set(track.hash, {
+        hash: track.hash, name: track.name, timelen: track.timelen,
+        cover: typeof track.cover === 'string' ? track.cover : undefined,
+        author: typeof track.author === 'string' ? track.author : undefined
+      });
+    }
+    offer.state.count = songs.size;
+    if (songs.size > 500) {
+      offer.state.error = '歌单超过 ' + 500 + ' 首，无法整份同步';
+    } else if (!songs.size) {
+      offer.state.error = '歌单没有可播放的歌曲';
+    } else {
+      offer.items = [...songs.values()];
+    }
+  }).catch(error => {
+    offer.state.error = String(error?.message || '歌单读取失败，请重试');
+  }).finally(() => {
+    if (pendingPlaylist() !== offer) return;
+    offer.state.loading = false;
+    playlistChanged();
+  });
+}
+document.addEventListener('click', capturePlaylistPlay, true);
+
 // file 页的 location.origin 实测是字符串 'file://'，但同一个窗口收到的消息 event.origin 是 'null'
 // （不透明来源的序列化结果）。http 下两者相等，所以只在 file 页额外接受 'null'。
 const trustedSource = event => event.origin === location.origin || (location.protocol === 'file:' && event.origin === 'null');
@@ -988,6 +1126,8 @@ function cleanup() {
   try { window.removeEventListener('message', receive); } catch { /* 已经移除就没事 */ }
   // #49：捕获监听也是本插件挂的，必须和包装一起撤掉，否则卸载之后还在替宿主拦右键。
   try { document.removeEventListener('contextmenu', primeMenuCapture, { capture: true }); } catch { /* 已经移除就没事 */ }
+  document.removeEventListener('click', capturePlaylistPlay, true);
+  playlistOffer = null;
   if (menuTimer) { clearInterval(menuTimer); menuTimer = null; }
   // 幂等：releaseAllCaptures 里每个对象都按引用判断，重复调用是空操作。
   if (!cleaned) {

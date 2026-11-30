@@ -183,6 +183,7 @@
   const receive = event => {
     const m = event.data;
     if (event.source !== window || !trustedSource(event)) return;
+    if (m?.channel === 'moekoe-playlist-offer-changed') { void queueTick(); return; }
     if (!m || typeof m !== 'object' || m.channel !== 'moekoe-capability-response' || typeof m.id !== 'string') return;
     const entry = pending.get(m.id);
     if (!entry || !validResponse(entry.action, m.result)) return;
@@ -652,7 +653,7 @@
   let adoptProblem = '';
 
   const adoptCanConfirm = () => Boolean(adoptOffer) && !adoptBusy && adoptPick !== null
-    && !adoptOffer.tooMany && !(adoptOffer.conflict && !adoptSource);
+    && !adoptOffer.loading && !adoptOffer.error && !adoptOffer.tooMany && !(adoptOffer.conflict && !adoptSource);
 
   // 选取器自己的键盘事件一律不往上冒：宿主 PlayerControl 在 document 上按冒泡阶段注册 keydown，
   // 焦点在选取器里按空格/方向键绝不能变成播放、暂停或上一首。Esc 是明确的取消路径。
@@ -719,7 +720,10 @@
     if (active) {
       // 超限只说明、不截断；跨来源同 hash 就必须让用户选一种来源，不静默合并。
       let words;
-      if (adoptOffer.tooMany) words = '队列 ' + adoptOffer.count + ' 首超过上限 ' + adoptOffer.tooMany.limit + '，无法同步';
+      if (adoptOffer.loading) words = '正在读取歌单…';
+      else if (adoptOffer.error) words = adoptOffer.error;
+      else if (adoptOffer.playlist) words = '选择一个列表，确认后用这 ' + adoptOffer.count + ' 首歌曲覆盖并播放';
+      else if (adoptOffer.tooMany) words = '队列 ' + adoptOffer.count + ' 首超过上限 ' + adoptOffer.tooMany.limit + '，无法同步';
       else if (adoptOffer.conflict) words = '队列里有同一 hash 的不同来源，请选择采用哪一种';
       else words = '选一个列表，用这 ' + adoptOffer.count + ' 首整份覆盖它；其余列表不会变';
       // #17：被拒之后先说清刚才发生了什么，再说现在该做什么。N 与五个数字都已经是重读过的现状。
@@ -774,7 +778,7 @@
 
   // 取消 = 什么都不写：先记下「这次替换已经问过了」（同一次替换不再反复弹），再收起选取器。
   function closeAdopt(dismiss) {
-    if (!adoptOffer) return;
+    if (!adoptOffer || (adoptOffer.playlist && adoptBusy)) return;
     const offer = adoptOffer;
     // #21：作废标记按 queueKey 记，且**不依赖 adoptOffer 是否为空**。Esc 一落 adoptOffer 就没了，
     // 而取消真正在会话层/adaptor 落地还要等一轮 attach/settled 往返；这段缝里，先前发起的那次观测
@@ -810,7 +814,7 @@
       adoptBusy = false;
       if (result.ok === true && result.outcome && (result.outcome.status === 'adopted' || result.outcome.status === 'empty')) {
         const picked = Array.isArray(result.lists) ? result.lists.find(list => list.index === index) : null;
-        adoptNotice = '已同步到「' + String(picked ? picked.name : '列表 ' + (index + 1)) + '」';
+        adoptNotice = '已同步到「' + String(picked ? picked.name : '列表 ' + (index + 1)) + '」' + (offer.playlist ? '并开始播放' : '');
         adoptProblem = '';
         adoptOffer = null;
         adoptPick = null;
@@ -911,6 +915,7 @@
         followHostSong(seen);
         followHostMetadata(seen);
       }
+      if (adoptBusy && adoptOffer?.playlist) return;
       if (seen.offer) {
         // 新的一次整体替换：上一轮留下的「被拒说明 / 取消回执」都不该跟着弹出来（#24 验收 4）。
         // 作废的那一份（#21）不算新事件：它的应答迟到落地时，面板上那句「已取消同步」必须留着。
@@ -1099,7 +1104,7 @@
   // 真实客户端登录后多半会重载页面（新页面会重新注入），轮询只是兜底路径；这一点标注为待验证。
   const POLL_MS = 1000;
   const start = async () => {
-    ui = api.createLists({ capability, worker });
+    ui = api.createLists({ capability, worker, confirmStarted });
     let opened = await ui.open();
     while (opened.ok !== true && !closed) {
       // 只有「还没登录」值得等。存储读不出来（数据损坏、版本未知）是永久失败：
