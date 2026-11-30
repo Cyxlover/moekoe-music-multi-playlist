@@ -155,6 +155,27 @@ test('迟到的元数据只补当前同账号在线曲目的空字段，不重�
   assert.deepEqual(bridge.calls, []);
 });
 
+test('native metadata waits for the resolved song and still fills a restored paused song', async () => {
+  const song = { hash: HASH, name: 'Fixture track' };
+  const payload = { accountId: '900000001', hash: HASH, author: AUTHOR, whenReady: true };
+  const preparing = bootBridge({ currentSong: song, persistedSong: { hash: 'PREVIOUS' } });
+  preparing.player.playing = false;
+  const deferred = await preparing.ask('fill-current-metadata', payload);
+  assert.equal(deferred.preparing, true);
+  assert.equal(deferred.applied, false);
+  assert.deepEqual(preparing.player.currentSong, song);
+  preparing.player.currentSong = { ...song };
+  preparing.player.playing = true;
+  assert.equal((await preparing.ask('fill-current-metadata', payload)).applied, true);
+  assert.equal(preparing.player.currentSong.author, AUTHOR);
+
+  const restored = bootBridge({ currentSong: song, persistedSong: song });
+  restored.player.playing = false;
+  assert.equal((await restored.ask('fill-current-metadata', payload)).applied, true);
+  assert.deepEqual(restored.player.currentSong, { ...song, author: AUTHOR });
+  assert.deepEqual(restored.calls, []);
+});
+
 test('云盘入口的第 3 参同样认载荷里的 author', async () => {
   const bridge = bootBridge({ queue: [] });
   const played = await bridge.ask('play', { ...cloud(HASH, '歌名'), author: AUTHOR });

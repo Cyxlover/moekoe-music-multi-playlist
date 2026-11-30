@@ -5,18 +5,30 @@
   const state = window.__prototypeSandbox;
   state.fixturePreparedHashes = [];
   const playback = new URLSearchParams(location.search).get('playback') === '1';
-  const naturalMetadata = new URLSearchParams(location.search).get('natural-metadata') === '1';
+  const naturalMetadata = new URLSearchParams(location.search).get('natural-metadata');
+  const busyMetadataDom = naturalMetadata === 'busy-dom';
+  const slowSongResolution = naturalMetadata === 'slow-resolution';
   if (naturalMetadata) {
     state.metadataRequests = [];
     state.naturalEnds = [];
     state.metadataWrites = [];
+    state.metadataDeferred = [];
     const pending = new Map();
     window.addEventListener('message', ({ data }) => {
       if (data?.channel === 'moekoe-capability-request' && data.action === 'fill-current-metadata') {
         pending.set(data.id, data.payload.hash);
       } else if (data?.channel === 'moekoe-capability-response' && pending.has(data.id)) {
-        state.metadataWrites.push({ hash: pending.get(data.id), applied: data.result?.applied === true });
+        const hash = pending.get(data.id);
+        const applied = data.result?.applied === true;
+        if (data.result?.preparing) state.metadataDeferred.push(hash);
+        else state.metadataWrites.push({ hash, applied });
         pending.delete(data.id);
+        if (busyMetadataDom && hash === 'B' && applied && !state.fixtureDomTimer) {
+          const unrelated = document.createElement('div');
+          unrelated.hidden = true;
+          document.body.append(unrelated);
+          state.fixtureDomTimer = setInterval(() => unrelated.replaceChildren(document.createTextNode('update')), 50);
+        }
       }
     });
   }
@@ -79,7 +91,7 @@
       state.requests.push(String(route).split('?')[0]);
       if (naturalMetadata && /^\/privilege\/lite\?hash=[BCD]$/.test(route)) {
         const hash = route.at(-1);
-        const failed = hash === 'C' && !sessionStorage.getItem('fixture-c-failed');
+        const failed = naturalMetadata === '1' && hash === 'C' && !sessionStorage.getItem('fixture-c-failed');
         if (failed) sessionStorage.setItem('fixture-c-failed', 'yes');
         const status = failed ? 503 : 200;
         state.metadataRequests.push({ hash, status });
@@ -100,6 +112,7 @@
       if (playback && String(route).split('?')[0] === '/song/url') {
         const hash = payload?.params?.hash;
         if (!['A', 'B', 'C', 'D'].includes(hash)) throw new Error('Unexpected fixture track');
+        if (slowSongResolution && hash === 'C') await new Promise(resolve => setTimeout(resolve, 900));
         if (state.holdSongHash === hash) {
           state.songRequestHeld = true;
           if (state.externalHold) {

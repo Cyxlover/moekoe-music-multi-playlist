@@ -545,18 +545,21 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.equal(adopt.storeReclosed, adopt.storeBefore, '焦点在 body 时取消却写进了存储：' + adoptDump);
       return;
     }
-    if (scenario === 'lists-natural-metadata') {
-      const { ends, requests, writes, refreshed } = result.naturalMetadata;
+    if (scenario.startsWith('lists-natural-metadata')) {
+      const { ends, requests, writes, deferred, refreshed } = result.naturalMetadata;
       assert.deepEqual(ends.map(song => song.hash), ['A', 'B', 'C', 'D']);
       for (const hash of ['B', 'C', 'D']) {
         assert.deepEqual(ends.find(song => song.hash === hash), {
           hash, observed: hash, artist: 'Fixture singer ' + hash, cover: true
-        }, JSON.stringify({ ends, requests, writes, refreshed }));
+        }, JSON.stringify({ ends, requests, writes, deferred, refreshed }));
       }
       assert.deepEqual(requests, [
-        { hash: 'B', status: 200 }, { hash: 'C', status: 503 }, { hash: 'C', status: 200 }, { hash: 'D', status: 200 }
+        { hash: 'B', status: 200 },
+        ...(scenario === 'lists-natural-metadata' ? [{ hash: 'C', status: 503 }] : []),
+        { hash: 'C', status: 200 }, { hash: 'D', status: 200 }
       ]);
       assert.deepEqual(writes, ['B', 'C', 'D'].map(hash => ({ hash, applied: true })));
+      if (scenario.endsWith('-slow-resolution')) assert.ok(deferred.includes('C'), 'the pending native song must defer the write');
       assert.equal(refreshed, null);
       return;
     }
@@ -1106,6 +1109,8 @@ test('the playback bar advances through the restored plugin list while another l
 test('restoring a plugin list resets the old shuffle indices and keeps shuffle enabled', { timeout: 60000 }, () => sessionTest('lists-resume-next-random'));
 test('native shuffle fills the playback bar and reveals the song in a long plugin list', { timeout: 60000 }, () => sessionTest('lists-resume-next-metadata'));
 test('natural playback recovers from one metadata failure without reloading', { timeout: 60000 }, () => sessionTest('lists-natural-metadata'));
+test('natural playback updates metadata while unrelated DOM changes continue', { timeout: 60000 }, () => sessionTest('lists-natural-metadata-busy-dom'));
+test('natural playback keeps metadata after slow native song resolution', { timeout: 60000 }, () => sessionTest('lists-natural-metadata-slow-resolution'));
 test('confirming a clear stops playback, drops content and records, keeps the mode, and an in-flight request never starts', { timeout: 60000 }, () => sessionTest('ordinary-confirm-clear'));
 test('the host itself completes a playback request it already resolved even after the queue is cleared', { timeout: 60000 }, () => sessionTest('ordinary-clear-host-pending'));
 test('restoring a list starts the recorded song from its beginning and only hints on an empty list', { timeout: 60000 }, () => sessionTest('ordinary-restore'));

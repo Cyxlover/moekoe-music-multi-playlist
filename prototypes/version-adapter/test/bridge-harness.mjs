@@ -24,7 +24,7 @@ const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(by
 // `roots` 是 `[id="app"]` 的查询结果（票 #42）：默认就是那一个装配好的挂载根。
 // 传 `[]` 或两个根，就能让 connectHost 真的抛「无法唯一定位挂载根」——
 // 这是唯一能测「宿主结构变了，桥必须给出答复而不是不吭声」的入口，且不用换掉 adapter 的函数。
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, kugouapi = null, hash = '', failFetch = 0, contextMenus = [], roots = null } = {}) {
+export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, persistedSong = null, kugouapi = null, hash = '', failFetch = 0, contextMenus = [], roots = null } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
@@ -86,6 +86,7 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
   // removeEventListener 必须有真实语义：本票要断言「pagehide 清理之后包装已经不在了」，
   // 空实现会让「清理后仍然收消息」这类缺陷看不出来。
   const window = {
+    localStorage: { getItem: key => key === 'current_song' ? JSON.stringify(persistedSong) : null },
     addEventListener: (name, fn) => { (listeners[name] ||= []).push(fn); },
     removeEventListener: (name, fn) => {
       const list = listeners[name];

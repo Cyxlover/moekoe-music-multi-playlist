@@ -276,11 +276,18 @@
     }
   }
 
-  async function applyLateCover(pendingCover, item, lease) {
+  async function applyLateCover(pendingCover, item, lease, whenReady = false) {
     const fields = displayFields(await pendingCover);
-    const active = ui?.lease();
-    if (closed || !lease || active?.id !== lease.id || active.generation !== lease.generation || !Object.keys(fields).length) return;
-    await capability('fill-current-metadata', { accountId: lease.id, hash: item.hash, ...fields });
+    if (!lease || !Object.keys(fields).length) return;
+    const payload = { accountId: lease.id, hash: item.hash, ...fields, ...(whenReady ? { whenReady: true } : {}) };
+    const deadline = Date.now() + 10000;
+    do {
+      const active = ui?.lease();
+      if (closed || active?.id !== lease.id || active.generation !== lease.generation) return;
+      const reply = await capability('fill-current-metadata', payload);
+      if (!whenReady || reply?.preparing !== true) return;
+      await delay(250);
+    } while (Date.now() < deadline);
   }
 
   // 会话只给出播放意图；真正开播由本层经能力层执行，并如实回报结果（规格 16）。
@@ -882,7 +889,7 @@
           snapshot.current?.source === song.source && snapshot.current.hash === song.hash &&
           Boolean(snapshot.currentMetadataMissing?.author || snapshot.currentMetadataMissing?.img);
       };
-      void applyLateCover(ui.currentListCover(song, missing.author, retry), song, lease).catch(() => {});
+      void applyLateCover(ui.currentListCover(song, missing.author, retry), song, lease, true).catch(() => {});
     }
   }
   const queueTick = async () => {
@@ -1061,17 +1068,27 @@
   // 在飞/待办那一层（queueTick 的 busy/pending）不替代去抖——它只在有观测正在执行时才起作用，
   // 空转时的连发仍会一条一条打出去；两层都留着，各管一段。
   const MUTATION_DEBOUNCE_MS = 300;
+  const MUTATION_MAX_WAIT_MS = 1000;
   let mutationTimer = null;
+  let mutationDeadline = null;
+  const clearMutationTimers = () => {
+    if (mutationTimer !== null) clearTimeout(mutationTimer);
+    if (mutationDeadline !== null) clearTimeout(mutationDeadline);
+    mutationTimer = null;
+    mutationDeadline = null;
+  };
+  const observeChanges = () => {
+    clearMutationTimers();
+    if (closed) return;
+    void menuTick().catch(() => {});
+    void queueTick().catch(() => {});
+  };
   const mutate = () => {
     if (closed) return;
     if (mutationTimer !== null) clearTimeout(mutationTimer);
-    mutationTimer = setTimeout(() => {
-      mutationTimer = null;
-      if (closed) return;
-      void menuTick().catch(() => {});
-      // 原生「播放全部」换掉队列时宿主会重画自己的列表，观察一次就够问一次。
-      void queueTick().catch(() => {});
-    }, MUTATION_DEBOUNCE_MS);
+    mutationTimer = setTimeout(observeChanges, MUTATION_DEBOUNCE_MS);
+    // Continuous unrelated updates must not keep postponing track detection.
+    if (mutationDeadline === null) mutationDeadline = setTimeout(observeChanges, MUTATION_MAX_WAIT_MS);
   };
   const observer = typeof MutationObserver === 'function'
     ? new MutationObserver(mutate)
@@ -1127,7 +1144,7 @@
     closed = true;
     bindDocumentKeys(false);
     if (timer) clearTimeout(timer);
-    if (mutationTimer !== null) { clearTimeout(mutationTimer); mutationTimer = null; }
+    clearMutationTimers();
     // 菜单上下文的重试等待也要停：页面都要走了，再醒来只会往一个已卸载的菜单上挂东西。
     if (menuRetryTimer) clearTimeout(menuRetryTimer);
     window.removeEventListener('message', receive);

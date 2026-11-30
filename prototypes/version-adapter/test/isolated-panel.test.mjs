@@ -137,7 +137,11 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const BRIDGE_TIMEOUT_MS = 5000;
   const runTimers = () => {
     const due = [...timers.entries()].filter(([, item]) => item.ms < BRIDGE_TIMEOUT_MS);
-    for (const [id, item] of due) { timers.delete(id); timerLog.push(item.ms); item.fn(); }
+    for (const [id, item] of due) {
+      if (!timers.delete(id)) continue;
+      timerLog.push(item.ms);
+      item.fn();
+    }
   };
   // 排过哪些延时：#27 的预热间隔（350ms）只能靠这份流水证明它真的排过。
   const timerLog = [];
@@ -671,7 +675,7 @@ test('a native change looks up a missing singer even when a legacy cover is cach
   await ui.tick();
   await ui.tick();
   assert.deepEqual(ui.coverCalls, [{ hash: 'B', name: 'B' }]);
-  assert.deepEqual(ui.metadataFills, [{ accountId: '900000001', hash: 'B', author: 'Singer B', img: url }]);
+  assert.deepEqual(ui.metadataFills, [{ accountId: '900000001', hash: 'B', author: 'Singer B', img: url, whenReady: true }]);
   assert.deepEqual(ui.plays, []);
 });
 

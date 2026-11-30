@@ -596,16 +596,25 @@ const authorOf = value => {
 };
 
 function fillCurrentMetadata(host, payload) {
-  if (!payload || typeof payload !== 'object' || Object.keys(payload).some(key => !['accountId', 'hash', 'author', 'img'].includes(key))) return unsupported(payload);
-  const { accountId, hash, author, img } = payload;
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).some(key => !['accountId', 'hash', 'author', 'img', 'whenReady'].includes(key))) return unsupported(payload);
+  const { accountId, hash, author, img, whenReady } = payload;
   if (!text(accountId, 64) || !/^[1-9]\d*$/.test(accountId) || !text(hash, LIMITS.hash)) return unsupported(payload);
   if (author !== undefined && (!text(author, AUTHOR_LIMIT) || !author.trim())) return unsupported(payload);
   if (img !== undefined && (!text(img, IMG_LIMIT) || !/^https?:\/\//i.test(img))) return unsupported(payload);
+  if (whenReady !== undefined && whenReady !== true) return unsupported(payload);
   if (author === undefined && img === undefined) return unsupported(payload);
   if (host.account().id !== accountId) return { ok: true, applied: false };
   const playingSong = unref(host.player.currentSong);
   const identity = current(host);
   if (identity?.source !== 'online' || identity.hash !== hash) return { ok: true, applied: false };
+
+  // SongQueue publishes the new hash before resolving its audio URL. PlayerControl then
+  // replaces the whole object. A paused song restored from disk is already settled.
+  if (whenReady && unref(host.player.playing) !== true) {
+    let persisted = null;
+    try { persisted = JSON.parse(window.localStorage.getItem('current_song')); } catch { /* wait for playback */ }
+    if (persisted?.hash !== hash) return { ok: true, applied: false, preparing: true };
+  }
 
   // PlayerControl renders the reactive current song's img/author. Fill empty
   // fields only; this cannot start playback, reorder the queue, or touch a later song.

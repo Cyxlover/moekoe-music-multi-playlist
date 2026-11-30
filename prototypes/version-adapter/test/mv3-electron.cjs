@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, webPreferences: { session: fixture, contextIsolation: true, sandbox: !fileFixture, webSecurity: !fileFixture, nodeIntegration: false, backgroundThrottling: false, ...(process.env.MOEKOE_TEST_PRELOAD ? { preload: process.env.MOEKOE_TEST_PRELOAD } : {}) } });
   const scenario0 = process.env.MOEKOE_TEST_SCENARIO || '';
   const resumeNext = scenario0.startsWith('lists-resume-next');
-  const naturalMetadata = scenario0 === 'lists-natural-metadata';
+  const naturalMetadata = scenario0.startsWith('lists-natural-metadata');
   if (nativePlayback || resumeNext || naturalMetadata) win.webContents.setAudioMuted(true);
   if (process.env.MOEKOE_TEST_SCENARIO === 'native-entry') {
     win.webContents.on('console-message', event => { if (event?.message) process.stderr.write('RENDERER ' + event.message + '\n'); });
@@ -79,7 +79,8 @@ app.whenReady().then(async () => {
   const modeFor = { 'ordinary-random-reorder': 0, 'ordinary-random-reset': 0, 'ordinary-projection-loop': 1, 'ordinary-single-loop': 2, 'ordinary-restore-random': 0, 'ordinary-restore-list': 1, 'ordinary-restore-single': 2 };
   const longTone = ['native-entry', 'ordinary-select-start', 'ordinary-restore', 'ordinary-restore-random', 'ordinary-restore-list', 'ordinary-restore-single', 'lists-file-host'].includes(scenario0);
   const metadataFollow = scenario0 === 'lists-resume-next-metadata';
-  const search = naturalMetadata ? '?playback=1&natural-metadata=1' : resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
+  const metadataMode = scenario0.endsWith('-busy-dom') ? 'busy-dom' : scenario0.endsWith('-slow-resolution') ? 'slow-resolution' : '1';
+  const search = naturalMetadata ? `?playback=1&natural-metadata=${metadataMode}` : resumeNext ? `?playback=1&tone=long&mode=${metadataFollow || scenario0.endsWith('-random') ? 0 : 3}${metadataFollow ? '&metadata-follow=1' : ''}` : nativePlayback ? `?playback=1${modeFor[scenario0] === undefined ? '' : `&mode=${modeFor[scenario0]}`}${['ordinary-account-reload', 'ordinary-account-clean'].includes(scenario0) ? '&account_reload=1' : ''}${longTone ? '&tone=long' : ''}${scenario0 === 'lists-signed-out' ? '&signedout=1' : ''}${scenario0.startsWith('lists-online') ? '&menu=1' : ''}` : '';
   // file 页也要带 ?playback=1：真客户端的音频由 preload 提供，夹具只能靠 sandbox.js 的合成 kugouapi。
   // #35：歌词窗口是同一个 dist/index.html 只多一个 hash（appServices.js:239-240 的 loadFile(…, { hash: 'lyrics' })），
   // 所以这个场景的差别就是 URL 尾巴——同一份扩展、同一个页面、只换 hash。
@@ -626,6 +627,7 @@ app.whenReady().then(async () => {
       });
       const requests = await run('window.__prototypeSandbox.metadataRequests');
       const writes = await run('window.__prototypeSandbox.metadataWrites');
+      const deferred = await run('window.__prototypeSandbox.metadataDeferred');
       let refreshed = null;
       if (!ends.find(song => song.hash === 'C')?.cover) {
         await win.loadURL(`http://127.0.0.1:${port}/fixture/${search}`);
@@ -635,7 +637,7 @@ app.whenReady().then(async () => {
         const end = await waitFor(async () => (await run('window.__prototypeSandbox.naturalEnds'))[0]);
         refreshed = { end, requests: await run('window.__prototypeSandbox.metadataRequests'), writes: await run('window.__prototypeSandbox.metadataWrites') };
       }
-      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ naturalMetadata: { ends, requests, writes, refreshed } }) + '\n');
+      process.stdout.write('MOEKOE_RESULT ' + JSON.stringify({ naturalMetadata: { ends, requests, writes, deferred, refreshed } }) + '\n');
       win.destroy(); app.quit(); return;
     }
     const started = [];
