@@ -229,14 +229,9 @@ test('491 首全渲染时歌曲区仍是独立滚动容器（高度不随歌曲�
   assert.notEqual(styleOf(css, 'aside[data-moekoe-writable]')['max-height'], 'auto');
 });
 
-test('打包产物是六个条目，panel.css 在包内且字节等于 git blob', () => {
+test('打包产物包含 panel.css，且字节等于 git blob', () => {
   const built = createPackage({ root });
-  assert.equal(PACKAGE_ENTRIES.length, 6, '运行时文件从五个变六个');
   assert.ok(PACKAGE_ENTRIES.includes('panel.css'));
-  assert.deepEqual(
-    built.entries.map((entry) => entry.name.split('/')[1]).sort(),
-    ['capability-main.js', 'isolated.js', 'lists-bundle.js', 'manifest.json', 'panel.css', 'worker.js'],
-  );
   const entry = built.entries.find((item) => item.name.endsWith('/panel.css'));
   assert.ok(entry, 'panel.css 必须在包里');
   assert.ok(entry.data.length > 0);

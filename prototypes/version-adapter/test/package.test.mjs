@@ -49,7 +49,7 @@ function assertRejects(zip, expected) {
   return result;
 }
 
-test('正常包通过校验：六个条目、一层顶层目录、manifest 在顶层', () => {
+test('正常包通过校验：七个条目、一层顶层目录、manifest 在顶层', () => {
   const result = verifyPackage(good.buffer);
   assert.deepEqual(result.errors, []);
   assert.equal(result.ok, true);
@@ -65,11 +65,12 @@ test('正常包通过校验：六个条目、一层顶层目录、manifest 在�
 
 // 票 #13：面板样式表必须进包，并且必须是 isolated content_script 声明的那一份
 // （浏览器注入，不受页面 CSP 的 script-src 'self' 限制）。少一个文件宿主会静默不注入。
-test('六个运行时文件里有面板样式表 panel.css', () => {
-  assert.equal(PACKAGE_ENTRIES.length, 6);
+test('运行时文件里有面板样式表 panel.css', () => {
+  assert.equal(PACKAGE_ENTRIES.length, 7);
   assert.deepEqual(PACKAGE_ENTRIES, [
     'manifest.json',
     'panel.css',
+    'icon.png',
     'worker.js',
     'lists-bundle.js',
     'isolated.js',
@@ -95,7 +96,13 @@ test('两次构建字节完全一致（ZIP 可复现）', () => {
 
 test('ZIP 内文件字节等于 git blob 的 LF 字节（工作树 CRLF 不进包）', () => {
   for (const entry of good.entries) {
-    const onDisk = fs.readFileSync(path.join(writable, entry.name.split('/')[1]), 'utf8');
+    const fileName = entry.name.split('/')[1];
+    if (fileName === 'icon.png') {
+      assert.deepEqual(entry.data, fs.readFileSync(path.join(writable, fileName)));
+      assert.deepEqual(entry.data, fs.readFileSync(path.join(root, '../../public', fileName)));
+      continue;
+    }
+    const onDisk = fs.readFileSync(path.join(writable, fileName), 'utf8');
     assert.equal(entry.data.toString('utf8'), lf(onDisk), `${entry.name} 与磁盘内容不一致`);
     assert.ok(!entry.data.toString('utf8').includes('\r'), `${entry.name} 里混进了 CR`);
   }
@@ -109,6 +116,7 @@ test('manifest 元数据符合票面要求，matches 保持 7a 原样', () => {
   assert.equal(typeof manifest.description, 'string');
   assert.match(manifest.description, /[\u4e00-\u9fa5]/, 'description 必须是中文');
   assert.deepEqual(manifest.permissions, ['storage']);
+  assert.deepEqual(manifest.icons, { 128: 'icon.png' });
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.web_accessible_resources, undefined);
   assert.equal(manifest.moekoe_native_hosts, undefined, '声明了 moekoe_native_hosts 会触发宿主额外校验');

@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "多播放列表",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "在 MoeKoe Music 1.7.2 中保留五个播放列表：右键添加到指定列表、浏览与点播、记住每个列表上次播放的歌曲。",
   "plugin_id": "moekoe-multi-playlist",
   "moekoe": true,
   "minversion": "1.7.2",
   "permissions": ["storage"],
+  "icons": { "128": "icon.png" },
   "background": { "service_worker": "worker.js" },
   "content_scripts": [
     { "matches": ["http://127.0.0.1/*", "file:///*/resources/app.asar/dist/index.html*"], "js": ["capability-main.js"], "world": "MAIN", "run_at": "document_idle" },

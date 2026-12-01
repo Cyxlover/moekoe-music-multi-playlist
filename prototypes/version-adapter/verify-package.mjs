@@ -16,12 +16,13 @@ import { pathToFileURL } from 'node:url';
 // 但校验时分别校验，谁改了一个都不会被另一个默默盖住。
 export const PACKAGE_DIR_NAME = 'moekoe-multi-playlist';
 
-// ZIP 里允许出现的文件，正好是运行时需要的六个。构建脚本、桥接模板、测试与文档一律不进包。
+// ZIP 里允许出现的文件，只包含运行时所需资源。构建脚本、桥接模板、测试与文档一律不进包。
 // panel.css 排在 manifest.json 之后：它是 manifest 的 isolated 条目用 "css" 声明注入的，
 // 与 manifest 一样属于「描述插件自身」的文件，而四个脚本是运行逻辑。
 export const PACKAGE_ENTRIES = [
   'manifest.json',
   'panel.css',
+  'icon.png',
   'worker.js',
   'lists-bundle.js',
   'isolated.js',
@@ -51,7 +52,7 @@ const FORBIDDEN_MANIFEST_KEYS = [
 const FORBIDDEN_EXTENSIONS = new Set([
   '.txt', '.mjs', '.cjs', '.md', '.map', '.log', '.zip', '.7z', '.rar',
   '.exe', '.dll', '.msi', '.ps1', '.bat', '.cmd', '.sh', '.py',
-  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.woff', '.woff2', '.ttf',
+  '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.woff', '.woff2', '.ttf',
   '.wav', '.mp3', '.json5', '.yml', '.yaml', '.toml', '.lock', '.wasm',
 ]);
 
@@ -278,6 +279,8 @@ export function verifyPackage(input) {
     if (manifest[key] !== undefined) fail(message);
   }
 
+  if (manifest.icons?.['128'] !== 'icon.png') fail('manifest 的 128 像素图标必须指向 icon.png');
+
   // 4. manifest 引用的每个资源都要在包里。
   const present = new Set(names.map((name) => name.split('/').slice(1).join('/')));
   const refs = new Set();
@@ -301,7 +304,7 @@ export function verifyPackage(input) {
     if (!present.has(ref)) fail(`manifest 引用的资源不在包内：${ref}`);
   }
 
-  // 5. 只允许运行时那六个文件；构建脚本、文档、另一平台产物都不行。
+  // 5. 只允许运行时文件；构建脚本、文档、另一平台产物都不行。
   for (const entry of entries) {
     const relative = entry.name.split('/').slice(1).join('/');
     const extension = path.extname(relative).toLowerCase();
@@ -313,6 +316,15 @@ export function verifyPackage(input) {
       fail(`ZIP 内出现不允许的文件：${relative}（只允许 ${PACKAGE_ENTRIES.join('、')}）`);
     }
     if (entry.size === 0) fail(`ZIP 内出现零字节文件：${entry.name}`);
+    if (relative === 'icon.png' && (
+      entry.data.length < 33
+      || entry.data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a'
+      || entry.data.toString('ascii', 12, 16) !== 'IHDR'
+      || entry.data.readUInt32BE(16) !== 128
+      || entry.data.readUInt32BE(20) !== 128
+    )) {
+      fail('icon.png 必须是 128 × 128 的 PNG');
+    }
   }
   for (const name of PACKAGE_ENTRIES) {
     if (!present.has(name)) fail(`ZIP 缺少必需文件：${name}`);

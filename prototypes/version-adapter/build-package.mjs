@@ -140,10 +140,10 @@ export function createPackage({ root = ownDir, dirName = PACKAGE_DIR_NAME } = {}
   }
 
   const entries = PACKAGE_ENTRIES.map((name) => {
-    const data =
-      name === 'manifest.json'
-        ? Buffer.from(manifestText, 'utf8')
-        : Buffer.from(readNormalized(path.join(sourceDir, name)), 'utf8');
+    const sourcePath = path.join(sourceDir, name);
+    const data = name === 'icon.png'
+      ? fs.readFileSync(sourcePath)
+      : Buffer.from(readNormalized(sourcePath), 'utf8');
     return { name: `${dirName}/${name}`, data };
   });
   const buffer = buildZip(entries);
