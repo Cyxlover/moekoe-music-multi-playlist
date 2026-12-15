@@ -8,13 +8,15 @@
 
 ## 安装
 
-**v1.0.9 新增列表备份和恢复，适配 Windows 版 MoeKoe Music 1.7.2 和 1.7.3。** 如果插件市场显示的是旧版，可以从下方 GitHub Releases 下载新版。
+**系统要求**　Windows 版 MoeKoe Music 1.7.2 或更高版本。
+
+插件会自动检查播放器提供的功能。MoeKoe Music 的日常小版本更新通常无需重新适配。如果官方大幅调整播放、队列或账号相关的内部接口，可能需要更新插件才能继续使用。
 
 1. 在 MoeKoe Music 打开 **设置 → 插件 → 插件市场**。
 2. 搜索 **多播放列表**，点击 **安装**。
 3. 重启 MoeKoe Music 并登录酷狗账号。在主窗口右下角会看到列表面板。如果面板已收起，点击 **播放列表** 展开。
 
-也可以从 [GitHub Releases](https://github.com/Cyxlover/moekoe-music-multi-playlist/releases/latest) 下载 `moekoe-multi-playlist-*.zip`，在插件管理里选择 **安装插件**，选中 ZIP 后重启客户端。
+如果插件市场显示的还是旧版，也可以从 [GitHub Releases](https://github.com/Cyxlover/moekoe-music-multi-playlist/releases/latest) 下载 `moekoe-multi-playlist-*.zip`，在插件管理里选择 **安装插件**，选中 ZIP 后重启客户端。
 
 首次在已登录状态启用插件时，当时的播放队列会导入 **列表 1**。每个列表最多 **1000 首**。首次导入的队列超过上限时会保留前 1000 首，并在面板里提示。
 
@@ -62,7 +64,7 @@
 
 ### 更新插件时怎么保留我的列表？
 
-从旧版升级时，先退出客户端，备份原插件目录和扩展存储。已经使用 v1.0.9 的用户还可以提前导出 JSON 文件。更新时保留原目录名和扩展存储，详见[更新步骤](prototypes/version-adapter/README.md#2-安装)。卸载可能导致列表丢失。只想暂时停用时，可以在插件管理里禁用。
+从旧版升级时，先退出客户端，备份原插件目录和扩展存储。如果面板里有 **导出列表**，可以在退出前先保存一份 JSON 备份。更新时保留原目录名和扩展存储，详见[更新步骤](prototypes/version-adapter/README.md#2-安装)。卸载可能导致列表丢失。只想暂时停用时，可以在插件管理里禁用。
 
 ### 为什么有些歌曲的右键菜单里没有「添加到播放列表」？
 
@@ -74,6 +76,6 @@
 
 ### 为什么更新播放器后只能浏览和导出？
 
-v1.0.9 会检查播放器提供的功能。如果能识别账号，但缺少必要的播放或队列接口，插件会进入只读模式。可以先点 **导出列表** 保存已有数据。安装兼容版本后，重启客户端再试。
+如果插件能识别账号，但缺少必要的播放或队列接口，插件会进入只读模式。可以先点 **导出列表** 保存已有数据。安装兼容版本后，重启客户端再试。
 
 [开发、打包与技术说明](prototypes/version-adapter/README.md) · [反馈问题](https://github.com/Cyxlover/moekoe-music-multi-playlist/issues)
