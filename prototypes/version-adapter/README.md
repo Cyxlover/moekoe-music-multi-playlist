@@ -1,23 +1,12 @@
-# 多播放列表 —— MoeKoe Music 1.7.2 插件
+# 多播放列表 v1.0.9
 
-本目录是「多播放列表」插件的源码与本地打包位置。插件给 MoeKoe Music 增加五个可命名、可浏览、可点播的播放列表，数据按账号分开存在扩展自己的 `chrome.storage` 里。
-
-本目录包含插件源码和本地打包工具。可按下文生成安装 ZIP，仓库源码中不包含 ZIP 文件。插件已在 Windows 上的 MoeKoe Music 1.7.2 验证安装和在线点播。
-
-本文的说法分三类：**功能规则**来自 [`docs/requirements/limited-v1-scope.md`](../../docs/requirements/limited-v1-scope.md)（当前范围正文）；**实现细节**（指纹门、每列表 1000 首上限、首次导入只做一次、面板登录后才挂载）来自本目录源码，有测试覆盖；**没有验证过的一律集中写在第 7 节**，不混在功能描述里。
+[用户指南](../../README.md) · [备份与恢复](#6-列表备份与恢复) · [测试](#9-测试)
 
 ## 1. 兼容范围
 
-| 项 | 值 |
-| --- | --- |
-| 客户端 | MoeKoe Music **1.7.2**（`package.json` 的 `version`） |
-| 前端脚本 | `dist/assets/index-8oha73DT.js`，SHA-256 `5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee` |
-| 主窗口形态 | `file://…/resources/app.asar/dist/index.html`（mainnet 走 `mainWindow.loadFile`） |
-| 清单 `matches` | `http://127.0.0.1/*`、`file:///*/resources/app.asar/dist/index.html*` |
-| 权限 | 只有 `storage`。无 `host_permissions`、无 `web_accessible_resources`、无远程脚本 |
-| 插件名 / 版本 | 多播放列表 / 1.0.8 |
+插件识别 Windows 版 MoeKoe Music 1.7.2 和 1.7.3 的前端脚本指纹。清单最低版本为 1.7.2，权限为 `storage`。内容脚本匹配 `file:///*/resources/app.asar/dist/index.html*`，排除歌词窗口。
 
-插件在页面里先 `fetch` 上面那个前端脚本、算 SHA-256，与 `5a10f849…` 不符就直接拒绝适配（报错原文 `前端指纹不匹配：拒绝适配`），不会去猜内部对象结构。**换版本或换构建就停用**，不会拿着旧假设去改新版本的数据。`http://127.0.0.1/*` 只用于本地隔离夹具；真实客户端用的是那条 `file://` 匹配。
+遇到未知指纹时，插件会检查主窗口的组件、账号、播放状态和队列接口，分别检测在线、本地和云盘歌曲的播放能力。如果账号可识别但关键接口缺失，启动时可只读浏览和导出该账号的已有列表。账号无法确认时暂停访问。后续客户端若改变入口路径、接口签名或行为，仍可能需要更新适配。
 
 ## 2. 安装
 
@@ -25,7 +14,7 @@
 
 1. 打开 MoeKoe Music 的插件管理界面，选「安装插件」，选中生成的 ZIP。
 2. 宿主把 ZIP 里唯一的顶层目录解压到 `<userData>/extensions/`，目录名就是 `moekoe-multi-playlist`（宿主会去掉目录名的 `-main` 后缀，本包不带这个后缀）。
-3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.8 / 在 MoeKoe Music 1.7.2 中保留五个播放列表……
+3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.9 / 按播放器能力适配，保留五个播放列表并支持备份……
 
 **方式二：手动解压**
 
@@ -35,7 +24,7 @@
 %APPDATA%\moekoemusic\extensions\moekoe-multi-playlist\
 ```
 
-（Windows 即上面的路径；其他平台是 MoeKoe Music 的 userData 目录下 `extensions/`。）目录里必须**直接**是 `manifest.json`、样式表 `panel.css` 和四个脚本，不要再套一层。
+（Windows 即上面的路径；其他平台是 MoeKoe Music 的 userData 目录下 `extensions/`。）目录里必须**直接**是 `manifest.json`、图标 `icon.png`、样式表 `panel.css` 和四个脚本，不要再套一层。
 
 **装完要刷新页面或重启客户端**，内容脚本才会重新注入；禁用/替换后同样。
 
@@ -50,7 +39,7 @@
 ```powershell
 cd prototypes/version-adapter
 npm run build:package
-npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.8.zip"
+npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.9.zip"
 ```
 
 打包脚本拒绝把 ZIP 写进仓库；同样内容每次构建的 SHA-256 相同（见第 9 节）。
@@ -137,22 +126,20 @@ const el = document.querySelector('[data-moekoe-writable]');
 
 `position` 应当是 `fixed`，`rect.bottom` 应当小于 `innerHeight`，`scrollHeight` 应当等于原生页面（面板不参与文档流）。
 
-页面既不是 `127.0.0.1` 也不是那条 `file://` 主窗口路径时，插件直接返回，不做任何事——所以「没反应」先确认你装的是哪个客户端构建。
-
 ## 5. 禁用与卸载
 
-- 在管理器里禁用或卸载；或直接删掉 `extensions/moekoe-multi-playlist` 目录。
-- 禁用或卸载后刷新页面（或重启客户端），界面恢复原生：面板和右键子菜单都是插件注入的 DOM，注入停止后不再出现。
-- **卸载会丢掉列表数据**，见下一节；禁用不丢。
+在插件管理器中禁用或卸载后，重启客户端。若要保留列表，请先导出 JSON 文件并确认文件已保存。卸载、清理扩展数据或更换扩展 ID 都可能使原存储无法访问。
 
-## 6. 数据风险：本版没有导入导出
+## 6. 列表备份与恢复
 
-- 五个列表存在**扩展自己的** `chrome.storage`（`chrome.storage.local`），不在宿主用户数据里，也不在音乐文件里。
-- **卸载扩展 = 清掉扩展的存储，五个列表一起消失**，无法恢复。想保住内容就不要卸载（禁用是安全的）。
-- 本版不提供导出、导入或迁移，也没有备份入口。
-- 数据按账号 id 分区；本版不提供跨账号复制列表。
+沿用旧版存储键和版本 1 数据格式，按账号分开保存。每个账号保留一份列表名称或内容变化前的快照。单纯浏览或更新播放记录不会轮换快照。自动快照与列表共用扩展存储，空间不足时请留意保存失败提示。
 
-## 7. 未验证项与宿主行为边界
+- 「导出列表」保存当前账号的列表、顺序、当前与浏览位置、播放记录。JSON 含账号编号和歌曲信息，不含音频、文件句柄、登录凭证或封面缓存。
+- 「导入备份」接受同一账号的 JSON 文件，最大 16 MiB。「恢复上次」读取最近一次自动快照。确认前会显示各列表曲数，两种操作都会覆盖五个列表并把原数据保存为下一次恢复点。
+
+## 7. 历史版本的真机验证与宿主行为边界
+
+以下为旧版测试记录。v1.0.9 的验证范围见第 9 节。
 
 本节分两类写：**仍在真实客户端未验证的**，与**已验证、但属于宿主行为边界或观测注意事项的**。每条都给出证据出处（`docs/validation/` 的具体文件与小节）；**没有出处的一律按未验证读**，不要在文档或口头上说成已通过。
 
@@ -180,30 +167,13 @@ const el = document.querySelector('[data-moekoe-writable]');
 7. **`reasonOf` 只把 `bridge timeout` 一句英文翻成中文**：`mv3-writable/isolated.js:408-416` —— 只有 `BRIDGE_TIMEOUT = 'bridge timeout'` 会变成「与页面通信超时，请刷新页面后重试」，其余错误剥掉 `{}"` 后原样显示（宿主/CSS 侧抛出的英文短句会照原样出现在提示里）。`docs/validation/ticket-7q-notice-lines.md:126` 记了这次只加一句归一化的改法。
 8. **每列表最多 1000 首**。追加时在写入前检查容量，重复歌曲和同一位置的来源替换不增加条目数。整份同步超限会拒绝，并提示容量上限。首次导入只保留前 1000 首，面板会提示实际保留的数量。
 9. **封面只在播放时取，没有预热**：`mv3-writable/isolated-lists.mjs:42-52` 记后台预热已按 #31/7u 整段删除（原因：真机实测打开一个 491 首列表会连发约 49 次 `/privilege/lite`、持续约 53 秒），`:111` 非在线来源直接回 `null`。所以打开列表时行内没有封面，点播后才出现。证据 `docs/validation/ticket-7u-no-prewarm.md`。
-10. **没有导入导出**：本版不提供列表数据的导出/导入备份，数据只在 `chrome.storage.local`，卸载即丢（见 §6）。`docs/validation/ticket-3-five-lists-persistence.md:137` 记按 Out of Scope 未做；裁决来源 `docs/requirements/multi-playlist.md:119`（Q29）、`docs/requirements/multi-playlist-issue-spec.md:92`（ID72）。
-11. **宿主在途的云盘请求切账号后仍会开播**：插件无权取消宿主自己的请求，只能保证不把旧账号的结果写进新账号、不顶掉新账号的记录。`docs/validation/final-acceptance-matrix.md:358`（终态表第 9 行）记能力层判 `stale-account` 正确、但宿主 `addCloudMusicToQueue` 结果回来后仍开播（`started.length === 1`），并注明「真机证据缺」。
-
 ## 9. 测试
 
-```powershell
-npm test          # 纯 Node 规则测试
-npm run test:all  # 全份：纯 Node + 隔离 Electron
-```
+在本目录运行 `npm test`，包括打包、存储、备份、账号切换和播放行为测试。v1.0.9 共 411 项通过。
 
-| 命令 | 覆盖 | 实测 |
-| --- | --- | --- |
-| `npm test` | 23 个纯 Node 文件 | 399 项通过，0 失败，0 跳过 |
-| `npm run test:all` | 25 个文件（含 `mv3-session`、`prepare-runtime`） | 450 项通过，0 失败，13 跳过（约 195 秒） |
-| `npm run test:mv3` | `mv3-session` + `prepare-runtime` | 子集，需要 Electron |
+隔离 Electron 场景需要 1.7.3 的应用文件。运行 `test/prepare-runtime.ps1 -Destination <尚未创建的目录>`，按脚本输出设置 `MOEKOE_TEST_ELECTRON` 后执行 `npm run test:mv3`。`npm run test:all` 依次运行以上两组测试。
 
-- 上表为本次歌手与封面修复后的运行结果。新增用例后，以 `package.json` 和实际运行输出为准。
-- `test:all` 是**人工维护的显式文件名清单**（`package.json` 里逐个列出）。新增测试文件必须手工加进去，否则不会被跑到。
-- `test:all` 带 `--test-concurrency=1` 逐个文件串行跑：几个 Electron 场景共用同一份复制运行时，并行会互相干扰。
-- `mv3-session` 与 `prepare-runtime` 需要 `MOEKOE_TEST_ELECTRON` 指向复制运行时的 `MoeKoe Music.exe`；缺这个变量会**明确失败并说明原因**，不会静默跳过。
-- 打包相关的测试在 `test/package.test.mjs`（35 项）：正常包通过、四种坏包各报错、两次构建字节一致、ZIP 内字节等于 git blob 的 LF 字节、生成物与源码重新生成一致、包内条目从五个变六个（`panel.css`）。
-- 面板样式与收起行为在 `test/panel-style.test.mjs`（7 项）：manifest 的 `css` 声明、`panel.css` 的定位与封顶、配色不写死粉色、类名与 `data-collapsed` 收放、491 首时的滚动容器、六条目打包与 git blob 字节、以及「面板自己不插 `<style>`」。
-- 面板的**真实渲染几何**在 `test/mv3-session.test.mjs` 的 `lists-file-host` 一栏（测试项数不变，断言加在这一条里）：复制运行时 + 真实 1.7.2 `dist` 的 file 页上量到 `position: fixed`、`display: grid`、面板 rect 全在视口内、页面未被滚动、面板隐藏前后 `body.scrollHeight` 相同、中心点 `elementFromPoint` 命中面板自己、底边离视口底 96px、塞 491 行后歌曲区 `scrollHeight` 12823 / `clientHeight` 107 而面板高度仍被自身 `max-height` 封住、点「收起」后 `data-collapsed="true"` 且只剩 82×34 的把手、点把手恢复原高度。反证：把 `panel.css` 的 `position: fixed` 临时改成 `static`，这一条立即红（`rect.top` 538 = `innerHeight`、`body.scrollHeight` 867 vs 538、`elementFromPoint` 命中不到面板）。
-- 13 项 skip 全部来自 `test/mv3-session.test.mjs` 的 `retiredPending` 场景（插件待播已取消，场景保留为历史记录），不是被跳过的失败。
+本次运行了 4 个隔离场景，覆盖主窗口、歌词窗口、歌单播放确认和未知前端指纹。使用模拟账号、队列及音频。真实账号播放、系统文件保存对话框和原位置升级尚未实测。
 
 ## 10. 生成物与打包
 

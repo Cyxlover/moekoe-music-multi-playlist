@@ -108,7 +108,7 @@ test('ZIP 内文件字节等于 git blob 的 LF 字节（工作树 CRLF 不进�
   }
 });
 
-test('manifest 元数据符合票面要求，matches 保持 7a 原样', () => {
+test('manifest 元数据符合票面要求，仅匹配客户端页面', () => {
   const manifest = good.manifest;
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, EXPECTED.name);
@@ -123,7 +123,7 @@ test('manifest 元数据符合票面要求，matches 保持 7a 原样', () => {
   assert.equal(manifest.minversion, '1.7.2');
   // v1.0.0 交付物不带 prototype 字样；且与顶层目录名保持一致，便于在管理器 UI 与安装目录之间对上号。
   assert.equal(manifest.plugin_id, PACKAGE_DIR_NAME);
-  const matches = ['http://127.0.0.1/*', 'file:///*/resources/app.asar/dist/index.html*'];
+  const matches = ['file:///*/resources/app.asar/dist/index.html*'];
   assert.deepEqual(manifest.content_scripts.map((item) => item.matches), [matches, matches]);
 });
 

@@ -9,7 +9,7 @@ const ownDir = path.dirname(fileURLToPath(import.meta.url));
 const archive = process.env.MOEKOE_PROTOTYPE_ASAR || 'E:\\酷狗音乐概念版\\MoeKoe Music\\resources\\app.asar';
 const archiveBytes = fs.readFileSync(archive);
 const archiveHash = crypto.createHash('sha256').update(archiveBytes).digest('hex');
-const expectedArchive = 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59';
+const expectedArchive = '234f00da7dab36c7ffb4140ad12e9c0302d4dc31656203e7e24c13ed5634005d';
 if (archiveHash !== expectedArchive) throw new Error('Unverified installed build: archive fingerprint differs');
 const headerSize = archiveBytes.readUInt32LE(4);
 const header = JSON.parse(archiveBytes.subarray(16, 16 + archiveBytes.readUInt32LE(12)).toString('utf8'));
@@ -74,7 +74,7 @@ const server = http.createServer((req, res) => {
   }
   if (name === '/build.json') {
     res.setHeader('Content-Type', mime['.json']);
-    return res.end(JSON.stringify({ version: packageInfo.version, archiveHash, expectedScript: 'index-8oha73DT.js', expectedScriptHash: '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee', fixture: true }));
+    return res.end(JSON.stringify({ version: packageInfo.version, archiveHash, expectedScript: 'index-B3y5sDSh.js', expectedScriptHash: 'fbf01072884f4c374df3563f60afb3aa069e4fb57f69f27c140dec42e65d0715', fixture: true }));
   }
   if (name === '/fixture/' || name === '/fixture/index.html') {
     res.setHeader('Content-Type', mime['.html']);

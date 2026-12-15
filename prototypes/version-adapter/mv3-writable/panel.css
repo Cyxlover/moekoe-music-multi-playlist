@@ -423,3 +423,13 @@ aside[data-moekoe-writable] .moekoe-panel__adopt-cancel:disabled {
     transition: none;
   }
 }
+
+aside[data-moekoe-writable] .moekoe-panel__backups {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
+}
+aside[data-moekoe-writable] .moekoe-panel__backups button {
+  flex: 1;
+  font-size: 12px;
+}

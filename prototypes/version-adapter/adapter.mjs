@@ -23,15 +23,31 @@ export function activeComponents(root, maxNodes = 12000) {
   return result;
 }
 
+// The digest identifies known renderers. Only the local application can use
+// structural compatibility. Loopback pages must still match a known build.
+const verifiedDocuments = new WeakMap();
+const builds = new Map([[BUILD.sha256, BUILD.version],
+  ['fbf01072884f4c374df3563f60afb3aa069e4fb57f69f27c140dec42e65d0715', '1.7.3']]);
 export async function verifyBuild(document, fetchBytes) {
-  const scripts = [...document.querySelectorAll('script[type="module"][src]')].filter(s => new URL(s.src).pathname.endsWith('/' + BUILD.script));
-  if (scripts.length !== 1) throw new Error('未确认的前端脚本：拒绝适配');
+  const page = document.location;
+  const local = page.protocol === 'file:' && /\/resources\/app\.asar\/dist\/index\.html$/.test(page.pathname);
+  const scripts = [...document.querySelectorAll('script[type="module"][src]')];
+  if (scripts.length !== 1) throw new Error('无法唯一定位前端入口');
   const url = new URL(scripts[0].src);
-  if (url.origin !== document.location.origin) throw new Error('前端脚本不在同源验证范围');
+  if (local) {
+    const dir = page.pathname.slice(0, -'index.html'.length);
+    if (url.protocol !== 'file:' || url.host || page.host || !url.pathname.startsWith(dir) ||
+        !/^(?:assets\/)?[\w.-]+\.m?js$/.test(url.pathname.slice(dir.length))) throw new Error('前端脚本不在应用目录');
+  } else if (url.origin !== page.origin || url.hostname !== '127.0.0.1' || url.protocol !== 'http:') {
+    throw new Error('前端脚本不在同源验证范围');
+  }
   const data = await fetchBytes(url.href);
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(v => v.toString(16).padStart(2, '0')).join('');
-  if (hash !== BUILD.sha256) throw new Error('前端指纹不匹配：拒绝适配');
-  return Object.freeze({ hash, script: BUILD.script });
+  const version = builds.get(hash);
+  if (!version && !local) throw new Error('夹具前端指纹不匹配');
+  const proof = Object.freeze({ hash, version, script: url.pathname.split('/').pop() });
+  verifiedDocuments.set(proof, document);
+  return proof;
 }
 
 // #35：歌词是宿主的**第二个** BrowserWindow，加载的是**同一个** dist/index.html：
@@ -61,22 +77,26 @@ function elementVNode(vnode, element) {
   return null;
 }
 
-export function connectHost(document, proof) {
+export function connectHost(document, proof, allowReadOnly = false) {
   // 第二道：桥的顶层守卫已经先判过一次（连监听都不装），这里再判一次是**纵深防御**——
   // connectHost 是唯一会碰私有对象的地方，任何将来新增的调用方都不该在歌词窗口里把它叫起来。
   if (isLyricsWindow(document?.location)) throw new Error('歌词窗口不提供适配宿主');
-  if (proof?.hash !== BUILD.sha256) throw new Error('缺少构建验证');
+  if (proof?.hash !== BUILD.sha256 && verifiedDocuments.get(proof) !== document) throw new Error('缺少构建验证');
   const roots = [...document.querySelectorAll('[id="app"]')].filter(el => el.isConnected && el.__vue_app__ && el._vnode?.component?.appContext?.app === el.__vue_app__);
   if (roots.length !== 1) throw new Error('无法唯一定位挂载根');
   const root = roots[0];
   const components = () => activeComponents(root._vnode);
   const players = components().filter(c => c.type?.__name === 'PlayerControl');
-  if (players.length !== 1) throw new Error('无法唯一定位活动播放器');
-  const player = players[0].exposed;
-  for (const name of ['pause', 'addSongToQueue', 'addLocalMusicToQueue', 'addCloudMusicToQueue']) if (typeof player?.[name] !== 'function') throw new Error('播放器形状变化：' + name);
   const stores = root.__vue_app__.config?.globalProperties?.$pinia?._s;
   const auth = stores?.get('MoeData'), queue = stores?.get('MusicQueue');
-  if (!auth || !queue || typeof auth.$subscribe !== 'function' || typeof queue.getQueue !== 'function') throw new Error('缺少已验证的 Store');
+  if (!auth || typeof auth.$subscribe !== 'function') throw new Error('无法确认登录账号，已暂停列表访问');
+  const player = players.length === 1 ? players[0].exposed : null;
+  const methods = { online: 'addSongToQueue', local: 'addLocalMusicToQueue', cloud: 'addCloudMusicToQueue' };
+  const sources = Object.keys(methods).filter(key => typeof player?.[methods[key]] === 'function');
+  const readOnly = !player || typeof player.pause !== 'function' || typeof queue?.getQueue !== 'function' ||
+    !sources.length || (!builds.has(proof.hash) && (typeof queue.setQueue !== 'function' ||
+      typeof unref(player.playing) !== 'boolean' || !('currentSong' in player)));
+  if (readOnly && !allowReadOnly) throw new Error('无法唯一定位活动播放器');
   const identity = () => {
     const value = auth.UserInfo?.userid;
     return (typeof value === 'number' || typeof value === 'string') && /^[1-9]\d*$/.test(String(value)) ? String(value) : null;
@@ -88,9 +108,9 @@ export function connectHost(document, proof) {
     const next = identity();
     if (next !== account) { account = next; generation++; for (const fn of listeners) fn({ account, generation }); }
   }, { detached: true, flush: 'sync' }));
-  function check() { if (disposed || !root.isConnected || players[0].isUnmounted) throw new Error('适配已失效'); }
+  function check() { if (disposed || !root.isConnected || players[0]?.isUnmounted) throw new Error('适配已失效'); }
   return {
-    player, components, auth, queue,
+    player, components, auth, queue, readOnly, sources,
     account() { check(); return { id: account, generation }; },
     onAccount(fn) { check(); listeners.add(fn); return () => listeners.delete(fn); },
     rawQueue() { check(); const value = queue.getQueue(); if (!Array.isArray(value)) throw new Error('队列类型改变'); return value.slice(); },
@@ -159,7 +179,7 @@ export function connectHost(document, proof) {
       }
       queue.setQueue(items);
     },
-    capabilities() { check(); return { build: BUILD.version, fingerprint: true, root: true, player: true, account: account !== null, queue: true, sources: ['online', 'local', 'cloud'], playbackTested: false, automaticArbitration: false }; },
+    capabilities() { check(); return { build: builds.get(proof.hash) ?? null, fingerprint: builds.has(proof.hash), root: true, player: !!player, account: account !== null, queue: !readOnly, sources, playbackTested: false, automaticArbitration: false }; },
     dispose() { if (disposed) return; disposed = true; cleanup.splice(0).forEach(fn => fn()); listeners.clear(); }
   };
 }

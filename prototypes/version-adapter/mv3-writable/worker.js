@@ -711,6 +711,43 @@ function legacyAccount(root, message) {
   return accountShape({ current: current.current, browsing: current.browsing, lists, records: current.records });
 }
 
+// Only list edits rotate the per-account undo point. Playback progress and
+// browsing must not overwrite it. Store both values in one storage operation.
+const backupKey = id => KEY + ':previous:' + id;
+const archive = (accountId, account) => ({ format: 'moekoe-lists/1', accountId, account });
+function decodeBackup(id, value) {
+  if (value?.format !== 'moekoe-lists/1' || value.accountId !== id) return null;
+  const account = accountShape(value.account);
+  if (!account || account.lists.some(({ items }, i) => {
+    const record = account.records[i];
+    return new Set(items.map(item => item.hash)).size !== items.length ||
+      (record && !items.some(item => item.hash === record.hash && item.source === record.source && item.id === record.id));
+  })) return null;
+  return account;
+}
+
+async function backupOperation(message) {
+  const { action, accountId } = message;
+  const parsed = parseRoot(await read());
+  if (unreadable(parsed)) return unreadable(parsed);
+  const root = parsed.root;
+  const current = root?.accounts?.[accountId];
+  if (!current) return { ok: false, error: '当前账号没有已保存的列表' };
+  if (action === 'export') return { ok: true, backup: archive(accountId, current), generation: root.active.generation };
+  const key = backupKey(accountId);
+  const backup = action === 'previous' ? (await chrome.storage.local.get(key))[key] : message.backup;
+  if (!backup) return { ok: false, error: '没有可恢复的备份' };
+  const account = decodeBackup(accountId, backup);
+  if (!account) return { ok: false, error: '备份格式无效或不属于当前账号' };
+  if (action === 'previous') return { ok: true, backup: archive(accountId, account) };
+  if (root.active.accountId !== accountId || root.active.generation !== message.generation ||
+      JSON.stringify(current) !== JSON.stringify(message.expected)) return { ok: false, error: '账号或列表已变化，请重试' };
+  root.active.generation++;
+  root.accounts[accountId] = account;
+  await chrome.storage.local.set({ [KEY]: root, [key]: archive(accountId, current) });
+  return { ok: true };
+}
+
 async function save(message) {
   const raw = await read();
   const parsed = parseRoot(raw);
@@ -725,12 +762,16 @@ async function save(message) {
   const imported = message.imported === undefined ? root.imported : importedShape(message.imported);
   if (!imported) return { ok: false, error: '数据形状不符合限制：拒绝写入' };
   // 只替换本账号的分区，其它账号的数据原样保留。
+  const before = root.accounts[message.accountId];
   root.accounts[message.accountId] = account;
   root.imported = imported;
-  await write(root);
+  if (before && JSON.stringify(before.lists) !== JSON.stringify(account.lists)) {
+    await chrome.storage.local.set({ [KEY]: root, [backupKey(message.accountId)]: archive(message.accountId, before) });
+  } else await write(root);
   return { ok: true, generation: root.active.generation };
 }
 
+let listOperation = Promise.resolve();
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!sender || sender.id !== chrome.runtime.id) return false;
   if (!message || typeof message !== 'object' || typeof message.action !== 'string') return false;
@@ -739,13 +780,16 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     answered += 1;
     if (message.action === 'alive') return { ok: true, instance: INSTANCE, answered };
     if (message.action === 'open') return { ...await open(message.accountId), instance: INSTANCE, answered };
+    if (['export', 'previous', 'restore'].includes(message.action)) return backupOperation(message);
     if (message.action === 'save') return save(message);
     if (message.action === 'covers') return listCovers(message);
     if (message.action === 'cover-put') return serializeCoverWrite(() => putCover(message));
     if (message.action === 'cover-put-queue') return serializeCoverWrite(() => putQueueMetadata(message));
     return { ok: false, error: '未知动作' };
   };
-  run().then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));
+  const request = listOperation.then(run);
+  listOperation = request.catch(() => {});
+  request.then(respond, error => respond({ ok: false, error: String(error && error.message || error) }));
   return true;
 });
 

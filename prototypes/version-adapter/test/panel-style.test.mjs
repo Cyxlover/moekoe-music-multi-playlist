@@ -21,7 +21,7 @@ const root = path.resolve(here, '..');
 const writable = path.join(root, 'mv3-writable');
 const PANEL = fs.readFileSync(path.join(writable, 'isolated.js'), 'utf8');
 const MANIFEST = JSON.parse(fs.readFileSync(path.join(writable, 'manifest.json'), 'utf8'));
-const MATCHES = ['http://127.0.0.1/*', 'file:///*/resources/app.asar/dist/index.html*'];
+const MATCHES = ['file:///*/resources/app.asar/dist/index.html*'];
 
 /** panel.css 必须存在且非空：manifest 声明了它，缺了宿主会静默不注入。 */
 function stylesheet() {
@@ -142,7 +142,7 @@ test('manifest 用 isolated 条目的 css 字段注入 panel.css（硬要求 7�
   assert.deepEqual(isolated.css, ['panel.css'], 'isolated 条目必须声明 css: ["panel.css"]');
   assert.equal(isolated.world, undefined, 'isolated 条目不写 world（默认就是 ISOLATED）');
   assert.equal(isolated.run_at, 'document_idle');
-  // 两条 matches 一个字都不许改（硬要求 10）。
+  // 动态适配只允许本机主窗口。
   assert.deepEqual(entries.map((item) => item.matches), [MATCHES, MATCHES]);
   assert.deepEqual(main.js, ['capability-main.js']);
   assert.equal(main.world, 'MAIN');

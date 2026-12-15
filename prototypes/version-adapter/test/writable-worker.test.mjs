@@ -372,3 +372,40 @@ test('the cover actions go through the same account gate as everything else', as
   }
   assert.deepEqual(worker.writes, []);
 });
+test('backup preserves all five lists, rejects stale, corrupt and cross-account restores', async () => {
+  const { send, store, faults } = await loadWorker();
+  const accountId = '123';
+  const ask = (action, fields = {}) => send({ action, accountId, ...fields });
+  const { account, generation } = await ask('open');
+  const item = { source: 'online', id: 'a', hash: 'a', name: 'A' };
+  account.lists[3].items.push(item);
+  account.records[3] = item;
+  assert.ok((await ask('save', { account, generation })).ok);
+  const original = (await ask('export')).backup;
+  account.lists[3].items = [];
+  account.records[3] = null;
+  await ask('save', { account, generation });
+  account.browsing = 2;
+  await ask('save', { account, generation });
+  const { backup } = await ask('previous');
+  assert.deepEqual(backup, original);
+  const restore = value => ask('restore', { backup: value, generation, expected: account });
+  const before = structuredClone(store);
+  assert.equal((await restore({ ...backup, accountId: '456' })).ok, false);
+  const duplicate = structuredClone(backup);
+  duplicate.account.lists[3].items.push(item);
+  assert.equal((await restore(duplicate)).ok, false);
+  faults.set = 'quota';
+  assert.equal((await restore(backup)).ok, false);
+  assert.deepEqual(store, before);
+  faults.set = null;
+  assert.ok((await restore(backup)).ok);
+  assert.equal((await ask('save', { account, generation })).ok, false);
+  assert.deepEqual((await ask('export')).backup, original);
+  assert.deepEqual((await ask('previous')).backup.account, account);
+});
+test('a read-only export never initializes a missing account', async () => {
+  const { send, writes } = await loadWorker();
+  assert.equal((await send({ action: 'export', accountId: '123' })).ok, false);
+  assert.deepEqual(writes, []);
+});

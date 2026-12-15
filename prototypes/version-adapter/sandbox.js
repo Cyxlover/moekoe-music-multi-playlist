@@ -53,7 +53,7 @@
     { hash: 'PROTO_CLOUD_A', fileid: 'fixture-cloud-a', name: '原型云盘曲目', isCloud: true, timeLength: 80 }
   ] }));
   localStorage.setItem('settings', JSON.stringify({ theme: 'light', navigationMode: 'top', apiMode: 'off', networkMode: 'mainnet', dataSource: 'concept', quality: '128', shortcuts: {} }));
-  localStorage.setItem('version', '1.7.2');
+  localStorage.setItem('version', '1.7.3');
   if (playback && !resumed) localStorage.setItem('player_playback_mode', ['0', '1', '2'].includes(new URLSearchParams(location.search).get('mode')) ? new URLSearchParams(location.search).get('mode') : '3');
   localStorage.setItem('disclaimerAccepted', 'true');
   if (!(resumed && accountReload)) localStorage.removeItem('current_song');
@@ -174,5 +174,5 @@
     };
   }
   // Renderer messages below contain only synthetic values, not Electron IPC.
-  setTimeout(() => { for (const fn of handlers.get('version') || []) fn({}, '1.7.2'); for (const fn of handlers.get('disclaimerAccepted') || []) fn({}, true); }, 300);
+  setTimeout(() => { for (const fn of handlers.get('version') || []) fn({}, '1.7.3'); for (const fn of handlers.get('disclaimerAccepted') || []) fn({}, true); }, 300);
 })();

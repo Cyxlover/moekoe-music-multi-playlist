@@ -52,3 +52,24 @@ test('two actions that start together share one fetch', async () => {
   assert.equal(second.ok, true);
   assert.equal(bridge.fetches.length, before, '同时在飞的两次动作只许验一次');
 });
+
+test('a same-directory future build is checked by capabilities, per source', async () => {
+  const b = bootBridge({ future: true });
+  assert.equal((await b.ask('snapshot', {})).ok, true);
+  delete b.player.addCloudMusicToQueue;
+  assert.equal((await b.ask('play', { ...SONG, id: SONG.hash, source: 'cloud' })).ok, false);
+  assert.equal((await b.ask('play', { ...SONG, id: SONG.hash, source: 'online' })).ok, true);
+  assert.equal(b.fetches.length, 1);
+});
+test('a changed queue or missing pause blocks writes, without simulating an empty queue', async () => {
+  for (const badQueue of [true, false]) {
+    const b = bootBridge({ future: true, queue: badQueue ? [{}] : [] });
+    if (!badQueue) delete b.player.pause;
+    const state = await b.ask('snapshot', {});
+    assert.equal(state.kind, 'read-only');
+    assert.equal(state.accountId, '900000001');
+    assert.equal(state.queue, undefined);
+    assert.equal((await b.ask('play', { ...SONG, id: SONG.hash, source: 'online' })).ok, false);
+    assert.equal(b.plays.length, 0);
+  }
+});

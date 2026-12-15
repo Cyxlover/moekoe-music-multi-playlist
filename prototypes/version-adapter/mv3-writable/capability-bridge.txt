@@ -333,7 +333,7 @@ function pendingPlaylistAccount(offer) {
 
 async function perform(action, payload) {
   let proof;
-  try { proof = await verifiedBuild(); } catch { return { ok: false, error: 'build fingerprint mismatch' }; }
+  try { proof = await verifiedBuild(); } catch { return { ok: false, error: '无法验证播放器入口，请检查版本兼容性' }; }
   if (action === 'cover') return coverFor(payload);
   // connectHost 写在 try **里面**：「定位不到挂载根」「播放器形状变化」「缺少已验证的 Store」
   // 与「宿主拒绝这条命令」是同一类失败，都必须带着原因回到隔离侧（#42）。
@@ -342,7 +342,20 @@ async function perform(action, payload) {
   // 「与页面通信超时，请刷新页面后重试」，而真实原因（宿主结构变了）刷新页面也不会消失。
   let host = null;
   try {
-    host = connectHost(document, proof);
+    host = connectHost(document, proof, true);
+    let unavailable = host.readOnly;
+    if (!unavailable && !builds.has(proof.hash)) {
+      try {
+        unavailable = host.rawQueue().some(item => !describeSong(item).hash);
+      } catch { unavailable = true; }
+    }
+    if (unavailable) {
+      const accountId = host.account().id;
+      if (!accountId) return { ok: false, kind: 'signed-out', error: '未登录' };
+      return { ok: false, accountId, kind: 'read-only', error: '播放器或队列接口不兼容，仅可查看和导出列表' };
+    }
+    const source = action === 'append' ? 'online' : action === 'play' ? payload?.source : null;
+    if (source && !host.sources.includes(source)) return { ok: false, error: '当前版本缺少该来源的播放接口' };
     if (action === 'fill-current-metadata') return fillCurrentMetadata(host, payload);
     if (action === 'activate-list-queue') return activateListQueue(host, payload);
     if (action === 'playlist-choice') return await choosePlaylist(host, payload);
@@ -482,6 +495,7 @@ function releaseAllCaptures() {
 }
 
 function installMenuCapture(host) {
+  if (host.readOnly) return false;
   let owner;
   try {
     owner = host.components().find(component => component.type && component.type.__name === 'ContextMenu' && component.exposed && typeof component.exposed.openContextMenu === 'function');
@@ -535,12 +549,13 @@ let menuAttempts = 0;
 let menuProof = null;
 async function menuTick() {
   menuAttempts += 1;
+  if (menuHost?.readOnly) { menuHost.dispose(); menuHost = null; }
   if (menuHost && installMenuCapture(menuHost)) { if (menuTimer) { clearInterval(menuTimer); menuTimer = null; } return; }
   if (menuHost) return;
   let proof;
   try { proof = await verifiedBuild(); } catch { return; }
   menuProof = proof;
-  try { menuHost = connectHost(document, proof); } catch { menuHost = null; return; }
+  try { menuHost = connectHost(document, proof, true); } catch { menuHost = null; return; }
   if (installMenuCapture(menuHost) && menuTimer) { clearInterval(menuTimer); menuTimer = null; }
 }
 menuTimer = setInterval(() => { if (menuAttempts > 240) { clearInterval(menuTimer); menuTimer = null; return; } void menuTick(); }, 500);
@@ -562,7 +577,7 @@ function primeMenuCapture() {
     if (menuHost) { installMenuCapture(menuHost); return; }
     // 指纹已经验过（例如面板早已在工作）时，直接同步建连接；还没有指纹就只能异步补。
     if (!menuProof) { void menuTick(); return; }
-    menuHost = connectHost(document, menuProof);
+    menuHost = connectHost(document, menuProof, true);
     installMenuCapture(menuHost);
   } catch {
     // 宿主结构变了、找不到实例、连接不上：静默返回。绝不抛错，也绝不拦下这次右键。
@@ -572,7 +587,7 @@ function primeMenuCapture() {
 document.addEventListener('contextmenu', primeMenuCapture, { capture: true });
 
 function capturePlaylistPlay(event) {
-  if (cleaned || !menuHost || event.defaultPrevented || !document.querySelector('aside[data-moekoe-writable][data-ready]:not([data-failed])')) return;
+  if (cleaned || !menuHost || menuHost.readOnly || event.defaultPrevented || !document.querySelector('aside[data-moekoe-writable][data-ready]:not([data-failed])')) return;
   let load, owner;
   try {
     owner = menuHost.account();

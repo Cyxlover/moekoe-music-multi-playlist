@@ -174,7 +174,7 @@ app.whenReady().then(async () => {
     })()`);
     // 页面地理事实：协议、路径、两个 origin，以及页面自己脚本 URL 的 origin。
     const geography = await run(`(() => {
-      const script = document.querySelector('script[type="module"][src$="/index-8oha73DT.js"]');
+      const script = document.querySelector('script[type="module"][src$="/index-B3y5sDSh.js"]');
       return {
         protocol: location.protocol, hostname: location.hostname, pathname: location.pathname,
         origin: location.origin, documentOrigin: document.location.origin, href: location.href,
@@ -185,7 +185,7 @@ app.whenReady().then(async () => {
     })()`);
     // 特例之三：XHR 读 file:// 时的真实 status（夹具里实测 200；0 的分支是防御性兼容，见证据文档）。
     const sourceRead = await run(`(async () => {
-      const script = document.querySelector('script[type="module"][src$="/index-8oha73DT.js"]');
+      const script = document.querySelector('script[type="module"][src$="/index-B3y5sDSh.js"]');
       const url = script ? script.src : null;
       if (!url) return { url: null, status: null, byteLength: -1 };
       return await new Promise(function (resolve) {
@@ -254,7 +254,7 @@ app.whenReady().then(async () => {
     capabilityTrace.pause = await capability('pause', {});
     capabilityTrace.afterPause = await capability('snapshot', {});
     // 错指纹必须被拒：把真实 dist 的模块脚本追加一个字节再问一次。
-    const asset = path.join(fileFixture, 'assets', 'index-8oha73DT.js');
+    const asset = path.join(fileFixture, 'assets', 'index-B3y5sDSh.js');
     const original = fs.readFileSync(asset);
     const fingerprint = {};
     try {
@@ -1350,7 +1350,7 @@ app.whenReady().then(async () => {
     await run("document.querySelector('[data-moekoe-mv3-diagnostic] button').click()");
     const reloaded = await waitFor(() => run("(() => { try { return JSON.parse(document.querySelector('[data-moekoe-mv3-diagnostic] output').textContent); } catch { return null; } })()"));
     result.file.reloadRoundTrip = reloaded.ok === true;
-    const pinnedScript = path.join(fileFixture, 'assets', 'index-8oha73DT.js');
+    const pinnedScript = path.join(fileFixture, 'assets', 'index-B3y5sDSh.js');
     const originalScript = fs.readFileSync(pinnedScript);
     try {
       fs.appendFileSync(pinnedScript, '\n/* synthetic fingerprint mismatch */\n');

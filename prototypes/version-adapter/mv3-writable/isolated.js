@@ -507,6 +507,7 @@
     return '';
   };
   const command = (next, options) => {
+    if (restoring) return Promise.resolve();
     // #24（7o）：选取器自己的两条命令（Esc/取消的 dismissQueue、确认同步的 adoptQueue）带
     // keepAdopt —— 它们在同一轮里刚写下的结论正是这一轮要显示的东西，
     // 在这里清掉就等于抹掉 #21 的「已取消同步」和成功后的「已同步到某列表」。
@@ -558,6 +559,7 @@
         if (requested && requested.kind === 'play') {
           playProblem = effect && effect.kind === 'failed' ? String(effect.error ?? '未知原因') : '';
         }
+        if (result.accountId && result.accountId !== view?.accountId) showBackups(result.accountId, false);
         view = { ...result, effect };
         // #43（故事 13）：空列表的「列表为空」也是这一条命令的直接结果 —— 它只是写在
         // effect 里（isolated-lists 的 resume() 把 list-store 的 hint 原样带上来），
@@ -902,7 +904,7 @@
     }
   }
   const queueTick = async () => {
-    if (closed || !ui || !view || view.ok !== true) return;
+    if (restoring || closed || !ui || !view || view.ok !== true) return;
     // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
     // 作废的那份留在 adoptOffer 上也绝不能把它永久短路（#21）。
     // #36：浮层开着也要继续观测。宿主「播放全部」是分批入队的（真机 332→60→94），
@@ -1108,12 +1110,135 @@
   // 登录是宿主自己的事，隔离世界订阅不到页面 Store，只能轮询只读快照来发现「已经登录了」。
   // 真实客户端登录后多半会重载页面（新页面会重新注入），轮询只是兜底路径；这一点标注为待验证。
   const POLL_MS = 1000;
+  let restoring = false;
+  const backups = document.createElement('div');
+  backups.className = 'moekoe-panel__backups';
+  const backupRequest = async message => {
+    const result = await worker(message);
+    if (!result?.ok) throw new Error(result?.error || '存储不可用');
+    return result;
+  };
+  async function checkOwner(id) {
+    const state = await capability('snapshot');
+    if (closed || (!state.ok && state.kind !== 'read-only') || state.accountId !== id) {
+      throw new Error('账号已变化，请刷新后重试');
+    }
+    return state;
+  }
+  async function exportLists(id) {
+    await checkOwner(id);
+    const { backup } = await backupRequest({ action: 'export', accountId: id });
+    await checkOwner(id);
+    const link = document.createElement('a');
+    link.download = 'MoeKoe-' + Date.now() + '.json';
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: 'application/json' }));
+    try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 60000); }
+    output.textContent = '已请求导出。请确认文件已保存，备份含账号编号和歌曲信息。';
+  }
+  async function restoreLists(accountId, backup) {
+    if (restoring || commandDepth || adoptOffer || view?.save || view?.pending) throw new Error('请先处理列表变更或保存错误');
+    const before = await backupRequest({ action: 'export', accountId });
+    if (backup?.accountId !== accountId || backup.format !== 'moekoe-lists/1' ||
+        !Array.isArray(backup.account?.lists) || backup.account.lists.length !== 5) throw new Error('备份格式无效或不属于当前账号');
+    const counts = backup.account.lists.map(list => list.items.length).join(' / ');
+    if (!window.confirm('将覆盖当前账号的五个列表和播放记录。各列表曲数为 ' + counts + '。确认恢复？')) return;
+    if (!(await checkOwner(accountId)).ok || view?.accountId !== accountId || commandDepth || adoptOffer || restoring) {
+      throw new Error('当前无法恢复，请稍后重试');
+    }
+    restoring = true;
+    try {
+      await backupRequest({ action: 'restore', accountId, generation: before.generation, expected: before.backup.account, backup });
+      view = null;
+      menu?.hide();
+      await ui.close();
+      rows.replaceChildren();
+      songs.replaceChildren();
+      await start();
+      if (view?.accountId === accountId) output.textContent = '已恢复五个列表，原列表可通过「恢复上次」找回。';
+    } finally { restoring = false; }
+  }
+  function showBackups(id, readOnly) {
+    backups.replaceChildren();
+    function add(label, run) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', event => {
+        if (!event.isTrusted || restoring) return;
+        void run().catch(error => { output.textContent = error.message; });
+      });
+      backups.append(button);
+    }
+    add('导出列表', () => exportLists(id));
+    if (!readOnly) {
+      add('导入备份', async () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json';
+        input.addEventListener('change', async () => {
+          try {
+            const file = input.files[0];
+            if (!file) return;
+            if (file.size > 16 * 1024 * 1024) throw new Error('备份文件过大');
+            await restoreLists(id, JSON.parse(await file.text()));
+          } catch (error) { output.textContent = error instanceof SyntaxError ? '无法读取 JSON 备份' : error.message; }
+        }, { once: true });
+        input.click();
+      });
+      add('恢复上次', async () => restoreLists(id, (await backupRequest({ action: 'previous', accountId: id })).backup));
+    }
+    box.append(backups);
+  }
+
+  // Never run the normal open/import path with a fabricated empty queue.
+  async function readOnlyPanel() {
+    const state = await capability('snapshot');
+    if (state.kind !== 'read-only' || !/^[1-9]\d*$/.test(state.accountId)) throw new Error('请刷新页面重新检查播放器');
+    const id = state.accountId;
+    const { backup } = await backupRequest({ action: 'export', accountId: id });
+    await checkOwner(id);
+    box.dataset.failed = 'read-only';
+    hint.textContent = state.error;
+    for (const control of [nameInput, renameButton, refreshButton]) control.disabled = true;
+    const show = list => songs.replaceChildren(...list.items.map(item => {
+      const line = document.createElement('div');
+      line.textContent = item.name;
+      return line;
+    }));
+    rows.replaceChildren(...backup.account.lists.map(list => {
+      const button = document.createElement('button');
+      button.textContent = list.name + ' (' + list.items.length + ')';
+      button.addEventListener('click', () => show(list));
+      return button;
+    }));
+    show(backup.account.lists[backup.account.browsing]);
+    showBackups(id, true);
+    mount();
+    while (!closed) {
+      await delay(POLL_MS);
+      try {
+        if ((await checkOwner(id)).kind === 'read-only') continue;
+      } catch { /* clear the old account immediately on a failed check */ }
+      rows.replaceChildren();
+      songs.replaceChildren();
+      backups.replaceChildren();
+      hint.textContent = '账号或播放器状态已变化，请刷新页面。';
+      return;
+    }
+  }
   const start = async () => {
     ui = api.createLists({ capability, worker, confirmStarted });
     let opened = await ui.open();
+    // PlayerControl may mount after document_idle. Do not stay in fallback
+    // mode just because the first snapshot arrived before the component.
+    for (let attempt = 0; !closed && opened.kind === 'read-only' && attempt < 3; attempt++) {
+      await delay(350);
+      if (!closed) opened = await ui.open();
+    }
     while (opened.ok !== true && !closed) {
       // 只有「还没登录」值得等。存储读不出来（数据损坏、版本未知）是永久失败：
       // 继续轮询既不会好，也会让用户以为「列表是空的」——必须停下来并说明原因（验收 11）。
+      if (opened.kind === 'read-only') return readOnlyPanel();
       if (opened.kind !== 'signed-out') {
         delete box.dataset.waiting;
         box.dataset.failed = typeof opened.kind === 'string' ? opened.kind : 'unavailable';
@@ -1130,6 +1255,7 @@
     if (closed) return;
     delete box.dataset.waiting;
     view = opened;
+    showBackups(opened.accountId, false);
     // Worker 的实例令牌只在内存里：故意放出来，好让隔离场景看得出「Worker 被回收过、列表照样还在」。
     // Worker 对每个动作都要求合法账号标识，所以探活也要带上当前账号。
     const answer = await probe();

@@ -44,11 +44,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
   const server = spawn(process.execPath, ['serve.mjs'], { cwd: root, env: { ...process.env, PORT: String(port) }, stdio: 'ignore' });
   try {
     const archiveBytes = await fs.readFile(archive);
-    assert.equal(crypto.createHash('sha256').update(archiveBytes).digest('hex'), 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59');
+    assert.equal(crypto.createHash('sha256').update(archiveBytes).digest('hex'), '234f00da7dab36c7ffb4140ad12e9c0302d4dc31656203e7e24c13ed5634005d');
     const realExe = await fs.realpath(electron);
     const installedExe = await fs.realpath(path.resolve(path.dirname(archive), '..', 'MoeKoe Music.exe'));
     assert.notEqual(realExe.toLowerCase(), installedExe.toLowerCase(), 'Never start the installed player');
-    assert.equal(crypto.createHash('sha256').update(await fs.readFile(realExe)).digest('hex'), '052a101b66c2ba9345c02d46eec08ca1a0491fb9abe8e665ab89bdca7611c05c');
+    assert.equal(crypto.createHash('sha256').update(await fs.readFile(realExe)).digest('hex'), '81a1019004b80ad6b86ed783fbfd7e8d83562eff056836902f512288d574b987');
     const copiedApp = path.join(path.dirname(realExe), 'resources', 'app');
     await validateEntry(copiedApp, await fs.readFile(path.join(root, 'test', 'mv3-electron.cjs')));
     await assert.rejects(fs.access(path.join(path.dirname(realExe), 'resources', 'app.asar')), { code: 'ENOENT' });
@@ -58,7 +58,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     if (scenario === 'asar-mismatch') {
       const main = path.join(extensionCopy, 'main.js');
       const original = await fs.readFile(main, 'utf8');
-      const expected = '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee';
+      const expected = 'fbf01072884f4c374df3563f60afb3aa069e4fb57f69f27c140dec42e65d0715';
       assert.equal(original.split(expected).length, 2);
       await fs.writeFile(main, original.replace(expected, '0'.repeat(64)));
     }
@@ -82,6 +82,11 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
     const fileFixture = asarFixture?.root || (productionFile || ['file-original', 'file-adapted', 'file-reload', 'file-clear'].includes(scenario)
       ? await createFileFixture(archiveBytes, profile, path.join(root, 'sandbox.js'), productionFile, filePlayback)
       : '');
+    if (options.changedDigest) {
+      assert.equal(scenario, 'lists-file-host');
+      assert.ok(fileFixture.startsWith(profile + path.sep));
+      await fs.appendFile(path.join(fileFixture, 'assets', 'index-B3y5sDSh.js'), '\n/* rebuilt without changing the player */\n');
+    }
     await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/build.json`)).ok);
     const env = { ...process.env, MOEKOE_TEST_PROFILE: profile, MOEKOE_TEST_PORT: String(port), MOEKOE_TEST_ASAR: archive, ELECTRON_IS_DEV: '0', MOEKOE_TEST_SCENARIO: scenario, MOEKOE_TEST_FILE_FIXTURE: fileFixture, MOEKOE_TEST_PRELOAD: asarFixture?.preload || realPreload?.path || '', MOEKOE_SYNTHETIC_SCRIPT: asarFixture?.sandboxPath || '' };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -432,7 +437,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       // 末尾的 * 是量出来的：匹配模式对带查询串的 URL（?playback=1）不放行，写死 index.html 会注入不到。
       assert.equal(file.installed.matches.length, 2, JSON.stringify(file.installed.matches));
       for (const patterns of file.installed.matches) {
-        assert.ok(patterns.includes('http://127.0.0.1/*'), JSON.stringify(patterns));
+        assert.ok(!patterns.includes('http://127.0.0.1/*'), JSON.stringify(patterns));
         assert.ok(patterns.includes('file:///*/resources/app.asar/dist/index.html*'), JSON.stringify(patterns));
       }
       for (const [name, counts] of Object.entries(file.installed.guards)) {
@@ -1183,3 +1188,6 @@ test('the writable extension injects into the production-shaped file:// main win
 test('the lyrics window (same dist, #lyrics) gets no panel, no bridge and no capability answer', { timeout: 150000 }, () => sessionTest('lists-file-lyrics', undefined, { sessionTimeoutMs: 120000 }));
 
 test('playlist detail Play keeps the current audio running until the replacement is confirmed', { timeout: 60000 }, () => sessionTest('lists-playlist-play'));
+
+test('production-shaped file with an unknown digest still runs the real 1.7.3 player', { timeout: 60000 },
+  () => sessionTest('lists-file-host', undefined, { changedDigest: true }));

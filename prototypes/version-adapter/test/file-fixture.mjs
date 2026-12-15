@@ -9,7 +9,7 @@ export async function createAsarFixture(archiveBytes, profile, sandboxPath) {
   await fs.mkdir(resources, { recursive: true });
   const archive = path.join(resources, 'app.asar');
   await fs.writeFile(archive, archiveBytes);
-  if (crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex') !== 'f7aa9df0e31b7174bbaaa43c4a0935607073abce5e8c373b9273ba7f3deaab59') throw new Error('Fixture archive fingerprint mismatch');
+  if (crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex') !== '234f00da7dab36c7ffb4140ad12e9c0302d4dc31656203e7e24c13ed5634005d') throw new Error('Fixture archive fingerprint mismatch');
   const preload = path.join(profile, 'synthetic-preload.cjs');
   await fs.writeFile(preload, "const { webFrame } = require('electron'); const fs = require('node:fs'); void webFrame.executeJavaScript(fs.readFileSync(process.env.MOEKOE_SYNTHETIC_SCRIPT, 'utf8'));\n");
   return { root: path.join(archive, 'dist'), preload, sandboxPath };
@@ -62,8 +62,8 @@ export async function createFileFixture(archiveBytes, profile, sandboxPath, prod
     }
   }
   await copyTree(header.files.dist);
-  const js = await fs.readFile(path.join(root, 'assets', 'index-8oha73DT.js'));
-  if (crypto.createHash('sha256').update(js).digest('hex') !== '5a10f8495131c0f9ecc809937d9b2b246fbf55f36a0af3bf8a01b24fbbf1d3ee') throw new Error('Renderer fingerprint mismatch');
+  const js = await fs.readFile(path.join(root, 'assets', 'index-B3y5sDSh.js'));
+  if (crypto.createHash('sha256').update(js).digest('hex') !== 'fbf01072884f4c374df3563f60afb3aa069e4fb57f69f27c140dec42e65d0715') throw new Error('Renderer fingerprint mismatch');
   await fs.copyFile(sandboxPath, path.join(root, 'sandbox.js'));
   // 页面世界要靠 adapter.mjs 拿到宿主句柄（队列/播放器）。adapter.mjs 自己 import 了
   // list-store.mjs，两份必须一起放进夹具，否则动态 import 会在解析依赖时失败。

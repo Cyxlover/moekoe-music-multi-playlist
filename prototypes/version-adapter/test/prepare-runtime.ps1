@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path -LiteralPath $InstalledDirectory).Path
 $exe = Join-Path $source 'MoeKoe Music.exe'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne '052A101B66C2BA9345C02D46EEC08CA1A0491FB9ABE8E665AB89BDCA7611C05C') { throw 'Unverified runtime executable' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne '81A1019004B80AD6B86ED783FBFD7E8D83562EFF056836902F512288D574B987') { throw 'Unverified runtime executable' }
 $parent = (Resolve-Path -LiteralPath (Split-Path -Parent $Destination)).Path
 # Reject redirected ancestors, including junctions, before creating anything.
 $cursor = Get-Item -LiteralPath $parent -Force

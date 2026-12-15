@@ -157,6 +157,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const panelListeners = {};
   const box = node('aside');
   const window = {
+    confirm: () => Boolean(host?.confirmRestore),
     addEventListener: (name, fn) => { panelListeners[name] = fn; },
     removeEventListener: name => { delete panelListeners[name]; },
     postMessage: (message, origin) => {
@@ -191,7 +192,10 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       nodeType: 3, textContent: text, childNodes: [],
       remove() { const at = this.parent ? this.parent.children.indexOf(this) : -1; if (at >= 0) this.parent.children.splice(at, 1); }
     }),
-    createElement: tag => { createdNodes += 1; const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document; return made; },
+    createElement: tag => { createdNodes += 1; const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document;
+      if (tag === 'input' && host?.file) made.click = () => { made.files = [host.file]; void made.onchange(); };
+      if (tag === 'a') made.click = () => { host.download = made.download; };
+      return made; },
     body: { append(node) { appended.push(node); } },
     addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
     removeEventListener(name, fn, capture) {
@@ -241,7 +245,8 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     };
   };
   vm.runInNewContext(PANEL, {
-    window, document, MutationObserver,
+    window, document, MutationObserver, Blob,
+    URL: { createObjectURL(blob) { host.blob = blob; return 'blob:example'; }, revokeObjectURL() {} },
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1', hash },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
     // 排过的延时都要留痕：取图预算是「排了多久」，而不是「真的等到了」——
@@ -286,7 +291,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   // 之后只是送达时间被扣住。否则「扣住的旧应答」会读到测试后来改过的队列，竞态就假了。
   const build = message => message.action === 'snapshot'
     // 退出登录后宿主自己也这么回：snapshot 明确说未登录；pause 仍然照常执行并记录。
-    ? (host?.signedOut
+    ? (host?.readOnly ? { ok: false, kind: 'read-only', error: '只读', accountId: host.accountId } : host?.signedOut
       ? { ok: false, kind: 'signed-out', error: '未登录' }
       : { ok: true, accountId: host?.accountId ?? '900000001', queue: describedQueue(), current: described(now), currentMetadataMissing: now?.metadataMissing ?? null, playing: playingNow, position: sample() })
     : message.action === 'play'
@@ -1314,6 +1319,7 @@ async function injectTwice({ seed, signedOut = false } = {}) {
     documentElement: node('html')
   };
   const window = {
+    confirm: () => Boolean(host?.confirmRestore),
     addEventListener: (name, fn) => { if (name === 'message') messageListeners.push(fn); },
     removeEventListener: (name, fn) => { const at = messageListeners.indexOf(fn); if (at >= 0) messageListeners.splice(at, 1); },
     postMessage: message => requests.push(message)
@@ -1322,7 +1328,8 @@ async function injectTwice({ seed, signedOut = false } = {}) {
   let observing = 0;
   class MutationObserver { constructor() { observers += 1; } observe() { observing += 1; } disconnect() {} }
   const context = vm.createContext({
-    window, document, MutationObserver,
+    window, document, MutationObserver, Blob,
+    URL: { createObjectURL(blob) { host.blob = blob; return 'blob:example'; }, revokeObjectURL() {} },
     location: { hostname: '127.0.0.1', pathname: '/fixture/', origin: 'http://127.0.0.1' },
     chrome: globalThis.chrome, crypto: { randomUUID: () => String(++idSeq) },
     setTimeout: () => 0, clearTimeout: () => {}, __moekoeLists: { createLists }
@@ -1365,8 +1372,8 @@ test('a second injection that arrives while the first is still waiting for sign-
 });
 
 // ---- 本票（#14）：宿主队列整体替换 → 选取器 → 用户确认后整份覆盖所选列表 ----
-// 选取器是 aside 的最后一个孩子（既有子节点顺序一个都没动），状态放在 dataset.adopt 这个新字段里。
-const adoptBox = box => box.children[box.children.length - 1];
+// 按类名定位选取器，状态放在 dataset.adopt 这个新字段里。
+const adoptBox = box => box.children.find(child => child.className === 'moekoe-panel__adopt');
 const adoptState = box => { try { return JSON.parse(box.dataset.adopt); } catch { return null; } };
 const tagged = (root, attr) => all(root).filter(item => typeof item.getAttribute === 'function' && item.getAttribute(attr) !== null);
 const adoptRows = box => tagged(box, 'data-moekoe-adopt-row');
@@ -2804,4 +2811,73 @@ test('a same-named song that is not playing gets no 正在播放 notice', async 
   await added;
   assert.deepEqual(ui.doc().accounts['900000001'].lists[2].items.map(item => item.hash), ['A2'], '这一首照旧加进去了');
   assert.equal(outputOf(ui.box).includes('正在播放'), false, '同名但身份不同，不是正在播放的那一首');
+});
+
+function oldLists() {
+  const seed = emptyRoot();
+  const id = '900000001';
+  const account = accountFor(seed, id);
+  seed.imported = { done: true, accountId: id };
+  seed.active = { accountId: id, generation: 1 };
+  [85,58,16,393,0].forEach((size, i) => {
+    account.lists[i].items = Array.from({length: size}, (_, j) => online('mock-' + i + '-' + j));
+  });
+  return seed;
+}
+test('legacy five lists remain visible without a host queue and disappear on account change', async () => {
+  const seed = oldLists();
+  const host = { readOnly: true, accountId: '900000001' };
+  const page = await panel({ seed, host });
+  assert.equal(page.box.dataset.failed, 'read-only');
+  assert.equal(page.box.children[3].children.length, 85);
+  named(page.box, '(393)', 'button')[0].onclick();
+  assert.equal(page.box.children[3].children.length, 393);
+  assert.equal(named(page.box, '导入备份', 'button').length, 0);
+  assert.ok(page.messages.every(message => message.action === 'export'));
+  host.accountId = '900000002';
+  await page.flush();
+  assert.equal(page.box.children[3].children.length, 0);
+  assert.deepEqual(page.doc(), seed);
+});
+test('legacy lists survive a new queue, restore is explicit and refreshes the panel', async () => {
+  const host = { queue: [], accountId: '900000001' };
+  const page = await panel({ seed: oldLists(), host });
+  assert.deepEqual(JSON.parse(page.box.dataset.ready).lists.map(list => list.count), [85,58,16,393,0]);
+  const name = () => page.doc().accounts[host.accountId].lists[0].name;
+  const previous = name();
+  page.box.children[4].value = '新版';
+  page.box.children[5].onclick();
+  await page.flush();
+  assert.equal(name(), '新版');
+  const restore = () => named(page.box, '恢复上次', 'button')[0].onclick({ isTrusted: true });
+  restore();
+  await page.flush();
+  assert.equal(name(), '新版');
+  host.confirmRestore = true;
+  restore();
+  await page.flush();
+  assert.equal(name(), previous, page.box.children[7].textContent);
+  assert.equal(JSON.parse(page.box.dataset.ready).lists[0].name, previous);
+  assert.deepEqual(page.plays, []);
+  assert.deepEqual(page.pauses, []);
+});
+
+test('JSON download and file input round trip only the current account', async () => {
+  const seed = oldLists();
+  accountFor(seed, '111');
+  const host = { queue: [], accountId: '900000001', confirmRestore: true };
+  const page = await panel({ seed, host });
+  const click = label => named(page.box, label, 'button')[0].onclick({ isTrusted: true });
+  click('导出列表');
+  await page.flush();
+  assert.match(host.download, /\.json$/);
+  const backup = JSON.parse(await host.blob.text());
+  assert.deepEqual(Object.keys(backup).sort(), ['account', 'accountId', 'format']);
+  assert.deepEqual(backup.account, seed.accounts[host.accountId]);
+  backup.account.lists[2].name = '恢复的第三个列表';
+  host.file = new Blob([JSON.stringify(backup)]);
+  click('导入备份');
+  await page.flush();
+  assert.deepEqual(page.doc().accounts[host.accountId], backup.account);
+  assert.deepEqual(page.doc().accounts['111'], seed.accounts['111']);
 });

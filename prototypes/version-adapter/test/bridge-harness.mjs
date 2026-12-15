@@ -24,7 +24,7 @@ const hexBytes = hex => Uint8Array.from(hex.match(/../g).map(byte => parseInt(by
 // `roots` 是 `[id="app"]` 的查询结果（票 #42）：默认就是那一个装配好的挂载根。
 // 传 `[]` 或两个根，就能让 connectHost 真的抛「无法唯一定位挂载根」——
 // 这是唯一能测「宿主结构变了，桥必须给出答复而不是不吭声」的入口，且不用换掉 adapter 的函数。
-export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, persistedSong = null, kugouapi = null, hash = '', failFetch = 0, contextMenus = [], roots = null } = {}) {
+export function bootBridge({ future = false, queue = [], currentSong = { hash: 'NOT-THE-TARGET', name: '原本在放的' }, persistedSong = null, kugouapi = null, hash = '', failFetch = 0, contextMenus = [], roots = null } = {}) {
   const plays = [];
   const pauses = [];
   const calls = [];
@@ -148,6 +148,14 @@ export function bootBridge({ queue = [], currentSong = { hash: 'NOT-THE-TARGET',
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     URL, console
   };
+  if (future) {
+    document.location = { protocol: 'file:', pathname: '/resources/app.asar/dist/index.html', hash };
+    const query = document.querySelectorAll;
+    document.querySelectorAll = selector => selector.startsWith('script[')
+      ? [{ src: 'file:///resources/app.asar/dist/assets/player-new.js' }] : query(selector);
+    sandbox.crypto.subtle.digest = async () => new Uint8Array(32).buffer;
+    stores.get('MusicQueue').setQueue = () => {};
+  }
   vm.runInNewContext(mainSource, sandbox, { filename: 'capability-main.js' });
 
   let seq = 0;
