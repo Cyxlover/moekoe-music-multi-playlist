@@ -960,3 +960,13 @@ test('confirming with the key of a queue that already changed writes nothing at 
   assert.equal(store.writes.length, writesBefore, '旧 key 再试一次也还是零写入');
   await lists.close();
 });
+test('a refused or ineffective pause keeps the current list and record intact', async () => {
+  for (const ok of [false,true]) {
+    const store=await workerStore(),host=hostStub({queue:hostSongs('A','B'),current:online('A')});
+    const lists=createLists({capability:(action,payload)=>action==='pause'?Promise.resolve({ok,playing:false}):host.capability(action,payload),worker:store.worker});
+    await lists.open();
+    const req=await lists.requestClear(0),before=structuredClone(store.doc());
+    const result=await lists.confirmClear(req.request.token,0);
+    assert.equal(result.ok,false);assert.deepEqual(store.doc(),before);
+  }
+});

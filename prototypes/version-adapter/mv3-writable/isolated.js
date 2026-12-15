@@ -27,7 +27,11 @@
   // 只靠 DOM 查重时，同页第二份注入会造出第二个面板、第二份 message 监听和第二个 MutationObserver
   // （验收 6）。这里在隔离世界自己的全局上打标记：注入一开始就占位，卸载时再让出来。
   const PANEL_MARK = '__moekoeWritablePanelInjected';
-  if (globalThis[PANEL_MARK] === true || document.querySelector('[data-moekoe-writable]')) return;
+  if (globalThis[PANEL_MARK] === true) return;
+  // A fresh isolated world may inherit the detached extension's DOM.
+  const obsolete = document.querySelector('[data-moekoe-writable]');
+  if (obsolete?.className === 'moekoe-panel') obsolete.remove();
+  else if (obsolete) return;
   globalThis[PANEL_MARK] = true;
   const api = globalThis.__moekoeLists;
   if (!api || typeof api.createLists !== 'function') return;
@@ -191,7 +195,38 @@
   };
   window.addEventListener('message', receive);
 
-  const worker = message => chrome.runtime.sendMessage(message);
+  const invalidMessage = '插件已重新加载，旧面板已停用。请重新加载播放器页面或重启客户端。';
+  let invalid = false;
+  function invalidate() {
+    if (invalid || closed) return;
+    invalid = true;
+    box.dataset.failed = 'extension-invalid';
+    observer.disconnect();
+    clearMutationTimers();
+    resetPanel();
+    bindDocumentKeys(false);
+    refreshButton.disabled = true;
+    hint.textContent = '';
+    output.textContent = invalidMessage;
+    delete globalThis[PANEL_MARK];
+  }
+  function connected() {
+    if (invalid || closed) return false;
+    try { if (chrome.runtime?.id) return true; } catch { /* detached */ }
+    invalidate();
+    return false;
+  }
+  const worker = async message => {
+    if (!connected()) throw new Error(invalidMessage);
+    try { return await chrome.runtime.sendMessage(message); }
+    catch (error) {
+      if (/extension context invalidated/i.test(String(error)) || !connected()) {
+        invalidate();
+        throw new Error(invalidMessage);
+      }
+      throw error;
+    }
+  };
 
   // 宿主「答应了」不等于「开播了」：断网时 kLoad 失败、宿主自己还在重试，而 play 调用先返回 ok
   // （证据见 docs/validation/ticket-7d-real-playback-and-system-entries.md §9.2）。
@@ -356,6 +391,7 @@
   const paint = (reveal = false) => {
     if (!view || view.ok !== true) return;
     const playing = playingIdentity();
+    const paintedOwner = ui.lease();
     rows.replaceChildren(...view.lists.map(list => {
       const row = document.createElement('div');
       const name = document.createElement('button');
@@ -367,15 +403,17 @@
       resume.addEventListener('click', () => { void command(() => ui.resume(list.index)); });
       // 清空要两步：先申请令牌（这一步不动数据），按钮变成「确认清空」后再点才真的清（规格 17）。
       const clear = document.createElement('button');
-      clear.textContent = armedClear === list.index ? '确认清空' : '清空';
+      const confirmation = armedClear?.index === list.index ? armedClear : null;
+      clear.textContent = confirmation ? '确认清空' : '清空';
       clear.addEventListener('click', () => {
-        if (armedClear !== list.index) { armedClear = list.index; paint(); return; }
+        if (commandDepth || !sameOwner(paintedOwner) || (confirmation && confirmation !== armedClear)) return;
         armedClear = null;
         void command(async () => {
-          const request = await ui.requestClear(list.index);
-          if (request.ok !== true) return request;
-          return ui.confirmClear(request.request.token, list.index);
-        });
+          if (confirmation) return ui.confirmClear(confirmation.token, list.index);
+          const result = await ui.requestClear(list.index);
+          if (result.ok && sameOwner(paintedOwner)) armedClear = result.request;
+          return result;
+        }, { clear: true });
       });
       row.append(name, resume, clear);
       return row;
@@ -506,8 +544,40 @@
     if (outcome.status === 'duplicate') return '正在播放，已在「' + list.name + '」中，未重复添加';
     return '';
   };
+  function sameOwner(owner) {
+    const live = ui?.lease();
+    return !!owner && owner.id === live?.id && owner.generation === live.generation && owner.id === view?.accountId;
+  }
+  function resetPanel() {
+    view = null;
+    armedClear = dragSource = adoptOffer = adoptPick = adoptSource = playingRow = lastMetadataTrack = null;
+    adoptProblem = adoptNotice = playProblem = '';
+    nameInput.value = '';
+    hint.textContent = output.textContent = '';
+    rows.replaceChildren();
+    songs.replaceChildren();
+    backups.replaceChildren();
+    menu?.hide();
+    paintAdopt();
+    for (const key of ['ready','view','probe','menu','adopt']) delete box.dataset[key];
+  }
+  function switchPanel(next) {
+    resetPanel();
+    if (!next.ok) {
+      box.dataset.view = JSON.stringify(next);
+      output.textContent = readable(next);
+      return;
+    }
+    view = next;
+    showBackups(next.accountId, false);
+    box.dataset.ready = JSON.stringify({accountId:next.accountId, lists:next.lists});
+    paint(true);
+    publishView();
+  }
   const command = (next, options) => {
-    if (restoring) return Promise.resolve();
+    if (restoring || !connected()) return Promise.resolve();
+    const owner = ui?.lease();
+    if (!options?.clear) armedClear = null;
     // #24（7o）：选取器自己的两条命令（Esc/取消的 dismissQueue、确认同步的 adoptQueue）带
     // keepAdopt —— 它们在同一轮里刚写下的结论正是这一轮要显示的东西，
     // 在这里清掉就等于抹掉 #21 的「已取消同步」和成功后的「已同步到某列表」。
@@ -524,10 +594,18 @@
       // 「刚才那一下是不是一次播放尝试」—— 是的话状态行也得跟着说实话。
       let requested = null;
       try {
+        if (!options?.refresh && !sameOwner(owner)) return;
         const previousSong = playingIdentity();
         const previousBrowsing = view?.browsing;
         const result = await next();
+        if (invalid || closed) return;
+        if (result.kind === 'signed-out') { switchPanel(result); return result; }
         if (result.ok !== true) {
+          if (view && ui.accountId() !== view.accountId) {
+            const fresh = await ui.queueOffer();
+            if (!invalid) switchPanel(fresh);
+            return result;
+          }
           box.dataset.view = JSON.stringify(result);
           output.textContent = readable(result);
           // 重画一次：拒绝之后界面不许停在旧画面上（列表与提示都要按当前 view 落地）。
@@ -559,7 +637,8 @@
         if (requested && requested.kind === 'play') {
           playProblem = effect && effect.kind === 'failed' ? String(effect.error ?? '未知原因') : '';
         }
-        if (result.accountId && result.accountId !== view?.accountId) showBackups(result.accountId, false);
+        if (invalid || closed || result.accountId !== ui.accountId()) return;
+        if (result.accountId !== view?.accountId) switchPanel(result);
         view = { ...result, effect };
         // #43（故事 13）：空列表的「列表为空」也是这一条命令的直接结果 —— 它只是写在
         // effect 里（isolated-lists 的 resume() 把 list-store 的 hint 原样带上来），
@@ -583,7 +662,7 @@
           view = { ...view, currentSong: describeItem(requested.item) };
         }
         if (committed?.ok === true) {
-          view = { ...view, lists: committed.lists, current: committed.current, offer: committed.offer };
+          view = { ...view, lists: committed.lists, current: committed.current, offer: committed.offer, save: committed.save, pending: committed.pending };
           // Explicit playback already does the metadata lookup in perform().
           lastMetadataTrack = metadataKey(view.accountId, view.currentSong);
         }
@@ -592,7 +671,7 @@
         // 所以「点空列表」同样会清掉上一轮的「已取消同步」，这是刻意的（用例里钉死了）。
         // 只清这两位：view.effect / view.save 属于失败事实，一个字段都不许在这里动。
         if (!keepAdopt) { adoptProblem = ''; adoptNotice = ''; }
-        paint(effect?.kind === 'play' || previousSong !== playingIdentity() || previousBrowsing !== view.browsing);
+        paint(options?.refresh || effect?.kind === 'play' || previousSong !== playingIdentity() || previousBrowsing !== view.browsing);
         publishView();
         return view;
       } catch (error) {
@@ -632,8 +711,9 @@
     if (!ui) return;
     void command(async () => {
       try { box.dataset.probe = JSON.stringify(await worker({ action: 'alive', accountId: view.accountId })); } catch { box.dataset.probe = JSON.stringify({ ok: false }); }
+      if (!connected()) throw new Error(invalidMessage);
       return ui.refresh();
-    });
+    }, { refresh: true });
   });
 
   const probe = async () => {
@@ -904,7 +984,7 @@
     }
   }
   const queueTick = async () => {
-    if (restoring || closed || !ui || !view || view.ok !== true) return;
+    if (restoring || !ui || !connected() || (!view && !mounted)) return;
     // 已经在问用户了，不再重复问。只有「还活着的」待办才拦得住观测：
     // 作废的那份留在 adoptOffer 上也绝不能把它永久短路（#21）。
     // #36：浮层开着也要继续观测。宿主「播放全部」是分批入队的（真机 332→60→94），
@@ -915,8 +995,18 @@
     // 观测发起时记下代次：应答回来时若已经开过新命令，它读到的就是「命令之前的世界」。
     const epoch = commandEpoch;
     try {
-      const seen = await ui.queueOffer();
-      if (closed || seen.ok !== true) return;
+      const active = ui;
+      const idle = () => !closed && !invalid && !restoring && active === ui && epoch === commandEpoch && commandDepth === 0;
+      const seen = await active.queueOffer(idle);
+      if (closed || invalid || restoring || active !== ui) return;
+      if (seen.kind === 'signed-out' && view) { switchPanel(seen); return; }
+      if (!seen.ok || seen.accountId !== ui.accountId()) return;
+      if (seen.accountId !== view?.accountId) { switchPanel(seen); return; }
+      if (idle() && (seen.save !== view.save || seen.lists[seen.current]?.record !== view.lists[seen.current]?.record)) {
+        view = { ...view, lists: seen.lists, save: seen.save, pending: seen.pending };
+        paint();
+        publishView();
+      }
       // 只采信「发起之后一条命令都没开始过」的观测（命令在飞同样跳过）。
       if (epoch === commandEpoch && commandDepth === 0) {
         followHostSong(seen);
@@ -1126,14 +1216,38 @@
     return state;
   }
   async function exportLists(id) {
+    if (commandDepth || restoring) throw new Error('正在处理列表操作，请稍后导出');
     await checkOwner(id);
+    await ui.ensureSaved();
     const { backup } = await backupRequest({ action: 'export', accountId: id });
     await checkOwner(id);
+    if (commandDepth || restoring) throw new Error('列表正在变更，请重试');
+    await ui.ensureSaved();
+    const blob = new Blob([JSON.stringify(backup)], { type: 'application/json' });
+    const filename = 'MoeKoe-' + Date.now() + '.json';
+    // Some hosts expose a native file picker; ordinary browser downloads do
+    // not report whether their Save As dialog was cancelled.
+    if (typeof window.showSaveFilePicker === 'function') {
+      let handle;
+      try { handle = await window.showSaveFilePicker({ suggestedName: filename }); }
+      catch (error) {
+        if (error.name === 'AbortError') { output.textContent = '已取消导出，可重新导出。'; return; }
+        if (!['SecurityError','NotSupportedError'].includes(error.name)) throw error;
+      }
+      if (handle) {
+        await checkOwner(id);
+        const stream = await handle.createWritable();
+        try { await stream.write(blob); await stream.close(); }
+        catch (error) { await stream.abort().catch(() => {}); throw error; }
+        output.textContent = '列表已保存。备份含账号编号和歌曲信息。';
+        return;
+      }
+    }
     const link = document.createElement('a');
-    link.download = 'MoeKoe-' + Date.now() + '.json';
-    link.href = URL.createObjectURL(new Blob([JSON.stringify(backup)], { type: 'application/json' }));
+    link.download = filename;
+    link.href = URL.createObjectURL(blob);
     try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 60000); }
-    output.textContent = '已请求导出。请确认文件已保存，备份含账号编号和歌曲信息。';
+    output.textContent = '已打开保存请求，请确认文件已保存。取消后可重新导出。';
   }
   async function restoreLists(accountId, backup) {
     if (restoring || commandDepth || adoptOffer || view?.save || view?.pending) throw new Error('请先处理列表变更或保存错误');
@@ -1148,11 +1262,8 @@
     restoring = true;
     try {
       await backupRequest({ action: 'restore', accountId, generation: before.generation, expected: before.backup.account, backup });
-      view = null;
-      menu?.hide();
+      resetPanel();
       await ui.close();
-      rows.replaceChildren();
-      songs.replaceChildren();
       await start();
       if (view?.accountId === accountId) output.textContent = '已恢复五个列表，原列表可通过「恢复上次」找回。';
     } finally { restoring = false; }
@@ -1164,7 +1275,7 @@
       button.type = 'button';
       button.textContent = label;
       button.addEventListener('click', event => {
-        if (!event.isTrusted || restoring) return;
+        if (!event.isTrusted || restoring || !connected()) return;
         void run().catch(error => { output.textContent = error.message; });
       });
       backups.append(button);
@@ -1187,7 +1298,7 @@
       });
       add('恢复上次', async () => restoreLists(id, (await backupRequest({ action: 'previous', accountId: id })).backup));
     }
-    box.append(backups);
+    if (!backups.parentNode) box.append(backups);
   }
 
   // Never run the normal open/import path with a fabricated empty queue.
@@ -1268,6 +1379,10 @@
     box.dataset.ready = JSON.stringify({ accountId: opened.accountId, instance: answer?.instance ?? null, lists: opened.lists, imported: opened.imported });
   };
 
+  const healthTimer = typeof window.setInterval === 'function' ? window.setInterval(() => {
+    if (!connected()) window.clearInterval(healthTimer);
+  }, 1500) : null;
+
   void start().catch(error => {
     box.dataset.ready = JSON.stringify({ ok: false, error: String(error && error.message || error) });
     // 启动阶段整个没起来时面板还没挂上，用户看到的是「什么都没出现」；
@@ -1278,6 +1393,7 @@
 
   window.addEventListener('pagehide', async () => {
     closed = true;
+    if (healthTimer !== null) window.clearInterval(healthTimer);
     bindDocumentKeys(false);
     if (timer) clearTimeout(timer);
     clearMutationTimers();

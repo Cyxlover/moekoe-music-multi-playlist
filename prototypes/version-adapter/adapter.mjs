@@ -528,6 +528,9 @@ export function accountLists(adapter, options = {}) {
       const item = describeSong(song);
       const at = indexOfItem(doc.lists[index].items, item);
       if (at < 0) throw new Error('记录歌曲不在列表中');
+      if (doc.records[index] && identify(doc.records[index]) === identify(item) && saveError === null) {
+        return { ...doc.records[index] };
+      }
       doc.records[index] = { ...doc.lists[index].items[at] };
       persist(account.id);
       return { ...doc.records[index] };
@@ -594,15 +597,24 @@ export function accountLists(adapter, options = {}) {
       assertLease(account, lease);
       assertIndex(index);
       const token = `clear-${++confirmToken}`;
-      confirmations.set(token, { index, account: account.id, generation: account.generation });
+      confirmations.clear();
+      confirmations.set(token, { index, account: account.id, generation: account.generation,
+        list: JSON.stringify(doc.lists[index]), current: doc.current });
       return { token, index, items: doc.lists[index].items.length };
     },
     cancelClear(token) { return confirmations.delete(token); },
-    confirmClear(token, lease) {
+    checkClear(token, lease) {
       const { account, doc } = selected();
       assertLease(account, lease);
       const pending = confirmations.get(token);
       if (!pending || pending.account !== account.id || pending.generation !== account.generation) throw new Error('确认已失效：拒绝清空');
+      if (pending.current !== doc.current || pending.list !== JSON.stringify(doc.lists[pending.index])) throw new Error('列表内容已变化，请重新确认清空');
+      return pending.index;
+    },
+    confirmClear(token, lease) {
+      this.checkClear(token, lease);
+      const { account, doc } = selected();
+      const pending = confirmations.get(token);
       confirmations.delete(token);
       doc.lists[pending.index].items.length = 0;
       doc.records[pending.index] = null;

@@ -1,4 +1,4 @@
-# 多播放列表 v1.0.9
+# 多播放列表 v1.0.10
 
 [用户指南](../../README.md) · [备份与恢复](#6-列表备份与恢复) · [测试](#9-测试)
 
@@ -14,7 +14,7 @@
 
 1. 打开 MoeKoe Music 的插件管理界面，选「安装插件」，选中生成的 ZIP。
 2. 宿主把 ZIP 里唯一的顶层目录解压到 `<userData>/extensions/`，目录名就是 `moekoe-multi-playlist`（宿主会去掉目录名的 `-main` 后缀，本包不带这个后缀）。
-3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.9 / 按播放器能力适配，保留五个播放列表并支持备份……
+3. 管理器列表里显示的名字、版本、描述直接取自 `manifest.json`：多播放列表 / 1.0.10 / 按播放器能力适配，保留五个播放列表并支持备份……
 
 **方式二：手动解压**
 
@@ -39,7 +39,7 @@
 ```powershell
 cd prototypes/version-adapter
 npm run build:package
-npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.9.zip"
+npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.10.zip"
 ```
 
 打包脚本拒绝把 ZIP 写进仓库；同样内容每次构建的 SHA-256 相同（见第 9 节）。
@@ -73,7 +73,7 @@ npm run verify:package -- "$env:TEMP\moekoe-package\moekoe-multi-playlist-1.0.9.
 - 拖动排序只改列表顺序，不断音；「移除」只改列表条目，不删文件、不打断当前播放。
 - 正在播放的那一条只显示「正在播放」，没有移除按钮（当前曲受保护）。
 - 「清空」是两步：先点「清空」，按钮变成「确认清空」，再点才真的清。确认清空**当前**列表后停止播放并清掉内容与记录；其他列表的整理不影响正在播放的音乐。
-- 宿主自己播到下一首时更新当前列表的播放记录，浏览列表保持原位置。
+- 宿主切到下一首时更新当前列表的播放记录。浏览当前列表时，切歌和点击「刷新」都会把正在播放的歌曲滚动到可见区域。浏览其他列表时不会自动切回。
 - 在在线歌单详情页点击「播放」，插件会自动展开并显示目标列表选取器，原队列继续播放。连续点击时，选取器只保留最后一次请求。选择目标后点击「同步到这个列表」，插件才会覆盖并播放。可点「取消」或按 `Esc` 返回原队列。
 - 插件也会提示承接已经被宿主替换的队列。确认时会复查账号和队列，变化后需重新确认。
 
@@ -139,7 +139,7 @@ const el = document.querySelector('[data-moekoe-writable]');
 
 ## 7. 历史版本的真机验证与宿主行为边界
 
-以下为旧版测试记录。v1.0.9 的验证范围见第 9 节。
+以下为旧版测试记录。v1.0.10 的验证范围见第 9 节。
 
 本节分两类写：**仍在真实客户端未验证的**，与**已验证、但属于宿主行为边界或观测注意事项的**。每条都给出证据出处（`docs/validation/` 的具体文件与小节）；**没有出处的一律按未验证读**，不要在文档或口头上说成已通过。
 
@@ -169,7 +169,7 @@ const el = document.querySelector('[data-moekoe-writable]');
 9. **封面只在播放时取，没有预热**：`mv3-writable/isolated-lists.mjs:42-52` 记后台预热已按 #31/7u 整段删除（原因：真机实测打开一个 491 首列表会连发约 49 次 `/privilege/lite`、持续约 53 秒），`:111` 非在线来源直接回 `null`。所以打开列表时行内没有封面，点播后才出现。证据 `docs/validation/ticket-7u-no-prewarm.md`。
 ## 9. 测试
 
-在本目录运行 `npm test`，包括打包、存储、备份、账号切换和播放行为测试。v1.0.9 共 411 项通过。
+在本目录运行 `npm test`，包括打包、存储、备份、账号切换和播放行为测试。v1.0.10 共 420 项通过。
 
 隔离 Electron 场景需要 1.7.3 的应用文件。运行 `test/prepare-runtime.ps1 -Destination <尚未创建的目录>`，按脚本输出设置 `MOEKOE_TEST_ELECTRON` 后执行 `npm run test:mv3`。`npm run test:all` 依次运行以上两组测试。
 

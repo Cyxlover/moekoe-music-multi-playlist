@@ -548,7 +548,10 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.deepEqual(adopt.layout.bubbledFromPicker, [], '选取器里的 keydown 冒到了 document，会触发播放器快捷键：' + adoptDump);
       assert.deepEqual(adopt.layout.bubbledFromBody, ['KeyX'], '反证失败：document 上的 keydown 本来就该收到，否则上面的空数组说明不了任何事：' + adoptDump);
       // 要求 1：弹出之后、点任何按钮之前，五个列表与落盘内容逐字节不变。
-      assert.deepEqual(adopt.viewBefore.lists, file.view.lists, '弹出选取器就动了列表：' + adoptDump);
+      // 原生播放 A 已经确认出声。承接前只允许这一格记录从空变成 A。
+      const afterNativePlay = structuredClone(file.view.lists);
+      afterNativePlay[0].record = 'A';
+      assert.deepEqual(adopt.viewBefore.lists, afterNativePlay, '弹出选取器就动了列表：' + adoptDump);
       assert.equal(adopt.viewBefore.current, file.view.current, adoptDump);
       assert.equal(adopt.viewBefore.browsing, file.view.browsing, adoptDump);
       assert.equal(adopt.storeBefore, adopt.storeAfter, '取消之前/之后落盘内容变了：' + adoptDump);
@@ -564,7 +567,7 @@ async function sessionTest(scenario = 'normal', context, options = {}) {
       assert.ok(adopt.closed, 'Esc 没有关掉选取器：' + adoptDump);
       assert.equal(adopt.closed.active, false, 'Esc 之后选取器还开着：' + adoptDump);
       assert.ok(String(adopt.hintAfter || '').includes('已取消同步'), '取消了却没有留下提示：' + JSON.stringify({ hintAfter: adopt.hintAfter }));
-      assert.deepEqual(adopt.viewAfter.lists, file.view.lists, '取消之后列表被改了：' + adoptDump);
+      assert.deepEqual(adopt.viewAfter.lists, adopt.viewBefore.lists, '取消之后列表被改了：' + adoptDump);
       assert.equal(adopt.viewAfter.current, file.view.current, adoptDump);
       assert.equal(adopt.viewAfter.browsing, file.view.browsing, adoptDump);
       assert.deepEqual(adopt.escAfter, {

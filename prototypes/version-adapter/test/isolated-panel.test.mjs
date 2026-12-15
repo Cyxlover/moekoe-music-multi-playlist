@@ -114,6 +114,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       // refuseSave 让真 Worker 的写入被存储层拒绝（配额/权限这类真实失败），用来观察面板怎么报。
       // holdSave 把写入应答扣在手里：模拟「保存很慢」，用来观察延迟保存与账号代次的先后（验收 5）。
       sendMessage: message => new Promise(resolve => {
+        if (host?.invalid) throw Error('Extension context invalidated.');
         messages.push(message);
         const finish = result => resolve(refuseSaveNow && message.action === 'save' && result?.ok === true ? { ok: false, error: '配额已满：拒绝写入' } : result);
         if (holdSave && message.action === 'save') { held.push({ message, finish }); return; }
@@ -122,7 +123,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
     },
     storage: { local: {
       get: async name => { storageOps += 1; return name in store ? { [name]: structuredClone(store[name]) } : {}; },
-      set: async value => { storageOps += 1; Object.assign(store, structuredClone(value)); }
+      set: async value => {
+        if (host?.failRecord && value[key]?.accounts?.[host.accountId].records[0]?.hash === host.failRecord) throw Error('disk full');
+        storageOps += 1; Object.assign(store, structuredClone(value)); }
     } }
   };
   await import(`${WORKER}?v=${Math.random()}`);
@@ -157,6 +160,7 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
   const panelListeners = {};
   const box = node('aside');
   const window = {
+    showSaveFilePicker: host?.picker,
     confirm: () => Boolean(host?.confirmRestore),
     addEventListener: (name, fn) => { panelListeners[name] = fn; },
     removeEventListener: name => { delete panelListeners[name]; },
@@ -193,8 +197,9 @@ async function panel({ id = 'moekoe-extension-id', seed, host, refuseSave = fals
       remove() { const at = this.parent ? this.parent.children.indexOf(this) : -1; if (at >= 0) this.parent.children.splice(at, 1); }
     }),
     createElement: tag => { createdNodes += 1; const made = tag === 'aside' ? box : node(tag); made.ownerDocument = document;
+      if (host?.layout && tag === 'div') made.getBoundingClientRect = () => ({ top: 200, bottom: 230 });
       if (tag === 'input' && host?.file) made.click = () => { made.files = [host.file]; void made.onchange(); };
-      if (tag === 'a') made.click = () => { host.download = made.download; };
+      if (tag === 'a') made.click = () => { host.download = made.download; host.downloads = (host.downloads || 0) + 1; };
       return made; },
     body: { append(node) { appended.push(node); } },
     addEventListener(name, fn, capture) { document.listeners.push({ name, fn, capture: capture === true }); },
@@ -2880,4 +2885,118 @@ test('JSON download and file input round trip only the current account', async (
   await page.flush();
   assert.deepEqual(page.doc().accounts[host.accountId], backup.account);
   assert.deepEqual(page.doc().accounts['111'], seed.accounts['111']);
+});
+
+const sampleId = '900000001';
+function playbackSeed() {
+  const root = emptyRoot();
+  root.active = { accountId: sampleId, generation: 1 };
+  root.imported = { done: true, accountId: sampleId };
+  const doc = accountFor(root, sampleId);
+  doc.lists[0].items = [online('A'), online('B')];
+  doc.records[0] = online('A');
+  return root;
+}
+const sampleHost = () => ({accountId: sampleId, queue: [online('A'),online('B')], current: online('A')});
+test('confirmation cannot cross an account change, even before the next observation', async () => {
+  for (const tick of [false,true]) {
+    const seed = playbackSeed(), host = sampleHost();
+    const other = accountFor(seed,'900000002');
+    other.lists[0].items = [online('X')];
+    const p = await panel({seed,host});
+    const clear = () => listRows(p.box)[0].children[2];
+    await clear().click(); await p.flush();
+    const pending = clear();
+    host.accountId = '900000002';
+    if (tick) await p.tick();
+    await pending.click(); await p.flush();
+    assert.deepEqual(p.doc().accounts[host.accountId].lists[0].items, [online('X')]);
+    assert.deepEqual(p.doc().accounts[sampleId].lists[0].items, [online('A'),online('B')]);
+    if (tick) assert.equal(view(p.box).accountId, host.accountId);
+  }
+});
+test('sign out clears old account data even without a click', async () => {
+  const p = await panel({seed:playbackSeed(),host:sampleHost()});
+  p.host.signedOut = true;
+  await p.tick();
+  assert.equal(songRows(p.box).length,0);
+  assert.equal(listRows(p.box).length,0);
+});
+test('native track changes persist once; cancelled queue offers never replace a record', async () => {
+  const p = await panel({seed:playbackSeed(),host:sampleHost()});
+  const record=()=>p.doc().accounts[sampleId].records[0].hash;
+  p.setCurrent(online('B')); await p.tick();
+  assert.equal(record(),'B');
+  const writes = storageWrites(p);
+  for (let i=0;i<3;i++) {await p.box.children[6].click(); await p.flush();}
+  assert.equal(storageWrites(p),writes);
+  p.songs.splice(0,2,online('A'),online('C')); p.setCurrent(online('A')); await p.tick();
+  assert.ok(adoptState(p.box));
+  await named(adoptBox(p.box),'取消','button')[0].click();await p.flush();
+  assert.equal(record(),'B');
+});
+test('restoring and reopening preserve the saved record despite a different host song', async () => {
+  const seed=playbackSeed(), host=sampleHost();
+  seed.accounts[sampleId].records[0]=online('B');
+  host.confirmRestore=true;
+  host.file=new Blob([JSON.stringify({format:'moekoe-lists/1',accountId:sampleId,account:seed.accounts[sampleId]})]);
+  const p=await panel({seed,host});
+  const record=()=>p.doc().accounts[sampleId].records[0].hash;
+  assert.equal(record(),'B');
+  named(p.box,'导入备份','button')[0].onclick({isTrusted:true});await p.flush();
+  await p.tick(); await p.box.children[6].click(); await p.flush();
+  assert.equal(record(),'B');
+});
+test('failed playback record save is visible and blocks a stale JSON download', async () => {
+  const host=sampleHost();
+  const p=await panel({seed:playbackSeed(),host});
+  host.failRecord='B';
+  await songRows(p.box)[1].children[0].click();await p.flush();
+  assert.match(p.box.children[1].textContent,/disk full/);
+  named(p.box,'导出列表','button')[0].onclick({isTrusted:true});await p.flush();
+  assert.equal(host.download,undefined);
+  assert.match(p.box.children[7].textContent,/保存/);
+});
+test('cancelled downloads can be retried and an invalid extension cannot keep editing', async () => {
+  const host=sampleHost(),p=await panel({seed:playbackSeed(),host});
+  const download=()=>named(p.box,'导出列表','button')[0].onclick({isTrusted:true});
+  download();await p.flush();download();await p.flush();
+  assert.equal(host.downloads,2);
+  assert.match(p.box.children[7].textContent,/取消/);
+  host.invalid=true;download();await p.flush();
+  assert.equal(host.downloads,2);
+  assert.match(p.box.children[7].textContent,/重启|重新加载/);
+  assert.equal(songRows(p.box).length,0);
+});
+
+test('refresh reveals the same playing row, native next uses the same scroll, other lists stay put', async () => {
+  const host=sampleHost(),seed=playbackSeed();
+  seed.accounts[sampleId].lists[1].items=[online('B')];
+  host.layout=true;
+  const p=await panel({seed,host});
+  const pane=p.box.children[3];
+  Object.assign(pane,{scrollTop:0,clientTop:0,clientHeight:100,getBoundingClientRect:()=>({top:0})});
+  const refresh=async()=>{await p.box.children[6].click();await p.flush();};
+  await refresh();
+  assert.equal(pane.scrollTop,130);
+  pane.scrollTop=0;
+  p.setCurrent(online('B'));await p.tick();
+  assert.equal(pane.scrollTop,130);
+  await listRows(p.box)[1].children[0].click();await p.flush();
+  pane.scrollTop=0;
+  await refresh();
+  assert.equal(pane.scrollTop,0);
+  assert.equal(view(p.box).browsing,1);
+  assert.equal(p.box.children[0].textContent,'列表');
+});
+test('native save dialog cancellation releases the next export',async()=>{
+  const host=sampleHost();let tries=0, saved;
+  host.picker=async()=>{
+    if (++tries===1) throw Object.assign(Error('cancelled'),{name:'AbortError'});
+    return {createWritable:async()=>({write:async blob=>{saved=JSON.parse(await blob.text())},close:async()=>{}})};
+  };
+  const p=await panel({seed:playbackSeed(),host});
+  const click=async()=>{named(p.box,'导出列表','button')[0].onclick({isTrusted:true});await p.flush();};
+  await click();assert.match(p.box.children[7].textContent,/已取消/);
+  await click();assert.equal(saved.accountId,sampleId);assert.match(p.box.children[7].textContent,/已保存/);
 });

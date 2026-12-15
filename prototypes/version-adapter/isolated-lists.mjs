@@ -182,12 +182,15 @@ export function createLists({ capability, worker, confirmStarted }) {
       const previous = accountId;
       if (previous !== null) await stopPlayback();
       accountId = snapshot.accountId;
+      lastTrack = trackKey(snapshot.current);
       generation += 1;
       // 换了账号：上一个账号还没处理的「队列整体替换」作废，绝不能拿它去问新账号（要求 8）。
       pendingAdopt = null;
       // 作废标记同理属于上一个账号：新账号的队列是另一回事，不能被旧 key 压着不问。
       cancelledKeys.clear();
       for (const fn of accountListeners) fn({ id: accountId, generation });
+      // 换号时的快照取自暂停之前，不能把上一账号的曲目留在新面板。
+      if (previous !== null) return { ...snapshot, current: null, playing: false, currentMetadataMissing: null };
     }
     return snapshot;
   }
@@ -247,11 +250,22 @@ export function createLists({ capability, worker, confirmStarted }) {
     return offer;
   }
 
-  // 宿主原生播放（含“播放全部”）会换掉当前曲：只更新当前列表的记录，浏览列表不动（规格 12）。
-  function recordNative(snapshot) {
-    const current = snapshot?.current;
-    if (!current || accountId === null) return;
-    try { session.note(session.current(), current, session.lease()); } catch { /* 不在列表里或列表未就绪：不记录 */ }
+  // 首次看到当前曲只是建立基线。恢复备份、重新打开或取消承接都不能覆盖已有记录。
+  let lastTrack = null;
+  const trackKey = item => item ? JSON.stringify([item.source, item.id, item.hash]) : null;
+  async function observePlayback(snapshot, initial = false) {
+    const current = snapshot.current;
+    const key = trackKey(current);
+    if (!initial && key === lastTrack) return;
+    if (initial || !current || pendingAdopt || snapshot.playlist || confirmingPlaylist) {
+      lastTrack = key;
+      return;
+    }
+    if (!snapshot.playing || snapshot.accountId !== accountId) return;
+    lastTrack = key;
+    try { session.note(session.current(), current, session.lease()); }
+    catch { return; } // 宿主还可以从列表外播放。
+    await session.settled();
   }
 
   // 失败要带上可判定的类别：只有「未登录」值得等，存储损坏/版本未知是永久失败，
@@ -303,12 +317,12 @@ export function createLists({ capability, worker, confirmStarted }) {
     return seen;
   }
 
-  // 任何一次面板操作都先同步一次宿主状态：账号若已切换，attach 会推进代次、旧上下文立即失效（规格 6），
-  // 并把宿主此刻播的歌记进当前列表（规格 12）。先 settled 再记录，才不会把记录写进旧账号的分区。
-  async function sync() {
+  // 核对操作发起时的账号。只有打开和显式刷新允许跨到新账号。
+  async function sync(allowSwitch = false) {
+    const owner = currentLease();
     const snapshot = await attach();
     await session.settled();
-    recordNative(snapshot);
+    if (!allowSwitch && owner) assertCurrent(owner);
     noteQueue();
     return snapshot;
   }
@@ -349,8 +363,12 @@ export function createLists({ capability, worker, confirmStarted }) {
     // 面板加载：取快照、按需首次导入、把结果和保存状态交回给调用方。
     async open() {
       try {
-        const snapshot = await sync();
-        await opened();
+        const snapshot = await sync(true);
+        const state = await opened();
+        await observePlayback(snapshot, true);
+        if (state.firstImport && snapshot.playing && snapshot.current && !session.recordOf(session.current())) {
+          try { session.note(session.current(), snapshot.current, session.lease()); } catch { /* outside imported queue */ }
+        }
         await session.settled();
         // 封面镜像跟着账号一起读：读不出来只当空缓存，不影响列表本身（验收 1、11）。
         await loadCovers();
@@ -361,7 +379,8 @@ export function createLists({ capability, worker, confirmStarted }) {
     // 这里**不**重跑初始化：ready() 会重新打开账号文档，把刚刚记录下的当前曲覆盖回旧值。
     async refresh() {
       try {
-        const snapshot = await sync();
+        const snapshot = await sync(true);
+        await observePlayback(snapshot);
         await session.settled();
         return view(snapshot);
       } catch (error) { return failed(error); }
@@ -424,9 +443,10 @@ export function createLists({ capability, worker, confirmStarted }) {
           }
         }
         session.commitPlay(token, lease);
+        lastTrack = trackKey(snapshot.current);
         await session.settled();
         const result = view(snapshot);
-        return { ok: true, lists: result.lists, current: result.current, offer: result.offer };
+        return { ok: true, lists: result.lists, current: result.current, offer: result.offer, save: result.save, pending: result.pending };
       } catch (error) { return failed(error); }
     },
     async rename(index, name) {
@@ -486,29 +506,34 @@ export function createLists({ capability, worker, confirmStarted }) {
     // 否则歌还在放、列表却空了；清其他列表不碰播放（验收 11）。
     async confirmClear(token, index) {
       try {
-        const snapshot = await sync();
+        let snapshot = await sync();
+        const lease = session.lease();
+        if (session.checkClear(token, lease) !== index) throw new Error('列表选择已变化，请重新确认');
         const stopping = index === session.current();
-        if (stopping) await capability('pause');
-        const cleared = session.confirmClear(token, session.lease());
+        if (stopping) {
+          const paused = await capability('pause', { accountId: lease.id });
+          if (paused?.ok !== true) throw new Error('暂停失败，未清空列表');
+          snapshot = await attach();
+          assertCurrent(lease);
+          if (snapshot.playing !== false) throw new Error('未确认播放已停止，未清空列表');
+        }
+        const cleared = session.confirmClear(token, lease);
         await session.settled();
-        const after = await attach();
-        return { ...view(after), cleared, stopped: stopping };
+        return { ...view(snapshot), cleared, stopped: stopping };
       } catch (error) { return failed(error); }
     },
     // 宿主把整个队列换掉时（原生「播放全部」、换队列）：同步一次再回报，view.offer 就是面板要弹的选取器。
     // 判定依据是条目身份与顺序的前后对比，不是调用次数、也不是哪个函数被调过（要求 2）；
     // 这里**不写任何列表**——弹出选取器本身不是写操作（要求 1）。
-    // 这一条是**只读**的观测：面板靠 MutationObserver 反复调用它（宿主自己重画也会触发），
-    // 所以它绝不能走 sync()——sync() 里的 recordNative 会把「宿主此刻播的歌」写进当前列表的记录，
-    // 于是用户什么都没做，记录也会随宿主实时漂移，甚至跨页面刷新前后不一致。
-    // 观测只做三件事：attach（幂等）、等写入落地、登记队列现状并给出待办。
-    async queueOffer() {
+    // 默认只读。只有面板确认没有在途命令，且宿主确实换到另一首时，才跟进当前列表的记录。
+    async queueOffer(canRecord = null) {
       try {
         const revision = queueRevision;
         const snapshot = await attach(undefined, revision);
         await session.settled();
         if (revision !== queueRevision) throw failure('队列观测已过期', 'stale-queue');
         noteQueue();
+        if (canRecord?.()) await observePlayback(snapshot);
         return view(snapshot);
       } catch (error) { return failed(error); }
     },
@@ -559,11 +584,17 @@ export function createLists({ capability, worker, confirmStarted }) {
           return { ...view(snapshot), dismissed: true };
         }
         const snapshot = await sync();
+        lastTrack = trackKey(snapshot.current);
         const dismissed = session.dismissQueue(key);
         if (dismissed) pendingAdopt = null;
         await session.settled();
         return { ...view(snapshot), dismissed };
       } catch (error) { return failed(error); }
+    },
+    async ensureSaved() {
+      await session.settled();
+      const status = session.status();
+      if (!status.ok || status.pending) throw new Error('列表尚未保存，无法导出。请先处理保存错误。');
     },
     async close() {
       await session.close();
